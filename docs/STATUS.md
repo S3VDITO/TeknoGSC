@@ -1,17 +1,25 @@
 # Status & roadmap
 
 ## Works
-* Drop-in `.gsc` sources: compiled by the loader on first use, cached, recompiled when the source changes.
-* Overrides: gametype `dm` (killstreaks on spawn), killstreak handlers `predator_missile` (Advanced Predator) and `helicopter_flares` (Advanced Pave Low) — tested in game.
-* `addtestclient()` restored (real client slots; CS_ACTIVE, gentity, ClientSpawn).
+* **Entry point with no overrides**: `maps/mp/gametypes/_tweakables.gsc` (stock + one line) is loaded by the
+  engine on every map and gametype and starts `maps/mp/_tekno_entry.gsc`. Verified in game.
+* Brand-new scripts of any size (killstreak overrides 0.9-1.5 KB, HUD, ...), compiled by the loader.
+* `gsc_cache` dvar (`admin\Server.cfg`): `1` recompile only when a source is newer, `0` recompile every map load.
+* `gsc_slotdump 1`: prints the stock stack/code slot of every gametype (overrides must fit).
+* An override that does not fit its stock slot is refused with a console message, never loaded truncated.
+* `addtestclient()` restored (experimental; bot work is not shipped).
 
-## In progress
-* Bot Warfare runtime stability (VM cursor corruption after the 2nd bot's `add_bot`; see the InfinityScript repo, `native/bot_warfare/SESSION_STATE.md`). Bot scripts are not shipped here yet.
+## Rules learned the hard way (all verified by control runs)
+* A stock script's slot equals its stock size: an override may not add a single line. Only 7 gametypes
+  (`dm dd gun infect jugg tjugg oic`) happen to have room.
+* A script the engine registers callbacks in (`_callbacksetup`, the gametype, the map script) cannot be
+  replaced as a new script: registrations go to the copy and are lost -> "Server Shutdown" at map start.
+* `codescripts/delete` and `codescripts/struct` are dependencies of other scripts: replacing them breaks
+  the callers.
+* `_globallogic` can be replaced (it is a dependency) but it is 173 lines of core gametype setup; `_tweakables`
+  is the smallest safe early dependency and is what we ship.
 
 ## Not done
-* Compiling stock-script overrides (like `dm`) in-process. They still need `gsc-tool.exe` + `pack_gsc.py`, because the bytecode has to fit the stock code slot.
-* Loading without a restart. Scripts are compiled at map load; a changed `.gsc` needs a restart (or a map change).
-
-## Ideas
-* More examples: custom gametypes, HUD mods, new killstreaks, admin commands.
-* A gsc-tool mode that is safe for custom scripts without renaming (`init` etc.). A first attempt broke the caller/callee link — see `docs/GSC_MODDING.md`, "Names".
+* Slot check for overrides of `_load`/`utility`-sized scripts is refusal-only (no slot growth).
+* Loading without a restart (changed `.gsc` needs a map load).
+* Bot Warfare: not shipped; see the InfinityScript repo.

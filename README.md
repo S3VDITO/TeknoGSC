@@ -21,16 +21,19 @@ Works with the stock TeknoMW3 dedicated server (`iw5mp_server.exe` via `TeknoMW3
 2. Copy the `custom_scripts/` folder from `dist/` into the game folder.
 3. Start the server as usual. The console shows every script as it loads:
    ```
-   [GSC] compiled maps/mp/killstreaks/_adv_predator.gsc -> 894 bytes bytecode
-   [GSC] loaded maps/mp/killstreaks/_adv_predator (new script, 894 bytes)
+   [GSC] compiled maps/mp/gametypes/_tweakables.gsc -> 2374 bytes bytecode
+   [GSC] loaded maps/mp/gametypes/_tweakables (new script, 2374 bytes)
+   [GSC] loaded maps/mp/_tekno_entry (new script, 120 bytes)
    ```
-4. Join and use the killstreaks: they are given on every spawn (see *Killstreaks on spawn*).
+4. Join and use the killstreaks: they are given on every spawn.
+
+**No overrides.** The entry point is `maps/mp/gametypes/_tweakables.gsc` (the stock script plus one line) - the engine loads it on every map and for every gametype, and it starts everything else. Your gametype setting, maps, `_load` and `_callbacksetup` are untouched.
 
 ## Write your own script
 
 1. Put `custom_scripts/maps/mp/yourmod/thing.gsc` next to the others. The folder layout mirrors the engine's script paths.
-2. Start the server. The first time the engine asks for `maps/mp/yourmod/thing`, the loader compiles it.
-3. Edit the file and restart the server — a source newer than its compiled copy is recompiled automatically.
+2. Start it from `custom_scripts/maps/mp/_tekno_entry.gsc`: add `thread maps\mp\yourmod\thing::thing_init();`
+3. Restart the server (or change the map). The first time the engine asks for the script, the loader compiles it. Edit the file and restart - a source newer than its cache is recompiled automatically; set `seta gsc_cache 0` in `admin/Server.cfg` to recompile on every map load.
 
 ```gsc
 // custom_scripts/maps/mp/yourmod/thing.gsc
@@ -44,11 +47,12 @@ thing_init()
 
 Rules of thumb (details and the reasons behind them in `docs/GSC_MODDING.md`):
 
-* **Rename entry points.** `init`, `main`, `added` and other well-known stock names are compiled as engine token slots and resolve to the *stock* function, not yours. Use `thing_init`, `my_main`.
+* **Rename entry points in your own scripts.** `init`, `main`, `added` and other stock names compile to engine token slots and resolve to the *stock* function. Use `thing_init`, `my_main`.
 * **Qualify every cross-script call**: `maps\mp\killstreaks\_remotemissile::missileeyes( player, missile )`.
-* **Your script is loaded when something references it** — a `::` call from another script. There is no explicit preload.
+* **Your script is loaded when something references it** - a `::` call from another script. There is no preload.
 * **Install killstreak overrides after `prematch_over`**: stock `_killstreaks::init` resets `level.killstreakfuncs` during `Callback_StartGameType`.
-* **`#include` needs the stock includes.** Keep the `custom_scripts/stock/` folder as shipped; it holds the pre-compiled stock scripts the compiler resolves against.
+* **Keep the `custom_scripts/stock/` folder** as shipped: the compiler resolves `#include` against it.
+* **An override of a stock script may not grow**: the engine gives it exactly its stock size. The loader refuses one that does not fit and says so. Prefer a new script started from `_tekno_entry`.
 
 A compile error is printed to the server console and in `gsc_hook.log`, and the script is skipped:
 
@@ -64,15 +68,17 @@ A compile error is printed to the server console and in `gsc_hook.log`, and the 
 
 | Example | What it does |
 |---|---|
+| **Entry point** (`examples/entry_point`) | `_tweakables.gsc` (stock + one line) and `_tekno_entry.gsc`: how every TeknoGSC script is started, with no overrides. Start your own scripts here. |
+| **Spawn HUD** (`examples/spawn_hud`) | A welcome HUD on every spawn: glowing title, player name, fades in and out. |
 | **Advanced Predator** (`examples/advanced_predator`) | Replaces the Predator killstreak: ride a drone with thermal view and an AC-130 overlay, `+attack` fires a guided Predator missile you control. 15 s timer. |
 | **Advanced Pave Low** (`examples/advanced_pavelow`) | Hooks the Pave Low (`helicopter_flares`): a helicopter flies in, you control its minigun turret, fly it with **WASD**, toggle thermal with **R / E**. A stinger hit destroys it. |
-| **Killstreaks on spawn** (`examples/killstreaks_on_spawn`) | A `maps/mp/gametypes/dm` override: every player gets UAV, Predator, Pave Low and Precision Airstrike on spawn. Also the place where other scripts are started from (`maps/mp/bots/mb`). |
+| **Killstreaks on spawn** (in `_tekno_entry.gsc`) | Every player gets UAV, Predator, Pave Low and Precision Airstrike on spawn. |
 
 The Pave Low and Predator are GSC ports of `PaveLow.cs` and `RemoteMissile.cs` from [InfectedServer](https://github.com/S3VDITO/InfectedServer).
 
 ## Layout
 
-* `dist/` — what you install: `d3d9.dll` + `custom_scripts/` (examples as sources, `stock/` includes)
+* `dist/` — what you install: `d3d9.dll` + `custom_scripts/` (the entry point, examples as sources, `stock/` includes)
 * `examples/` — the same scripts with a README each
 * `loader/` — loader source (C) + the in-process compiler bridge (C++) + `build.bat`
 * `third_party/gsc-tool/` — the parts of gsc-tool the loader builds against, and the patch on top of upstream
@@ -93,8 +99,9 @@ Builds gsc-tool as static libraries, then `dist\d3d9.dll`.
 
 | Feature | State |
 |---|---|
+| Entry point with no overrides (`_tweakables` + `_tekno_entry`) | works on every map and gametype, tested in game |
 | Drop-in `.gsc`, compiled by the loader | works |
-| Override stock scripts (`dm`) | works |
+| Brand-new scripts of any size | works |
 | Killstreak overrides (Predator, Pave Low) | works, tested in game |
 | `addtestclient()` restored | experimental — bot work is in progress, not stable |
 
