@@ -119,4 +119,5 @@ ks_watch_players() { level endon( "game_ended" ); for(;;) { level waittill( "con
 ks_give() { self endon( "disconnect" ); for(;;) { self waittill( "spawned_player" );
     self maps\mp\killstreaks\_killstreaks::givekillstreak( "uav", 0, 0, self );
     self maps\mp\killstreaks\_killstreaks::givekillstreak( "predator_missile", 0, 0, self );
-    self maps\mp\killstreaks\_killstreaks::givekillstreak( "precision_airstrike", 0, 0, self ); } }
+    self maps\mp\killstreaks\_killstreaks::givekillstreak( "precision_airstrike", 0, 0, self );
+    self maps\mp\killstreaks\_killstreaks::givekillstreak( "helicopter_flares", 0, 0, self ); } }

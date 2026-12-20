@@ -1,0 +1,114 @@
+diff --git a/include/xsk/gsc/context.hpp b/include/xsk/gsc/context.hpp
+index a6fd707..e785918 100644
+--- a/include/xsk/gsc/context.hpp
++++ b/include/xsk/gsc/context.hpp
+@@ -24,6 +24,10 @@ public:
+     context(feature features, engine engine, endian endian, system system, instance inst, u32 string_count);
+ 
+     auto features() const -> feature { return features_; }
++    // TeknoGSC: when set, function names are always emitted inline (no stock token slots).
++    // Custom scripts must not resolve to stock function ids on a closed engine.
++    auto set_no_token_slots(bool v) -> void { no_token_slots_ = v; }
++    auto no_token_slots() const -> bool { return no_token_slots_; }
+     auto build() const -> build { return build_; }
+     auto engine() const -> engine { return engine_; }
+     auto endian() const -> endian { return endian_; }
+@@ -76,6 +80,7 @@ public:
+ 
+ protected:
+     gsc::feature features_;
++    bool no_token_slots_{ false };
+     gsc::build build_{};
+     gsc::engine engine_;
+     gsc::endian endian_;
+diff --git a/premake5.lua b/premake5.lua
+index d399c2e..ed24059 100644
+--- a/premake5.lua
++++ b/premake5.lua
+@@ -230,10 +230,19 @@ project "xsk-gsc"
+ 
+     report_static_init()
+ 
++    -- TeknoGSC: IW5 PC only (the other engines are dead weight for the loader)
+     files {
+-        "./src/gsc/**.h",
+-        "./src/gsc/**.hpp",
+-        "./src/gsc/**.cpp"
++        "./src/gsc/*.h",
++        "./src/gsc/*.hpp",
++        "./src/gsc/*.cpp",
++        "./src/gsc/common/**.h",
++        "./src/gsc/common/**.hpp",
++        "./src/gsc/common/**.cpp",
++        "./src/gsc/engine/iw5_pc.cpp",
++        "./src/gsc/engine/iw5_pc_code.cpp",
++        "./src/gsc/engine/iw5_pc_func.cpp",
++        "./src/gsc/engine/iw5_pc_meth.cpp",
++        "./src/gsc/engine/iw5_pc_token.cpp",
+     }
+ 
+     includedirs {
+diff --git a/src/gsc/compiler.cpp b/src/gsc/compiler.cpp
+index a98a833..c3b2b47 100644
+--- a/src/gsc/compiler.cpp
++++ b/src/gsc/compiler.cpp
+@@ -176,7 +176,8 @@ auto compiler::emit_decl_function(decl_function const& func) -> void
+     function_ = function::make();
+     function_->index = index_;
+     function_->name = func.name->value;
+-    function_->id = (ctx_->features() & feature::hash) ? 0 : ctx_->token_id(function_->name);
++    // TeknoGSC: with no_token_slots a custom function never resolves to a stock function id.
++    function_->id = (ctx_->features() & feature::hash || ctx_->no_token_slots()) ? 0 : ctx_->token_id(function_->name);
+ 
+     process_function(func);
+ 
+diff --git a/src/gsc/parser.cpp b/src/gsc/parser.cpp
+index adc2e39..6e2f8bc 100644
+--- a/src/gsc/parser.cpp
++++ b/src/gsc/parser.cpp
+@@ -102,7 +102,7 @@ auto parser::parse_assembly(u8 const* data, const usize size) const -> assembly:
+             func = function::make();
+             func->index = index;
+             func->name = opdata[0].text;
+-            func->id = ctx_->token_id(func->name);
++            func->id = ctx_->no_token_slots() ? 0 : ctx_->token_id(func->name);
+             continue;
+         }
+ 
+diff --git a/src/tool/main.cpp b/src/tool/main.cpp
+index 449f8da..8746f5c 100644
+--- a/src/tool/main.cpp
++++ b/src/tool/main.cpp
+@@ -286,6 +286,8 @@ auto disassemble_file(game game, mach mach, const fs::path& file, fs::path rel)
+     }
+ }
+ 
++static bool g_no_token_slots = false;
++
+ auto compile_file(game game, mach mach, const fs::path& file, fs::path rel) -> result
+ {
+     try
+@@ -563,6 +565,7 @@ auto init_iw5(mach mach, inst inst, u32 dev) -> void
+         case mach::pc64:
+         {
+             contexts[game::iw5][mach] = std::make_unique<iw5_pc::context>(inst == inst::client ? gsc::instance::client : gsc::instance::server, mach == mach::pc64 ? gsc::system::pc64 : gsc::system::pc32);
++            contexts[game::iw5][mach]->set_no_token_slots(g_no_token_slots);
+             contexts[game::iw5][mach]->init(dev_build(dev), fs_read, defines);
+             break;
+         }
+@@ -1285,6 +1288,7 @@ auto main(u32 argc, char** argv) -> result
+         ("d,dev", "Enable developer mode (dev blocks & generate bytecode map). Level as developer_script: -d is 1 and keeps /# #/, --dev=2 also keeps /$ $/.", cxxopts::value<u32>()->default_value("0")->implicit_value("1"), "<level>")
+         ("z,zonetool", "Enable zonetool mode (use .cgsc files).", cxxopts::value<bool>()->implicit_value("true"))
+         ("t6fixup", "Decompile t6 files from broken compilers.", cxxopts::value<bool>()->implicit_value("true"))
++        ("no-token-slots", "TeknoGSC: emit all function names inline (never use stock token slots). Needed when compiling custom scripts for a closed engine.", cxxopts::value<bool>()->implicit_value("true"))
+         ("D,define", "Define a preprocessor macro, repeatable. NAME alone is 1. Quote string values: -D 'NAME=\"text\"'.", cxxopts::value<std::vector<std::string>>(), "<NAME[=VALUE]>")
+         ("h,help", "Display help.")
+         ("v,version", "Display version.");
+@@ -1344,6 +1348,7 @@ auto main(u32 argc, char** argv) -> result
+         auto inst = inst::_;
+         auto dev = result["dev"].as<u32>();
+         gsc::zonetool = result["zonetool"].as<bool>();
++        g_no_token_slots = result.count("no-token-slots") > 0 && result["no-token-slots"].as<bool>();
+         arc::t6fixup = result["t6fixup"].as<bool>();
+         dry_run = result["dry"].as<bool>();
+ 

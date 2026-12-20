@@ -1,2 +1,9 @@
 *.log
 Thumbs.db
+third_party/gsc-tool/build/
+third_party/gsc-tool/premake5.exe
+third_party/gsc-tool/premake5.zip
+loader/*.obj
+dist/d3d9.lib
+dist/d3d9.exp
+*.pdb
