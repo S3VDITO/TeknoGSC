@@ -7,7 +7,7 @@
 * `gsc_cache` dvar (`admin\Server.cfg`): `1` recompile only when a source is newer, `0` recompile every map load.
 * `gsc_slotdump 1`: prints the stock stack/code slot of every gametype (overrides must fit).
 * An override that does not fit its stock slot is refused with a console message, never loaded truncated.
-* `addtestclient()` restored (experimental; bot work is not shipped).
+* `addtestclient()` restored; **Bot Warfare shipped** (`examples/bot_warfare`): loads through the entry point, bots enter the world with **1 bot**. Known: the 2nd `add_bot` crashes the VM cursor (`0xDECA6`) - open.
 
 ## Rules learned the hard way (all verified by control runs)
 * A stock script's slot equals its stock size: an override may not add a single line. Only 7 gametypes

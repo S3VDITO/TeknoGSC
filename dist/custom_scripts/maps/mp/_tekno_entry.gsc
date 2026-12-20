@@ -8,12 +8,24 @@
 #include maps\mp\killstreaks\_adv_predator;
 #include maps\mp\killstreaks\_adv_pavelow;
 #include maps\mp\_spawn_hud;
+#include maps\mp\bots\mb;
 
 start()
 {
+	// --- diagnostic array for the objdump (fixed keys and values, created at startup) ---
+	level.tekno_test_array = [];
+	level.tekno_test_array[0] = 111;
+	level.tekno_test_array[1] = 222;
+	level.tekno_test_array["name"] = "seven";
+	level.tekno_test_array[2] = 3.5;
+	level.tekno_test_array_id = 0;   // filled below by the dump: the engine object id of this array
+
 	maps\mp\killstreaks\_adv_predator::adv_init();
 	maps\mp\killstreaks\_adv_pavelow::adv_pavelow_init();
 	thread maps\mp\_spawn_hud::spawn_hud_init();
+
+	// Bot Warfare (needs the native addtestclient in d3d9.dll)
+	maps\mp\bots\mb::bw_init();
 	thread tekno_spawn_killstreaks();
 }
 

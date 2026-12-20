@@ -84,6 +84,7 @@ static D3D9CreateFn g_realCreate = NULL;
 // The hook needs no log path from the outside when it is this early; use a
 // fixed file next to the executable.
 void InstallEntryHook(void);
+void InstallObjDump(int enabled);
 static int g_slotDump = 0;
 // TeknoGSC entry hook: installed once the engine is up. The hook site runs at every map load
 // (server frame init), so the first one to go through it is the next map / map_restart.
@@ -164,6 +165,7 @@ static void EarlyInstall(void)
     WriteJump(callSite, (void*)HookFindAsset);
     Log("early: hooks installed (find %p, ready %p, root=%s)", callSite, readySite, g_root);
     if (g_slotDump) CreateThread(NULL, 0, SlotDumpThread, NULL, 0, NULL);
+    InstallObjDump(strstr(GetCommandLineA(), "-gsc_objdump") != NULL || GetEnvironmentVariableA("GSC_OBJDUMP", NULL, 0) > 0);
 }
 
 __declspec(dllexport) void* WINAPI Direct3DCreate9(UINT sdkVersion)

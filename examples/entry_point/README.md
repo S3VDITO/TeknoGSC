@@ -18,6 +18,10 @@ thread maps\mp\_tekno_entry::start();
 
 No gametype, map, `_load` or `_callbacksetup` is touched. `g_gametype` stays whatever the server uses.
 
+## What `_tekno_entry.gsc` starts today
+`maps\mp\killstreaks\_adv_predator`, `_adv_pavelow`, `maps\mp\_spawn_hud`, killstreaks on spawn, and
+`maps\mp\bots\mb::bw_init()` (Bot Warfare). Remove or comment out what you do not want.
+
 ## Start your own scripts
 
 Edit `maps/mp/_tekno_entry.gsc`:
