@@ -8,7 +8,7 @@ Works with **xensik's gsc-tool** (compile `.gsc` -> `.gscbin`) and the stock Tek
 * **Custom scripts loader** — stock linker compatible: far calls, inline names, stock slot pairs, stack/code patched into the engine's script pipeline at load time.
 * **Override stock scripts** — replace `maps/mp/gametypes/dm`, killstreak handlers (`level.killstreakfuncs[...]`), anything.
 * **`addtestclient()` restored** — the engine builtin Tekno stubbed; real CS_ACTIVE bot slots (work in progress on Bot Warfare port, see `docs/STATUS.md`).
-* **Examples**: Advanced Predator killstreak (drone ride + guided missile), Killstreaks on spawn.
+* **Examples**: Advanced Predator (drone ride + guided missile), Advanced Pave Low (flyable helicopter + remote minigun turret), Killstreaks on spawn.
 
 ## Quick start
 1. Copy `dist/d3d9.dll` into the game folder (next to `iw5mp_server.exe`).

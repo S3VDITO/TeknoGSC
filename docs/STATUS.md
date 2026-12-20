@@ -2,7 +2,7 @@
 
 ## Works
 * Custom script loading/linking (per-function stack blocks, inline names, stock slot pairs).
-* Overrides: gametype `dm` (killstreaks on spawn), killstreak handler `predator_missile` (Advanced Predator example).
+* Overrides: gametype `dm` (killstreaks on spawn), killstreak handlers `predator_missile` (Advanced Predator) and `helicopter_flares` (Advanced Pave Low).
 * `addtestclient()` restored (real client slots; CS_ACTIVE, gentity, ClientSpawn).
 * Bot Warfare (ineedbots) links and starts; bots enter the world and `connected()` runs.
 
