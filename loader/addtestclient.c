@@ -34,7 +34,7 @@
 //                  deferred SV_ClientEnterWorld one frame later)
 //   svs.clients 0x049EB690 stride 0x78688; svs.maxclients *(int*)0x049EB68C
 //   client+0x28 = netchan remote adr type (0 = NA_BOT, this is what SV_BotFrame tests);
-//   client+0x30 = netchan remote adr port; name +0x41C94; qport field +0x41CA6.
+//   client+0x30 = netchan remote adr port; name +0x21428 (set by SV_ClientEnterWorld from \name\); qport +0x41CA6.
 //   steamid (8 bytes) lands at client+0x452B8 from \steamid\ in the userinfo.
 //
 // The builtin itself ONLY finds a free slot and marks it (inside the VM no engine
@@ -186,6 +186,17 @@ static void DoManualConnect(int slot)
     if (*(int*)(cl + CL_STATE) != 0) return;   // taken meanwhile
     int n = ++g_testClientCounter;
 
+    // "stats already set" - the step the Steam AddTestClient addon does and we did not.
+    // SV_ClientEnterWorld (0x4E6D2A) reads word [client+0x452B2] and, unless all 10 stat bits are
+    // set, sends "requeststats\n" to the client and waits for stats that a bot never sends: the
+    // slot stays half-initialised and sess.sessionState (gclient+0x330C) keeps being reset to 0,
+    // so the engine never runs ClientSpawn's playing state and ignores every usercmd we feed it.
+    // Offsets: Steam 1.9.461 addon uses 283322/269497/281785 with stride 0x78690; ours is 0x78688
+    // and the documented xuid field is 8 bytes lower -> same shift for all three.
+    *(short*)(cl + 0x452B2) = 0x3FF;           // stat flags: every stat marked "already set"
+    memset(cl + 0x41CB1, 0, 0x2FFC);         // stats / playerdata block
+    memset(cl + 0x44CB1, 0, 0x600);          // trailing block (ends right before the xuid)
+
     char userinfo[1024];
     BuildUserinfo(userinfo, sizeof(userinfo), n);
 
@@ -209,9 +220,15 @@ static void DoManualConnect(int slot)
     *(int*)(cl + 0x21490) = 20;           // snaps
     *(int*)(cl + 0x21494) = 0x7FFFFFFF;   // maxsnapshots
 
-    // client->name at +0x41C94
-    memset(cl + 0x41C94, 0, 0x40);
-    _snprintf((char*)(cl + 0x41C94), 0x3F, "bot%d", n);
+    // client->name is +0x21428 (16 bytes): SV_ClientEnterWorld 0x4E70EC does
+    // Info_ValueForKey(client+0x670, "name") -> strncpy(client+0x21428, ., 0x10). The old +0x41C94
+    // is inside the netadr_t area (0x41C80..0x41D00) - writing "botN" there only corrupted the
+    // address and is why sv status showed an EMPTY name and "bot1" in the xuid column.
+    memset(cl + 0x21428, 0, 0x10);
+    // The engine's own copy at EnterWorld left the slot unnamed in sv status; write it here too so
+    // the slot is named from the first frame (identical text, harmless if the engine rewrites it).
+    _snprintf((char*)(cl + 0x21428), 0x0F, "bot%d", n);
+    memset(cl + 0x41C94, 0, 0x40);                     // keep the netadr tail clean, no text in it
 
     // mirror the tail of SV_DirectConnect for a slot that never sent a packet:
     // state = CS_CONFIGURING(3), clocks = svs.time, gamestate seq 0, +0x20E80 = -1
@@ -222,6 +239,7 @@ static void DoManualConnect(int slot)
     *(int*)(cl + 0x21468) = now;
     *(int*)(cl + 0x10) = 0;
     *(int*)(cl + 0x20E80) = -1;
+
 
     g_isBot[slot] = 1;
     g_botNeedsEnter[slot] = 2;   // 2 = SV_ClientBegin pending, then 1 = EnterWorld pending
@@ -240,7 +258,6 @@ static int  g_lastSpawnTime = -1000000;
 void BotPump(void)
 {
     { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
-
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);

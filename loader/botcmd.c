@@ -36,6 +36,8 @@ typedef void* (__cdecl *Scr_GetEntityFn)(int param);       // returns gentity_t*
 #define Scr_GetString(p) ((Scr_GetStringFn)0x4DDB70)(p)
 #define Scr_GetEntity(p) ((Scr_GetEntityFn)0x4A6750)(p)
 #define SCR_GET_TYPE(p) ((int (__cdecl *)(int))0x4DE060)(p)
+// GSC ints (type 6) and floats (type 5) alike - the script passes plain literals to botangles
+static float Scr_Num(int p) { int t = SCR_GET_TYPE(p); if (t == 5) return ((Scr_GetFloatFn)0x4DD930)(p); if (t == 6) return (float)((Scr_GetIntFn)0x4DD7B0)(p); return 0.0f; }
 
 typedef struct {
     volatile LONG active;
@@ -59,7 +61,11 @@ static LONG g_logCalls = 0;
 #define BTN_MELEE       0x00000400
 #define BTN_HOLD_BREATH 0x00000200
 #define BTN_GOSTAND     0x00010000
-#define BTN_REMOTE      0x00800000
+#define BTN_FORWARD     0x00800000   // verified live: the human's cmd while holding W had buttons=0x00800000
+#define BTN_BACK        0x01000000
+#define BTN_MOVELEFT    0x02000000
+#define BTN_MOVERIGHT   0x04000000
+#define BTN_SPRINT_HOLD 0x08000000
 
 static int ButtonBit(const char* name)
 {
@@ -67,7 +73,8 @@ static int ButtonBit(const char* name)
         {"attack", BTN_ATTACK}, {"frag", BTN_FRAG}, {"smoke", BTN_SMOKE}, {"reload", BTN_RELOAD},
         {"usereload", BTN_RELOAD}, {"use", BTN_USE}, {"sprint", BTN_SPRINT}, {"melee", BTN_MELEE},
         {"holdbreath", BTN_HOLD_BREATH}, {"breath_sprint", BTN_HOLD_BREATH}, {"gostand", BTN_GOSTAND},
-        {"remote", BTN_REMOTE}, {"stance", 0}, {"mlook", 0}, {"movedown", 0}, {"moveup", 0},
+        {"forward", BTN_FORWARD}, {"back", BTN_BACK}, {"moveleft", BTN_MOVELEFT}, {"moveright", BTN_MOVERIGHT},
+        {"speed", BTN_SPRINT_HOLD}, {"breath_sprint", BTN_SPRINT_HOLD},
     };
     for (int i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!_stricmp(name, T[i].n)) return T[i].b;
     return 0;
@@ -144,7 +151,7 @@ static void __cdecl SvBotUsercmdBody(void* client)
     if (InterlockedIncrement(&g_botFrameLogs) < 6) Log("botcmd: SV_BotUsercmd client=%p (slot %d, state %d)", client, (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE), ((BYTE*)client >= (BYTE*)SVS_CLIENTS && (BYTE*)client < (BYTE*)SVS_CLIENTS + 64 * CLIENT_STRIDE) ? *(int*)client : -999);
     // The engine rebuilds the GSC builtin table on every FastFile (re)load, which wipes our two
     // dispatcher slots; re-assert them every frame (two compares when nothing changed).
-    { DWORD* m = (DWORD*)(0x1BD8BF8 + (0x8000 | GSC_ID_SETRANK) * 4); DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
+    { DWORD* m = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */; DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
       if (*m != (DWORD)(void*)GscBotDispatch || *f != (DWORD)(void*)GscBotDispatch) { extern void BotCmd_Reassert(void); BotCmd_Reassert(); } }
     int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
     if (num >= 0 && num < 64 && g_isBot[num])
@@ -177,23 +184,38 @@ static void __cdecl SvBotUsercmdBody(void* client)
     }
     if (num < 0 || num >= MAX_BOTS || !g_cmd[num].active)
     {
+        // "our input reaches them" (every 500th frame per slot goes to the log).
         // the trampoline's first instruction reads [EDI+0x21424]: EDI must be the client
         __asm { mov edi, client }
         ((SvBotUsercmdFn)g_stub)(client);
         return;
     }
     BotCmd* c = &g_cmd[num];
-    // usercmd_t (44 bytes) exactly as SV_BotUsercmd builds it and ClientThink reads it:
-    //   +0x00 serverTime, +0x04 buttons, +0x08 angles (3 x short, deg*65536/360), +0x23 fwd, +0x24 right
-    BYTE cmd[44]; memset(cmd, 0, sizeof(cmd));
-    *(int*)(cmd + 0x00) = *(int*)SVS_TIME - 200;
-    *(int*)(cmd + 0x04) = c->buttons;
-    *(short*)(cmd + 0x08) = (short)(c->pitch * 65536 / 360);
-    *(short*)(cmd + 0x0A) = (short)(c->yaw   * 65536 / 360);
-    *(short*)(cmd + 0x0C) = (short)(c->roll  * 65536 / 360);
-    *(char*)(cmd + 0x23) = (char)c->forward;
-    *(char*)(cmd + 0x24) = (char)c->right;
-    ((SvExecUsercmdFn)SV_EXEC_USERCMD)(client, cmd);   // our cmd instead of the engine's bot-AI cmd
+    // HOW BOT INPUT REALLY WORKS ON IW5 (found by poking the engine's own stored cmd):
+    // the engine keeps every client's last usercmd at gclient+0x3368 (pers.oldcmd); every think
+    // 0x476460 shifts it to +0x333C (pers.cmd) and ClientThink_real/Pmove consume THAT. Injecting a
+    // hand-built cmd through SV_ExecUsercmd never moved the bots (its copy lands in the client, not
+    // in the gclient the mover reads). So we edit pers.oldcmd in place and let the STOCK
+    // SV_BotUsercmd trampoline run the think path.
+    //   +0x00 serverTime   +0x04 buttons (0x800000 W, 0x1000000 S, 0x2000000 A, 0x4000000 D)
+    //   +0x08 pitch (int, ANGLE2SHORT)   +0x0C yaw   +0x10 roll   (+0x14.. weapon, untouched)
+    BYTE* gc = *(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158);
+    if (!gc) { __asm { mov edi, client } ((SvBotUsercmdFn)g_stub)(client); return; }
+    {
+        BYTE* oldcmd = gc + 0x3368;
+        int* delta = (int*)(gc + 0x60);   // ps.delta_angles[3]
+        int buttons = 0;
+        if (c->forward > 40) buttons |= BTN_FORWARD; else if (c->forward < -40) buttons |= BTN_BACK;
+        if (c->right > 40) buttons |= BTN_MOVERIGHT; else if (c->right < -40) buttons |= BTN_MOVELEFT;
+        buttons |= (c->buttons & ~(BTN_FORWARD|BTN_BACK|BTN_MOVELEFT|BTN_MOVERIGHT));
+        *(int*)(oldcmd + 0x00) = *(int*)SVS_TIME;
+        *(int*)(oldcmd + 0x04) = buttons;
+        *(int*)(oldcmd + 0x08) = (int)(c->pitch * 65536 / 360) - delta[0];
+        *(int*)(oldcmd + 0x0C) = (int)(c->yaw   * 65536 / 360) - delta[1];
+        *(int*)(oldcmd + 0x10) = (int)(c->roll  * 65536 / 360) - delta[2];
+    }
+    __asm { mov edi, client }
+    ((SvBotUsercmdFn)g_stub)(client);
 }
 
 static void InstallBotUsercmdHook(void)
@@ -245,8 +267,14 @@ static void __cdecl GscBotDispatch(void)
         if (np <= 0 || t0 != 2) { if (g_logCalls < 400) { g_logCalls++; Log("botcmd: non-string arg0 (type %d, np %d) -> stock stub", t0, np); } Scr_AddUndefined(); return; }
     }
     const char* op = Scr_GetString(0);
-    if (g_logCalls < 400) g_logCalls++;
-    Log("botcmd: op='%s' np=%d", op, np);
+    // first method/function calls ever: logged unconditionally, so a dead slot is visible immediately
+    { static LONG s_first = 0; LONG k = InterlockedIncrement(&s_first); if (k <= 3) Log("botcmd: DISPATCH#%ld op='%s' np=%d self=%d", k, op, np, SelfNum()); }
+    // Input ops are the proof that botmovement/botangles reach the dll: log the first 40 of each
+    // regardless of the generic 400-call budget (printconsole from the GSC scripts eats that).
+    static LONG s_inLogs = 0;
+    if (g_logCalls < 400) { g_logCalls++; Log("botcmd: op='%s' np=%d", op, np); }
+    else if (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction"))
+    { if (InterlockedIncrement(&s_inLogs) <= 40) Log("botcmd: INPUT op='%s' np=%d self=%d", op, np, SelfNum()); }
     if (!_stricmp(op, "printconsole") && np >= 2)
     {
         // the message must be a string; "text" + int in GSC yields a non-string value and
@@ -258,6 +286,32 @@ static void __cdecl GscBotDispatch(void)
     }
     if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); return; }
     if (!_stricmp(op, "fileread")) { Scr_AddUndefined(); return; }
+
+    // --- input via the FUNCTION slot (proven reachable: printconsole comes through here) ----------
+    // The engine never reaches our dispatcher for METHOD calls (self setrank(...) is compiled to
+    // CallBuiltinMethod3/4, id 0x826C, but the VM resolves the handler elsewhere). So the GSC passes
+    // the client slot explicitly through the function slot instead:
+    //   setarchive( "botmovement", slot, forward, right )   setarchive( "botangles", slot, pitch, yaw, roll )
+    //   setarchive( "botaction",   slot, "+attack" )         setarchive( "botstop",   slot )
+    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop")) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
+    {
+        int sn = Scr_GetInt(1);
+        if (sn >= 0 && sn < MAX_BOTS)
+        {
+            BotCmd* c = &g_cmd[sn]; c->active = 1;
+            if (!_stricmp(op, "botmovement") && np >= 4) { c->forward = Scr_GetInt(2); c->right = Scr_GetInt(3); }
+            else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
+            else if (!_stricmp(op, "botaction") && np >= 3)
+            {
+                const char* a = Scr_GetString(2); int bit = ButtonBit(a[0] == '+' || a[0] == '-' ? a + 1 : a);
+                if (bit) { if (a[0] == '-') c->buttons &= ~bit; else c->buttons |= bit; }
+            }
+            else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->forward = 0; c->right = 0; }
+            { static LONG s_fn = 0; if (InterlockedIncrement(&s_fn) <= 12) Log("botcmd: INPUT(fn) op='%s' slot=%d fwd=%d yaw=%d", op, sn, c->forward, c->yaw); }
+        }
+        Scr_AddUndefined(); return;
+    }
+
     int n = SelfNum();
     if (n >= 0 && n < MAX_BOTS)
     {
@@ -288,9 +342,10 @@ static void __cdecl GscBotDispatch(void)
 static void InstallBuiltins(void)
 {
     DWORD op;
-    // Method calls: VM indexes [0x1BD8BF8 + rawId*4] where rawId = 0x8000 | methodId (verified:
-    // 0x1BD8BF8 + 0x826C*4 == 0x1BF84E4 + 364*4). Plain calls index [0x1BF84E4 + id*4].
-    DWORD* m = (DWORD*)(0x1BD8BF8 + (0x8000 | GSC_ID_SETRANK) * 4);   // == A[364]
+    // Methods and functions share ONE table (GSC_METHOD_TABLE == GSC_BUILTIN_TABLE): a method call
+    // with id N reads A[N] at 0x1BF84E4 + N*4, same as a plain call. (The earlier 0x1BD8BF8 + (0x8000|id)*4
+    // formula was wrong by 0x710 bytes: the dispatcher landed outside the table and never ran.)
+    DWORD* m = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */;   // == A[364]
     DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
     VirtualProtect(m, 4, PAGE_EXECUTE_READWRITE, &op); *m = (DWORD)(void*)GscBotDispatch; VirtualProtect(m, 4, op, &op);
     VirtualProtect(f, 4, PAGE_EXECUTE_READWRITE, &op); *f = (DWORD)(void*)GscBotDispatch; VirtualProtect(f, 4, op, &op);
@@ -309,10 +364,11 @@ void InstallBotCmd(void)
 // every FastFile load, so keep re-asserting our slots (same trick as the addtestclient slot).
 void BotCmd_Reassert(void)
 {
+    static LONG g_slotsLogged = 0;
     DWORD op;
-    DWORD* targets[2] = { (DWORD*)(0x1BD8BF8 + (0x8000 | GSC_ID_SETRANK) * 4), (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4) };
+    DWORD* targets[2] = { (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4) };
     for (int k = 0; k < 2; k++) if (*targets[k] != (DWORD)(void*)GscBotDispatch) { VirtualProtect(targets[k], 4, PAGE_EXECUTE_READWRITE, &op); Log("botcmd: re-asserted slot %d (was %08X)", k, *targets[k]); *targets[k] = (DWORD)(void*)GscBotDispatch; VirtualProtect(targets[k], 4, op, &op); }
-    Log("botcmd: slots now seTrank=%08X setarchive=%08X dispatch=%08X", *(DWORD*)(0x1BD8BF8 + (0x8000 | GSC_ID_SETRANK) * 4), *(DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4), (DWORD)(void*)GscBotDispatch);
+    if (g_slotsLogged++ < 3) Log("botcmd: slots now seTrank=%08X setarchive=%08X dispatch=%08X", *(DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, *(DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4), (DWORD)(void*)GscBotDispatch);
 }
 
 // --- SV_CheckTimeouts (0x4EC300) -------------------------------------------------------------------
