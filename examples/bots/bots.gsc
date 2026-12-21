@@ -30,7 +30,6 @@ bots_init()
 	{
 		return;   // _tweakables::init() ran again: keep the single listener from the first call
 	}
-	setarchive( "printconsole", "BOTS: init (listener up)" );
 
 	setdvar( "bots_join_delay", "3" );
 
@@ -54,86 +53,13 @@ bots_init()
 
 	level thread bots_on_connected();
 	level thread bots_balance();
-
-}
-
-bots_join_existing()
-{
-	level endon( "game_ended" );
-
-	// only live player entities: after several map restarts level.players can hold dead
-	// references (name undefined) and a printconsole on them overflowed the VM stack
-	for ( i = 0; i < level.players.size; i++ )
-	{
-		player = level.players[ i ];
-
-		if ( !isdefined( player ) || !isplayer( player ) || !isdefined( player.name ) )
-		{
-			continue;
-		}
-
-		if ( !player bots_is_bot() )
-		{
-			continue;
-		}
-
-		if ( isdefined( player.pers ) )
-		{
-			player.pers[ "isBot" ] = true;
-		}
-
-		needsTeam = ( !isdefined( player.team ) || ( player.team != "axis" && player.team != "allies" ) );
-
-		if ( needsTeam && player.sessionstate != "playing" )
-		{
-			// a restart keeps the entity (and its bots_joined stamp) but drops the team
-			player.bots_joined = undefined;
-			setarchive( "printconsole", "BOTS: late join " + player.name );
-			player thread bots_join();
-		}
-	}
 }
 
 // A bot = a client whose userinfo says so. The dll writes \bot\1 into every slot it claims and
 // names it botN; accept either signal so a renamed slot still works.
-// A bot = a client the dll connected: named botN by the dll (client+0x21428, from the \name\botN
-// in its userinfo). getguid() on this engine does NOT return the \steamid\-1, so the stamp is
-// set on connect and trusted afterwards. Before the stamp, "botN" + an exact N-suffix is the
-// signal (a human called "botkiller" does not match: the name must be bot + digits only).
 bots_is_bot()
 {
-	if ( isdefined( self.pers ) && isdefined( self.pers[ "isBot" ] ) )
-	{
-		return self.pers[ "isBot" ];
-	}
-
-	// not stamped yet: "bot" + 1-2 digits exactly (getsubstr, GSC cannot index a string).
-	// A human called "botkiller" does not match.
-	name = self.name;
-
-	if ( !isdefined( name ) || name.size < 4 || name.size > 6 )
-	{
-		return false;
-	}
-
-	if ( getsubstr( name, 0, 3 ) != "bot" )
-	{
-		return false;
-	}
-
-	tail = getsubstr( name, 3, name.size - 3 );
-
-	for ( i = 0; i < tail.size; i++ )
-	{
-		c = getsubstr( tail, i, 1 );
-
-		if ( c == "" || int( c + "" ) == 0 && c != "0" )
-		{
-			return false;
-		}
-	}
-
-	return true;
+	return issubstr( self.name, "bot" ) || issubstr( self getguid() + "", "bot" );
 }
 
 bots_on_connected()
@@ -144,21 +70,7 @@ bots_on_connected()
 
 		if ( player bots_is_bot() )
 		{
-			if ( isdefined( player.pers ) )
-			{
-				player.pers[ "isBot" ] = true;
-			}
-
 			player thread bots_join();
-		}
-		else
-		{
-			// a human: make sure no earlier run left the stamp on this entity (it would stick
-			// for the whole session and send the human through the bot join / class writes)
-			if ( isdefined( player.pers ) && isdefined( player.pers[ "isBot" ] ) )
-			{
-				player.pers[ "isBot" ] = undefined;
-			}
 		}
 	}
 }

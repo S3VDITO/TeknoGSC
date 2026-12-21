@@ -1,0 +1,67 @@
+# Bot work - bug log (2026-12-21/22 session)
+
+Every entry was found live on TeknoMW3 2.8.1.0 dedicated (`war`, `mp_dome`) and is stated with the
+evidence that proved it. "Fixed in" = the commit; "open" = known, not fixed.
+
+Working baseline to come back to: **`4e66e04`** - 10 bots, 5/5, armed, patrol the waypoint graph,
+pick targets, shoot and kill each other, a human on the server is never targeted.
+
+## Fixed - input / movement
+
+| # | Symptom | Root cause (how it was found) | Fixed in |
+|---|---|---|---|
+| 1 | Bots turn, hold their gun, never walk | The engine's usercmd does not live in `gclient+0x333C`. `SV_BotUsercmd` builds a zero cmd on the stack and calls `SV_ExecUsercmd(client,&cmd)`, which copies it to `client+0x20E94` and only then runs the think; `0x476460 -> 0x4E9030` refreshes `pers.cmd` FROM `client+0x20E94` every frame. Everything written into `gclient+0x333C` was overwritten before Pmove saw it. (rizin: `SV_ExecUsercmd` 0x4E7760, `0x476460`) | hook `SV_ExecUsercmd`, patch the engine's own stack cmd in place - `f317653` |
+| 2 | Bots walk BACKWARDS | `0x800000` was read off a human cmd as "W"; the little-endian dword was misread. `0x800000` is BACK. | `24cc6bb` (superseded by #8) |
+| 3 | Bots fly / climb into the sky | `gclient+0x60` is `viewangles` on IW5, not `delta_angles` (IW4x layout); "- delta" fed garbage into the heading. Also `+0x3368` is the previous frame's cmd copy. | `f317653` |
+| 4 | Every bot a constant angle off its target (bot1 -75 deg, bot2 +119) | cmd angles are applied ON TOP OF `ps.delta_angles` per bot. | angles via the stock `setplayerangles()`, the dll only holds W - `f317653` |
+| 5 | Bots stare into the sky | `vectortoangles` returns pitch in `[0..360)`, `getplayerangles` in `[-90..90]`; 356 vs 123 summed into +33/step. | normalise pitch before turning - `4e66e04` |
+| 6 | Bots visible, but a human sees no minimap arrows / not rendered | `botunfreeze` forced `pm_type=5` + `sessionState=2` from the dll: the slot looks playing while `ClientSpawn` never ran for it. | removed - `f317653` |
+| 7 | Micro-freezes while bots walk | `Log()` is a synchronous file write on the game thread; 3 lines per bot per 50 ms. | per-frame logs removed - `cc9da72` |
+| 8 | `+attack` never fires (gun stays, no kills) | Buttons are READ from `cmd+0x08` (`test [cmd+8],0x800` in `ClientThink_player` 0x475D17); the stock's `or [cmd],1` at `+0x00` is the bot flag word. | buttons at `+0x08` - `4e66e04` |
+
+## Fixed - weapons
+
+| # | Symptom | Root cause | Fixed in |
+|---|---|---|---|
+| 9 | Gun appears at spawn, gone 1.25 s later | `buttons` written into the `serverTime` slot (`+0x04`): a cmd "from the future" every frame, the engine takes the weapon away. Proven by isolation: no cmd -> gun stays; memset + stock serverTime -> gun stays. | keep the stock serverTime, OR bits in - `4e66e04` |
+| 10 | Bots spawn with empty hands | A test client has an empty playerdata blob: `class0` resolves to nothing, the stock class menu takes the gun. | `bots_setclasses()` writes 5 custom classes into the bot's playerdata (BW `setClasses`), join `custom1..5`; `main/TDM_default.dsr` also has 5 armed default classes - `4e66e04` |
+
+## Fixed - scripts / logic
+
+| # | Symptom | Root cause | Fixed in |
+|---|---|---|---|
+| 11 | A joining human gets thrown between teams | `bots_init` ran twice per map (`_tweakables::init()` runs more than once): every extra run added another `"connected"` listener and replayed the menuresponse join for every bot. | `bots_init_calls` guard - `3436922` |
+| 12 | Split drifts to 4/6, then ping-pongs | `autoassign` at a 10-bot burst; a `menuresponse team` on a SPAWNED player is ignored by the stock menu; a `changeclass` on a spawned bot re-runs the class menu and freezes it. | 2 s watchdog with the gametype's own `[[level.axis]]()` / `[[level.allies]]()` - `f317653` |
+| 13 | Patrol fights the aim thread over `setplayerangles` | `bots_movetowards` kept turning to the node while `bots_aim` turned to the enemy. | walk yields to a target the bot can engage (gun + range) - `f530ec7` |
+| 14 | All bots stand still, staring at each other across the map | target memory 2 s + no range: every bot saw an enemy through open Dome and never walked. | memory 0.5 s, engage range 1500, humans never targeted - `f530ec7` |
+| 15 | `compile error: local variable 'bots_fire_range' not found` | `#define` is NOT a preprocessor for gsc-tool iw5: it becomes a local variable with a lower-cased name. | constants on `level.bots_*` - `4e66e04` |
+| 16 | `bots_init` dies silently, bots stay spectators, no log line at all | `name[0]` - GSC cannot index a string. (The same bug in `bots_is_bot` was misread as a "late join overflow".) | `getsubstr` - `1e9d497` |
+
+## Fixed - humans on the server
+
+| # | Symptom | Root cause | Fixed in |
+|---|---|---|---|
+| 17 | Human connecting into a slot the pump believes is "its bot" gets ClientBegin re-arms, keeper writes, a renamed name, a steered usercmd | `g_isBot[]` is indexed by slot number; `DoManualConnect` writes `bot%d` into `client+0x21428` and memsets the stats block. | a slot is "ours" only while flagged AND netchan still NA_BOT (`client+0x28 == 0`): `IS_OUR_BOT()` in the pump, keeper, `ClientBeginHook`, `SV_BotUsercmd`, `SV_ExecUsercmd`; the claim refuses a slot with a real netchan even at CS_FREE - `1e9d497` |
+| 18 | "server does not start" for a user with the dev dll | `gsc_hook.log` filled with per-frame `botcmd: slots now` lines (hundreds of MB). | release build `TEKNO_NO_BOTS` (`v0.3.1`), per-frame logs removed, log rotates at 64 MB - `5c9b014`, `1e9d497` |
+
+| 19 | Bots connect but sit in Spectators forever, no `BOTS:` line at all | `dist/custom_scripts/maps/mp/_tekno_entry.gsc` in git was the **release** entry (empty `start()`, `#include maps\mp\bots` gone) since v0.3.1; the working dev entry existed only in the game folder. `_tekno_entry` compiled to **3 bytes** instead of ~9. Any `git checkout <commit> -- dist/...` brings the empty one back. | dev entry committed; the release keeps its own copy under `dist/release/` - this commit |
+
+## Open / known
+
+| # | Symptom | What is known | Status |
+|---|---|---|---|
+| A | After a `map_restart` (or a map change) the 10 bots sit in **Spectators**, rank 1, and never rejoin | The pump's `re-arm` ("svs.time jumped backwards") has **never** fired in any log (`grep re-arming` = 0). The engine re-creates the client/gclient on restart; the bots keep `state 5`, so the pump leaves them alone, and no new `"connected"` event reaches `bots_on_connected`. The engine's own path for this is `SV_SendClientGameState`: `cmp [client],4; call SV_ClientEnterWorld` (0x4E7BF6 / 0x4E7DF0) - i.e. a restart puts a client back to CS_PRIMED and re-enters it; our bots never get that. | open. Two attempts did NOT work and were reverted: `bots_join_existing()` at `bots_init` (the overflow was really bug #16, so it deserves a retry now that `is_bot` is fixed); a unique netchan port per bot (hung the server at the first `SV_BotFrame`). Correct fix is most likely in the dll: on a restart, drop every bot slot back to `CS_CONFIGURING` + `g_botNeedsEnter=2` so the existing Begin/EnterWorld pump re-enters them, and let the engine deliver `"connected"` normally. |
+| B | `Internal script stack overflow` (server hang) during start-up | Only ever seen with a `printconsole` built from an undefined string in a loop over `level.players` (`<non-string msg type 0>` repeated, then `Sys_Error`). | fixed by #16 and #17; not reproduced since on the `4e66e04` / `1e9d497` scripts. If it comes back: the last `gsc:` line before the `Sys_Error` names the loop. |
+| C | "Connect due to ..." drop when a human joins during the bot burst | Not captured once: no `DROP:` line was ever shown from such a run (`DropReasonHook` logs every drop as `DROP: slot= name= reason=`). `SV_DirectConnect` (0x4E84B4, rizin) scans every slot with `NET_CompareAdr` + a qport compare and treats "same address" as "already connected"; all bots share the all-zero address, so a collision is possible in theory. | open, unproven. Next time it happens: `grep -a "DROP:" gsc_hook.log` from the last `Server started`. Mitigation in place: `sv_maxclients 14`, the pump never takes the last 2 free slots, claim requires `CS_FREE && netchan == 0`. |
+| D | Browser shows the server as 0/14 (or `player count: 2` with 10 bots + 1 human) | `player count` is `TeknoMW3S.dll`'s: `0x1001D640` counts `state != CS_FREE` over 32 slots, stride 0x78688 - our bots with `state 5` SHOULD count. The count of 2 was taken from a run where 8 bots had already dropped (see A/C), not from a filter. | open. Re-measure on a healthy run first; if all 10 are `state 5` and it still says 2, the browser's A2S reply uses a different counter (candidate `0x1000F8E0` in TeknoMW3S.dll). |
+| E | ~1 in 5 server starts dies at `Starting Server` with `eip=00593D33` | Engine: a null `ui_currentFeederMapIndex` dvar read in `Com_Frame` (0x593D33). Happens with the stock `d3d9.dll` too. | not ours; documented in the release README, start again. |
+| F | Waypoints only for `mp_dome` | BW ships `wps_<map>.gsc` per map; only dome was copied. | open - copy the others from `examples/bot_warfare` when needed. |
+| G | Ported BW modules not wired | `bots_aim.gsc` (skill presets, bone selection, prediction), `bots_weapon.gsc` (reload, stance, fire discipline), `bots_objective.gsc` (dom/sd/koth/hq) compile clean and are in the tree, but `bots.gsc` does not call them. `bots_grenade.gsc` was never finished (agent stopped). | open - wire one at a time, verify live, commit. |
+
+## Rules that came out of this (also in PORT_CONTRACT.md)
+
+* Never guess an offset: dump a HUMAN's live struct next to a bot's and diff them (`DUMP`, `SPAWNFLAG`, `HUMAN` probes). Three "impossible" bugs (#1, #8, #9) fell to that in one run each.
+* Isolate before you patch: "no cmd at all -> gun stays" took one build and removed half the search space.
+* `Log()` on the game thread is a freeze; keep the hot path silent.
+* Every "it does not work" needs `spawns > 0` in the SAME log slice - an empty slice read as a failure three times this session.
+* `gsc_hook.log` is append-only: slice from the last `Server started - map`.

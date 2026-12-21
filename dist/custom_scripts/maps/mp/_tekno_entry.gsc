@@ -10,6 +10,7 @@
 start()
 {
 	// Bots: d3d9.dll connects 10 test clients on its own; bots.gsc joins them to a team +
-	// class and feeds them input. No InfinityScript plugin, no Bot Warfare.
+	// class and drives them (patrol, targeting, aim/fire). No InfinityScript plugin.
+	// (The release build is compiled with TEKNO_NO_BOTS and ships an EMPTY start().)
 	thread maps\mp\bots::bots_init();
 }
