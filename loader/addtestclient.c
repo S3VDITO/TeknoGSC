@@ -258,30 +258,6 @@ static int  g_lastSpawnTime = -1000000;
 void BotPump(void)
 {
     { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
-    // SPAWN-FLAG PROBE (BotPump sees EVERY client, humans too - SV_BotUsercmd only sees bots):
-    // the engine runs ClientSpawn from ClientThink only when a spawn flag is set in the usercmd
-    // (0x47628D: cmp byte [esp+0x170],0). Catch every pm_type change of every state-5 client and dump
-    // pers.cmd / pers.oldcmd / gentity+0x104.. at that moment - a human respawn shows the flag.
-    {
-        BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
-        static int s_lastPm[64]; static int s_logged[64];
-        for (int i = 0; i < maxc; i++)
-        {
-            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-            if (*(int*)cl != 5) { s_lastPm[i] = -1; continue; }
-            BYTE* ge = (BYTE*)0x018FBB28 + (size_t)i * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158); if (!gc) continue;
-            int pm = ((int*)gc)[1];
-            if (s_lastPm[i] >= 0 && s_lastPm[i] != pm && s_logged[i] < 4)
-            {
-                s_logged[i]++;
-                char h1[200], h2[200]; int n = 0; BYTE* c = gc + 0x333C;
-                for (int j = 0; j < 0x2C; j++) n += _snprintf(h1 + n, sizeof(h1) - n - 1, "%02X%s", c[j], (j % 4 == 3) ? " " : "");
-                n = 0; c = gc + 0x3368; for (int j = 0; j < 0x2C; j++) n += _snprintf(h2 + n, sizeof(h2) - n - 1, "%02X%s", c[j], (j % 4 == 3) ? " " : "");
-                Log("SPAWNFLAG %s%d pm %d->%d flags=0x%X sess=%d | CMD %s| OLD %s", g_isBot[i] ? "BOT" : "HUMAN", i, s_lastPm[i], pm, ((int*)gc)[3], ((int*)gc)[0x330C / 4], h1, h2);
-            }
-            s_lastPm[i] = pm;
-        }
-    }
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);

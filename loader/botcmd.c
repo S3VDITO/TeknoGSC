@@ -232,13 +232,6 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         *(char*)(u + 0x1E) = 0;
         *(int*)(u + 0x20) = 0x7FF;
     }
-    // DELTA-ANGLES HUNT: engine view yaw minus the wanted yaw is a per-bot constant (bot1 -75,
-    // bot2 +119) = ps.delta_angles[1]. ClientSpawn VectorClears gclient+0x150 and +0x194 (rizin
-    // 0x474C4E / 0x474C5A). Dump both as 3 floats, once per slot, next to the wanted yaw.
-    { static LONG s_dh[64]; if (num >= 0 && num < 64 && g_cmd[num].yaw != 0 && InterlockedIncrement(&s_dh[num]) <= 3) {
-        float* a = (float*)((BYTE*)*(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158) + 0x150);
-        float* b = (float*)((BYTE*)*(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158) + 0x194);
-        Log("botcmd: DELTA slot %d want=%.1f | +150: %.1f %.1f %.1f | +194: %.1f %.1f %.1f", num, (num >= 0 && num < MAX_BOTS) ? (float)g_cmd[num].yaw : 0.f, a[0], a[1], a[2], b[0], b[1], b[2]); } }
     ((SvExecUsercmdFn)g_execStub)(client, cmd);
 }
 

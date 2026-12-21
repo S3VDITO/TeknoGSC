@@ -25,7 +25,6 @@ bots_init()
 	// "connected" listener and replay the menuresponse join for every bot (and confuse real players'
 	// team menus). One listener per map, ever.
 	level.bots_init_calls = ( isdefined( level.bots_init_calls ) ? level.bots_init_calls + 1 : 1 );
-	setarchive( "printconsole", "BOTS: bots_init call #" + level.bots_init_calls );
 
 	if ( level.bots_init_calls > 1 )
 	{
@@ -251,13 +250,6 @@ bots_movetowards( goal, arrive )
 		{
 			time = 0;
 
-			if ( self.name == "bot1" || self.name == "bot2" )
-			{
-				ang = self getplayerangles();
-				setarchive( "printconsole", "BOTS: ang " + self.name + " engine=" + ang[0] + "," + ang[1] + " want=" + yaw );
-				o = self getorigin();
-				setarchive( "printconsole", "BOTS: where " + self.name + " xy=" + int( o[0] ) + "," + int( o[1] ) + " z=" + int( o[2] ) + " alive=" + self.health + " sess=" + self.sessionstate );
-				setarchive( "printconsole", "BOTS: leg " + self.name + " dist=" + int( distance( self getorigin(), goal ) ) + " vel=" + int( length( self getvelocity() ) ) + " z=" + int( self getorigin()[2] ) );
 			}
 
 			if ( distancesquared( self getorigin(), lastori ) < 32 * 32 )
@@ -273,7 +265,6 @@ bots_movetowards( goal, arrive )
 
 				stucks++;
 				randomdir = self getRandomLargestStafe( stucks );
-				setarchive( "printconsole", "BOTS: stuck " + self.name + " x" + stucks + " -> " + randomdir );
 
 				// walk into the freest direction for `stucks` seconds
 				end = gettime() + stucks * 1000;
@@ -396,7 +387,6 @@ bots_dowalk( goal, dist )
 					self.bot_second = astar[current - 1];
 				}
 
-				setarchive( "printconsole", "BOTS: walk " + self.name + " node " + self.bot_next + " (" + current + " left)" );
 
 				if ( !self bots_movetowards( level.waypoints[self.bot_next].origin, 48 ) )
 				{
@@ -474,7 +464,6 @@ bots_think()
 			continue;
 		}
 
-		setarchive( "printconsole", "BOTS: goal " + self.name + " -> node " + dest );
 		reached = self bots_dowalk( level.waypoints[dest].origin, 64 );
 
 		if ( reached )
