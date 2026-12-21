@@ -25,6 +25,7 @@
 
 #include <windows.h>
 #include <stdio.h>
+#include <intrin.h>
 #include "hook_core.h"
 
 #define GSC_BUILTIN_TABLE  0x1BF84E4
@@ -88,6 +89,11 @@ static DWORD WINAPI BotKeeperThread(LPVOID param)
         *(int*)(cl + 0x2146C) = now;
         *(int*)(cl + 0x21464) = now;
         *(int*)(cl + 0x21468) = now;
+        // reliable command overflow fix: bots never ACK, so keep ackSeq (+0x20E74) synced
+        // with sendSeq (+0x20E70) or the 128-slot queue fills (FUN_004EB0B0 kicks at
+        // sendSeq-ackSeq == 0x81 with EXE_SERVERCOMMANDOVERFLOW after ~a minute).
+        // Same offsets as master131's ResetReliableCmd for 1.9.461 - verified on 1.4.382.
+        *(int*)(cl + 0x20E74) = *(int*)(cl + 0x20E70);
         // (flag handling lives in the builtin + SV_BotUsercmd hook; the keeper only refreshes clocks)
     }
     }
@@ -139,6 +145,13 @@ static void BuildUserinfo(char* dst, size_t cap, int n)
 // The builtin handler: void __cdecl (void). Returns the new player's entity to the VM.
 static void __cdecl GscAddTestClient(void)
 {
+    // Tekno routes the server-frame init call site (0x49F613, original target = this table
+    // slot 0x47B700) through here OUTSIDE any GSC call (vmDepth == 0, checked live via the
+    // entryhook). Touching VM state in that context corrupts the global code cursor
+    // (0xDECA6 family crashes). Behave as the bare-RET stub whenever there is no active
+    // script call: vmDepth at 0x1F3BB7C == 0.
+    if (*(int*)0x1F3BB7C == 0) return;
+
     BYTE* clients = (BYTE*)SVS_CLIENTS;
     int maxc = *(int*)SVS_MAXCLIENTS;
     if (maxc <= 0 || maxc > 64) maxc = 18;
@@ -268,9 +281,37 @@ int InstallAddTestClientHook(void)
     *slot = (DWORD)(void*)GscAddTestClient;
     VirtualProtect(slot, 4, op, &op);
     { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
+    InstallDropReasonHook();
     static LONG keeperStarted = 0;
     if (InterlockedCompareExchange(&keeperStarted, 1, 0) == 0) { CreateThread(NULL, 0, BotKeeperThread, NULL, 0, NULL); Log("addtestclient: keeper thread started"); }
     return (int)*slot;
+}
+
+// --- SV_SetDropReason hook (0x4E68D0): logs every client drop reason + the caller -------
+// The overflow kick (FUN_004EB0B0) and other drop paths store the reason string here
+// before dropping; Tekno's own silent drops may pass through as well. The copied
+// original is the whole 28-byte function (ends with RET, no PC-relative instructions).
+static BYTE g_dropOrig[32];
+typedef void (__cdecl *DropReasonFn)(int client, const char* reason);
+static void __cdecl DropReasonHook(int client, const char* reason)
+{
+    void* ret = _ReturnAddress();
+    int slot = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
+    Log("DROP: slot=%d name='%s' reason='%s' caller=%08X",
+        slot, (char*)(client + 0x41C94), reason ? reason : "(null)", (unsigned)(ULONG_PTR)ret);
+    ((DropReasonFn)g_dropOrig)(client, reason);
+}
+
+static void InstallDropReasonHook(void)
+{
+    BYTE* fn = (BYTE*)0x4E68D0;
+    memcpy(g_dropOrig, fn, 0x1C);
+    DWORD op; VirtualProtect(g_dropOrig, sizeof(g_dropOrig), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &op);
+    fn[0] = 0xE9;
+    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)DropReasonHook - (LONG_PTR)(fn + 5));
+    VirtualProtect(fn, 5, op, &op);
+    Log("addtestclient: drop-reason hook installed");
 }
 
 // Dump the engine's canonical-string table (SL) once, so pack_gsc.py can pre-resolve far-call
