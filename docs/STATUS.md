@@ -27,31 +27,39 @@ Known engine issue, not the loader: about 1 in 5 starts dies at "Starting Server
     slot prep marks stats "already set" (`word +0x452B2 = 0x3FF` + two memsets, the step the Steam
     AddTestClient addon does) so `SV_ClientEnterWorld` does not park the slot on `requeststats`, and
     writes the name to `client+0x21428` (where the engine keeps it; the old `+0x41C94` is the netadr).
-  * **dll feeds input** (`loader/botcmd.c`, `SV_BotUsercmd` hook). Ground truth, read from a DUMP of
-    a human's gclient while walking next to a steered bot: the engine-written `pers.cmd`
-    (`gclient+0x333C`) carries `buttons = 0x8000` for W (S `0x10000`, A `0x20000`, D `0x40000`,
-    sprint `0x20`) and **zeros in every angle field even while the player turns** - the heading lives
-    only in `ps.viewangles` (`float[3]` at `gclient+0x60`, found by matching a float dump against
-    `getPlayerAngles()`). The hook therefore writes the buttons into `pers.cmd` and the wanted
-    yaw into `ps.viewangles`, then runs the stock trampoline. Three wrong turns on the way, all
-    now documented in the code: `0x800000` is BACK (misread the little-endian dword - "bots walk
-    backwards"), `gclient+0x3368` is the previous frame's copy, and `- ps.delta_angles` at `+0x60`
-    was garbage (that offset is `viewangles`, not `delta_angles`, on IW5).
+  * **dll feeds input** (`loader/botcmd.c`, `SV_ExecUsercmd` hook at 0x4E7760). The whole chain,
+    read from rizin: `SV_BotUsercmd` builds a zero usercmd on the stack and calls
+    `SV_ExecUsercmd(client, &cmd)`, which copies it to `client+0x20E94` and then runs the think;
+    `0x476460` refreshes `pers.cmd` (`gclient+0x333C`) FROM `client+0x20E94` every frame. Writing into
+    `gclient+0x333C` was therefore always overwritten (the bots ran on a zero cmd and "flew" once
+    pm_type was forced). The hook patches the engine's own stack cmd in place, before the copy.
+    Layout: `+0x00` serverTime, `+0x04` buttons (W `0x8000`, S `0x10000`, A `0x20000`, D `0x40000`,
+    sprint `0x20`, jump `+gostand`), `+0x08/+0x0C/+0x10` angles (short), `+0x1C` forwardmove,
+    `+0x1D` rightmove (PM_Move 0x421540 reads them from pmove+0x4C/0x4D = cmd+0x1C/0x1D).
+  * **angles go through the stock `setplayerangles()`**, not the cmd: the cmd's yaw is applied on
+    top of `ps.delta_angles` and every bot ended up a constant offset off its heading (bot1 -75,
+    bot2 +119). The engine's player method handles that itself - `getplayerangles()` now equals the
+    wanted yaw to 0.001 deg. The dll only holds the move key.
+  * **Do NOT touch `ps.pm_type` / `sess.sessionState` from the dll.** Forcing them to the human
+    values (PM_NORMAL / playing) makes the engine treat the slot as playing without ever having
+    run `ClientSpawn` for it: the bots walk but the clients never see them (no minimap arrows, not
+    rendered). Left alone, the engine's own path spawns them visibly and killable.
   * **GSC joins and patrols them** (`examples/bots/bots.gsc`, the only script): on `connected`,
-    `menuresponse team_marinesopfor autoassign`, then `changeclass class0` only when unclassed (a
-    changeclass on a spawned player re-runs the class menu and freezes the bot). `bots_init` guards
-    against `_tweakables::init()` running twice. A 2 s watchdog moves one bot to the smaller team
-    if the split drifts past 5/5 (never with a `changeclass`). Input calls go through the
-    **function** slot (`setarchive("botmovement", slot, fwd, right)` / `"botangles"`) with the
-    client slot passed explicitly - the engine never routes method calls (`self setrank`) to our
+    `menuresponse team_marinesopfor autoassign`, then `changeclass class0` only when unclassed.
+    `bots_init` guards against `_tweakables::init()` running twice. The 5/5 watchdog switches a
+    settled bot with the gametype's own join functions (`[[level.axis]]()` / `[[level.allies]]()`),
+    never a `changeclass` and never a menuresponse on a spawned player (both are ignored / freeze).
+    Input goes through the **function** slot (`setarchive("botmovement", slot, fwd, right)`) with the
+    client slot passed explicitly: the engine never routes method calls (`self setrank`) to the
     dispatcher.
-  * **Waypoint patrol, Bot Warfare style**: `maps/mp/mp_dome/wps_dome.gsc` (Bot Warfare's graph,
-    209 nodes with `children`, entry renamed `load_waypoints` - `main` is an engine token). Each
-    bot stands on a node, picks a walkable child (never the one it came from, `stand` nodes only),
-    walks to it in a straight line (`vectortoangles` to the node, re-aimed every 0.2 s, 48 units
-    counts as arrived, 30 s cap per leg), repeat. Live: bots reach node after node (`dist` to the
-    goal falls monotonically 536 -> 110 on a leg, 5-8 hops per bot per minute). No A*, no
-    obstacle avoidance - adjacent `stand` nodes on `wps_dome` see each other.
+  * **Waypoint patrol, Bot Warfare ported** (`examples/bots/bots_nav.gsc`): BW's binary heap, A*
+    over the graph with per-team path-usage penalties, `getNearestWaypoint[WithSight]`, and
+    `_bot_internal`'s `movetowards` / `doWalk` (stuck = no progress for 3 s -> knife + jump at the
+    goal + strafe into the freest of 8 traced directions; slow -> mantle jump). Graph:
+    `maps/mp/mp_dome/wps_dome.gsc` (BW's 209 nodes, entry renamed `load_waypoints`).
+  * Live (war, mp_dome, with a human on the server): 10 bots 5/5, visible, killable, walking
+    node after node (32 nodes reached in a couple of minutes), 0 GSC errors. Known: brief
+    micro-freezes while they walk (open).
 * Removed: InfinityScript plugin `scripts/BotsSpawn.auto.dll` (kept as `.REMOVED` next to it).
 
 ## Rules learned the hard way (all verified by control runs)

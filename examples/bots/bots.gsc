@@ -144,10 +144,17 @@ bots_switch( player, toTeam )
 	}
 
 	setarchive( "printconsole", "BOTS: balance " + player.name + " -> " + toTeam );
-	player notify( "menuresponse", "team_marinesopfor", toTeam );
-	// NO changeclass here: on a spawned player it re-runs the class menu and freezes the bot.
-	// The stock team change respawns the bot with the class it already has.
-	wait 1;
+
+	// the gametype's own join functions (what Bot Warfare's teamBots uses): a menuresponse "team"
+	// on an already-spawned player is ignored by the stock menu, these always switch + respawn
+	if ( toTeam == "axis" )
+	{
+		player thread [[ level.axis ]]();
+	}
+	else
+	{
+		player thread [[ level.allies ]]();
+	}
 }
 
 // Join: team first (autoassign - the engine balances the sides itself), then a class.
@@ -235,7 +242,9 @@ bots_movetowards( goal, arrive )
 	{
 		vec = goal - self getorigin();
 		yaw = vectortoangles( ( vec[0], vec[1], 0 ) )[1];
-		setarchive( "botangles", slot, 0, yaw, 0 );
+		// angles through the ENGINE (stock player method - it handles delta_angles itself);
+		// the dll only has to hold the move key
+		self setplayerangles( ( 0, yaw, 0 ) );
 		setarchive( "botmovement", slot, 127, 0 );
 
 		if ( time > 3000 )
@@ -246,6 +255,8 @@ bots_movetowards( goal, arrive )
 			{
 				ang = self getplayerangles();
 				setarchive( "printconsole", "BOTS: ang " + self.name + " engine=" + ang[0] + "," + ang[1] + " want=" + yaw );
+				o = self getorigin();
+				setarchive( "printconsole", "BOTS: where " + self.name + " xy=" + int( o[0] ) + "," + int( o[1] ) + " z=" + int( o[2] ) + " alive=" + self.health + " sess=" + self.sessionstate );
 				setarchive( "printconsole", "BOTS: leg " + self.name + " dist=" + int( distance( self getorigin(), goal ) ) + " vel=" + int( length( self getvelocity() ) ) + " z=" + int( self getorigin()[2] ) );
 			}
 
@@ -254,7 +265,11 @@ bots_movetowards( goal, arrive )
 				setarchive( "botaction", slot, "+melee" );
 				wait 0.1;
 				setarchive( "botaction", slot, "-melee" );
+				// first try: jump straight at the goal (mantle up the ledge), then the strafe
+				setarchive( "botaction", slot, "+gostand" );
+				setarchive( "botmovement", slot, 127, 0 );
 				wait 0.4;
+				setarchive( "botaction", slot, "-gostand" );
 
 				stucks++;
 				randomdir = self getRandomLargestStafe( stucks );
@@ -280,9 +295,12 @@ bots_movetowards( goal, arrive )
 		}
 		else if ( timeslow > 0 && ( timeslow % 1000 ) == 0 )
 		{
-			// Bot Warfare tries a mantle here: jump (+gostand is the IW "stand/jump" button)
+			// Bot Warfare's doMantle: a ledge that is too high to walk (waypoint graphs link stand
+			// nodes across a 60-unit drop: 179 z=-254 -> 187 z=-313 on dome) needs a jump WHILE
+			// pushing forward. +gostand is the IW stand/jump button; keep W held through it.
 			setarchive( "botaction", slot, "+gostand" );
-			wait 0.1;
+			setarchive( "botmovement", slot, 127, 0 );
+			wait 0.3;
 			setarchive( "botaction", slot, "-gostand" );
 		}
 
@@ -437,8 +455,6 @@ bots_think()
 
 	self.bots_spawned = true;
 	self.bot_lastnode = -1;
-	// our test clients skip ClientSpawn's PM_NORMAL: put the bot into the movement mode a human spawns in
-	setarchive( "botunfreeze", self getentitynumber() );
 	self.bot_lastsecond = -1;
 	setarchive( "printconsole", "BOTS: spawn " + self.name + " team=" + self.team + " class=" + self.class );
 	self thread bots_watch_death();

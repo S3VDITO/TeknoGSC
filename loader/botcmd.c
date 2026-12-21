@@ -193,50 +193,68 @@ static void __cdecl SvBotUsercmdBody(void* client)
         ((SvBotUsercmdFn)g_stub)(client);
         return;
     }
-    BotCmd* c = &g_cmd[num];
-    // HOW BOT INPUT REALLY WORKS ON IW5 (found by poking the engine's own stored cmd):
-    // the engine keeps every client's last usercmd at gclient+0x3368 (pers.oldcmd); every think
-    // 0x476460 shifts it to +0x333C (pers.cmd) and ClientThink_real/Pmove consume THAT. Injecting a
-    // hand-built cmd through SV_ExecUsercmd never moved the bots (its copy lands in the client, not
-    // in the gclient the mover reads). So we edit pers.oldcmd in place and let the STOCK
-    // SV_BotUsercmd trampoline run the think path.
-    //   +0x00 serverTime   +0x04 buttons (0x800000 W, 0x1000000 S, 0x2000000 A, 0x4000000 D)
-    //   +0x08 pitch (int, ANGLE2SHORT)   +0x0C yaw   +0x10 roll   (+0x14.. weapon, untouched)
-    BYTE* gc = *(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158);
-    if (!gc) { __asm { mov edi, client } ((SvBotUsercmdFn)g_stub)(client); return; }
-    {
-        BYTE* oldcmd = gc + 0x333C;   // pers.cmd = the one ClientThink reads THIS frame (0x3368 is the previous frame's copy)
-        // yaw is ABSOLUTE (ANGLE2SHORT). The IW4x-style "- ps.delta_angles" correction was wrong here:
-        // playerState +0x60 is not delta_angles on IW5 (it read back as garbage, 1122880718), so the
-        // bots were steered to a random heading. The experiment that made them walk used absolute yaw.
-        int buttons = 0;
-        // IW button bits (iw4x usercmdButtonBits): ATTACK 1, SPRINT 1<<1, MELEE 1<<2, ACTIVATE 1<<3,
-        // RELOAD 1<<4, FRAG 1<<14, REMOTE 1<<20. W/S/A/D are NOT buttons here: they are the signed
-        // forward/right bytes of the stored cmd (+0x24/+0x25, see below). The earlier "0x800000 = W"
-        // read off a human cmd was a sprint/stance flag: feeding it made the bots walk BACKWARDS.
-        buttons |= (c->buttons & ~(BTN_FORWARD|BTN_BACK|BTN_MOVELEFT|BTN_MOVERIGHT));
-        if (c->forward > 40) buttons |= BTN_SPRINT;   // sprint while walking forward
-        *(int*)(oldcmd + 0x00) = *(int*)SVS_TIME;
-        *(int*)(oldcmd + 0x04) = buttons;
-        // movement: signed forward/right bytes. In the human's stored cmd the moving sample had
-        // FF 07 00 00 at +0x24 while walking forward: +0x24 is forwardmove (char), +0x25 rightmove.
-        // angles are THREE SHORTS at +0x08/+0x0A/+0x0C (classic CoD usercmd_t), each ANGLE2SHORT =
-        // deg*65536/360. Written as int they never took effect: the bot kept turning at a fixed rate
-        // (calibration log: look = -23, -3, 16, 36 ... regardless of the wanted yaw).
-        // Angles: the engine steers from ps.viewangles (float[3] at gclient+0x60: pitch, yaw, roll -
-        // found by matching a float dump against getPlayerAngles()). Writing angles into the cmd did
-        // nothing: the bot kept rotating at a fixed +20 deg/step regardless of the wanted yaw.
-        // So set viewangles directly and leave the cmd's angle fields alone.
-        float* view = (float*)(gc + 0x60);
-        view[0] = (float)c->pitch;
-        view[1] = (float)c->yaw;
-        view[2] = (float)c->roll;
-        // cmd angle fields stay 0 like a human's engine-written cmd (the DUMP shows zeros there even
-        // while the player turns): the heading lives in ps.viewangles only.
-        *(int*)(oldcmd + 0x08) = 0; *(int*)(oldcmd + 0x0C) = 0; *(int*)(oldcmd + 0x10) = 0;
-    }
+    // Steering happens in the SV_ExecUsercmd hook below (the engine's own cmd, before it is
+    // copied into the client). Here: just run the stock bot path for this slot.
     __asm { mov edi, client }
     ((SvBotUsercmdFn)g_stub)(client);
+}
+
+// --- SV_ExecUsercmd (0x4E7760) hook: the one place the engine's cmd can be steered ---------------
+// SV_BotUsercmd builds a zero usercmd on the stack and calls SV_ExecUsercmd(client, &cmd), which
+// copies it into client+0x20E94 (rep movsd, 44 bytes) and only THEN runs the think. Writing into
+// gclient+0x333C was always overwritten by that copy (rizin: 0x476460 -> 0x4E9030 refreshes
+// pers.cmd from client+0x20E94 every frame). So patch the stack cmd here, in place.
+typedef void (__cdecl *SvExecUsercmdFn)(void* client, void* cmd);
+static BYTE g_execStub[24];
+static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
+{
+    int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
+    if (num >= 0 && num < MAX_BOTS && g_isBot[num] && g_cmd[num].active)
+    {
+        BotCmd* c = &g_cmd[num];
+        BYTE* u = (BYTE*)cmd;
+        int buttons = c->buttons;
+        if (c->forward > 40) buttons |= BTN_SPRINT;
+        // IW5 usercmd as consumed by Pmove (PM_Move 0x421540 reads forward from cmd+0x1C and right
+        // from cmd+0x1D; ClientThink_player 0x475D8A stores cmd+0x0C..0x14 as the view):
+        //   +0x00 serverTime  +0x04 buttons  +0x08/+0x0C/+0x10 angles (short, ANGLE2SHORT)
+        //   +0x1C forwardmove (char)  +0x1D rightmove (char)  +0x1E upmove (char)  +0x20 0x7FF
+        memset(u, 0, 0x2C);
+        *(int*)(u + 0x00) = *(int*)SVS_TIME;
+        *(int*)(u + 0x04) = buttons;
+        // angles[0] = pitch @ +0x08, angles[1] = yaw @ +0x0C (classic CoD usercmd order; the swapped
+        // order made the bots crawl at 55 u/s while climbing - the yaw was being applied as pitch)
+        *(short*)(u + 0x08) = (short)(c->pitch * 65536 / 360);
+        *(short*)(u + 0x0C) = (short)(c->yaw   * 65536 / 360);
+        *(short*)(u + 0x10) = (short)(c->roll  * 65536 / 360);
+        *(char*)(u + 0x1C) = (char)(c->forward > 40 ? 127 : (c->forward < -40 ? -127 : 0));
+        *(char*)(u + 0x1D) = (char)(c->right > 40 ? 127 : (c->right < -40 ? -127 : 0));
+        *(char*)(u + 0x1E) = 0;
+        *(int*)(u + 0x20) = 0x7FF;
+    }
+    // DELTA-ANGLES HUNT: engine view yaw minus the wanted yaw is a per-bot constant (bot1 -75,
+    // bot2 +119) = ps.delta_angles[1]. ClientSpawn VectorClears gclient+0x150 and +0x194 (rizin
+    // 0x474C4E / 0x474C5A). Dump both as 3 floats, once per slot, next to the wanted yaw.
+    { static LONG s_dh[64]; if (num >= 0 && num < 64 && g_cmd[num].yaw != 0 && InterlockedIncrement(&s_dh[num]) <= 3) {
+        float* a = (float*)((BYTE*)*(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158) + 0x150);
+        float* b = (float*)((BYTE*)*(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158) + 0x194);
+        Log("botcmd: DELTA slot %d want=%.1f | +150: %.1f %.1f %.1f | +194: %.1f %.1f %.1f", num, (num >= 0 && num < MAX_BOTS) ? (float)g_cmd[num].yaw : 0.f, a[0], a[1], a[2], b[0], b[1], b[2]); } }
+    ((SvExecUsercmdFn)g_execStub)(client, cmd);
+}
+
+static void InstallExecUsercmdHook(void)
+{
+    BYTE* fn = (BYTE*)SV_EXEC_USERCMD;
+    static const int PROLOGUE = 5;   // 53 | 8B 5C 24 0C  (push ebx; mov ebx,[esp+0xC]) = exactly 5 bytes
+    memcpy(g_execStub, fn, PROLOGUE);
+    g_execStub[PROLOGUE] = 0xE9;
+    *(LONG*)(g_execStub + PROLOGUE + 1) = (LONG)((LONG_PTR)(fn + PROLOGUE) - (LONG_PTR)(g_execStub + PROLOGUE + 5));
+    DWORD op; VirtualProtect(g_execStub, sizeof(g_execStub), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &op);
+    fn[0] = 0xE9;
+    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)SvExecUsercmdHook - (LONG_PTR)(fn + 5));
+    VirtualProtect(fn, 5, op, &op);
+    Log("botcmd: SV_ExecUsercmd hook installed");
 }
 
 static void InstallBotUsercmdHook(void)
@@ -314,7 +332,7 @@ static void __cdecl GscBotDispatch(void)
     // the client slot explicitly through the function slot instead:
     //   setarchive( "botmovement", slot, forward, right )   setarchive( "botangles", slot, pitch, yaw, roll )
     //   setarchive( "botaction",   slot, "+attack" )         setarchive( "botstop",   slot )
-    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop")) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
+    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop") ) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
     {
         int sn = Scr_GetInt(1);
         if (sn >= 0 && sn < MAX_BOTS)
@@ -333,7 +351,7 @@ static void __cdecl GscBotDispatch(void)
                 // the mover keeps consuming the STORED cmd (pers.oldcmd) after we stop steering:
                 // clear the movement buttons we put there or the bot walks on forever
                 BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
-                if (gc) { int* oc = (int*)(gc + 0x333C); oc[1] &= ~(BTN_FORWARD|BTN_BACK|BTN_MOVELEFT|BTN_MOVERIGHT); }
+                if (gc) { }   // (buttons live in the cmd we rebuild every frame; botstop flips active=0)
             }
             { static LONG s_fn = 0; if (InterlockedIncrement(&s_fn) <= 12) Log("botcmd: INPUT(fn) op='%s' slot=%d fwd=%d yaw=%d", op, sn, c->forward, c->yaw); }
         }
@@ -379,6 +397,7 @@ static void InstallBuiltins(void)
     VirtualProtect(f, 4, PAGE_EXECUTE_READWRITE, &op); *f = (DWORD)(void*)GscBotDispatch; VirtualProtect(f, 4, op, &op);
     Log("botcmd: dispatcher installed: method setrank (A[364]) + function setarchive (A[333])");
     InstallBotUsercmdHook();
+    InstallExecUsercmdHook();
     InstallCheckTimeoutsHook();   // per-frame pump host: drives BotPump every SV_Frame
 }
 
