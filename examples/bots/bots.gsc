@@ -35,7 +35,7 @@ bots_init()
 
 	// waypoint graph for the current map (Bot Warfare format: level.waypoints[i].origin/.type/.children[])
 	maps\mp\mp_dome\wps_dome::load_waypoints();
-	setarchive( "printconsole", "BOTS: " + level.waypoints.size + " waypoints loaded" );
+	// (the "N waypoints loaded" line cannot be printed yet: the dispatcher is installed a frame later)
 
 	level thread bots_on_connected();
 	level thread bots_balance();
