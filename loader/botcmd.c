@@ -158,7 +158,7 @@ static void __cdecl SvBotUsercmdBody(void* client)
     { DWORD* m = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */; DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
       if (*m != (DWORD)(void*)GscBotDispatch || *f != (DWORD)(void*)GscBotDispatch) { extern void BotCmd_Reassert(void); BotCmd_Reassert(); } }
     int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
-    if (num >= 0 && num < 64 && g_isBot[num])
+    if (num >= 0 && num < 64 && g_isBot[num] && *(int*)((BYTE*)client + 0x28) == 0)   // ours AND still NA_BOT
     {
         BYTE* cl = (BYTE*)client; int st = *(int*)cl;
         // CS_CONFIGURING (3): SV_BotFrame hands the slot to us every frame (netchan type 0). Do the
@@ -200,6 +200,9 @@ static void __cdecl SvBotUsercmdBody(void* client)
     ((SvBotUsercmdFn)g_stub)(client);
 }
 
+// the pump calls this when it sees a human in a slot we thought was a bot
+void BotCmd_Forget(int n) { if (n >= 0 && n < MAX_BOTS) { g_cmd[n].active = 0; g_cmd[n].buttons = 0; g_cmd[n].forward = 0; g_cmd[n].right = 0; } }
+
 // --- SV_ExecUsercmd (0x4E7760) hook: the one place the engine's cmd can be steered ---------------
 // SV_BotUsercmd builds a zero usercmd on the stack and calls SV_ExecUsercmd(client, &cmd), which
 // copies it into client+0x20E94 (rep movsd, 44 bytes) and only THEN runs the think. Writing into
@@ -210,7 +213,8 @@ static BYTE g_execStub[24];
 static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
 {
     int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
-    if (num >= 0 && num < MAX_BOTS && g_isBot[num] && g_cmd[num].active)
+    // netchan type at client+0x28: 0 = NA_BOT (ours), anything else = a real client -> never steer
+    if (num >= 0 && num < MAX_BOTS && g_isBot[num] && g_cmd[num].active && *(int*)((BYTE*)client + 0x28) == 0)
     {
         BotCmd* c = &g_cmd[num];
         BYTE* u = (BYTE*)cmd;
@@ -431,7 +435,7 @@ static void __cdecl CheckTimeoutsHook(void)
     BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
     int now = *(int*)SVS_TIME;
     for (int i = 0; i < maxc; i++)
-        if (g_isBot[i]) { BYTE* cl = clients + (size_t)i * CLIENT_STRIDE; if (*(int*)cl != 0) { *(int*)(cl + 0x21464) = now; *(int*)(cl + 0x21468) = now; *(int*)(cl + 0x2146C) = now; *(int*)(cl + 0x21470) = 0; } }
+        if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE + 0x28) == 0) { BYTE* cl = clients + (size_t)i * CLIENT_STRIDE; if (*(int*)cl != 0) { *(int*)(cl + 0x21464) = now; *(int*)(cl + 0x21468) = now; *(int*)(cl + 0x2146C) = now; *(int*)(cl + 0x21470) = 0; } }
     ((CheckTimeoutsFn)g_ctStub)();
 }
 static void InstallCheckTimeoutsHook(void)

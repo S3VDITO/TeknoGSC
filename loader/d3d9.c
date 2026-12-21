@@ -119,6 +119,13 @@ static void EarlyInstall(void)
             if (strstr(b, "gsc_slotdump") && strstr(strstr(b, "gsc_slotdump"), "1")) g_slotDump = 1; }
     }
     char logPath[MAX_PATH]; _snprintf(logPath, MAX_PATH - 1, "%s\\gsc_hook.log", exeDir);
+    // rotate: an append-only log that reached 64 MB becomes gsc_hook.old.log (a 2 GB log made a
+    // user report "the server does not start"). Checked once at startup, before the handle is opened.
+    {   WIN32_FILE_ATTRIBUTE_DATA fa;
+        if (GetFileAttributesExA(logPath, GetFileExInfoStandard, &fa) && fa.nFileSizeHigh == 0 && fa.nFileSizeLow > (64u << 20))
+        {   char oldPath[MAX_PATH]; _snprintf(oldPath, sizeof(oldPath) - 1, "%s\\gsc_hook.old.log", exeDir);
+            DeleteFileA(oldPath); MoveFileA(logPath, oldPath); }
+    }
     g_log = CreateFileA(logPath, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
 
     // Install is defined in gsc_hook.c; to keep this proxy self-contained we

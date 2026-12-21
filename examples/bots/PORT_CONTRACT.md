@@ -41,7 +41,9 @@ movement primitives. Everything below is VERIFIED LIVE - do not deviate from it.
    need, or put shared ones in `bots_util.gsc` with a `bw_` prefix and fully-qualified calls.
 10. Fully qualify cross-script calls: `maps\mp\bots_nav::AStarSearch(...)`, never a bare `AStarSearch(...)`.
 11. GSC has no `&&`/`||` short-circuit issues but **no `true/false` literals in some spots** - use
-    `1`/`0` or `isdefined`. `#define` works (gsc-tool preprocessor). No `continue` inside `for` over
+    `1`/`0` or `isdefined`. **`#define` does NOT work**: gsc-tool turns it into a local variable with a
+    lower-cased name and the call fails with "local variable not found". Put constants on `level.bots_*`
+    (set them in `bots_init`), or use literals. No `continue` inside `for` over
     arrays with undefined entries - guard with `isdefined`.
 
 ## What already works (do not rewrite)

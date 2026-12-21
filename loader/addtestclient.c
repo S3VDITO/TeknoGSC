@@ -81,6 +81,11 @@ extern void ConLog_Enable(int on);
 static int g_testClientCounter = 0;
 #define BOT_LIMIT 12  // sv_maxclients is 12 in Server.cfg
 LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
+// "this slot is one of OUR bots": flagged AND still a NA_BOT netchan (client+0x28 == 0, what
+// DoManualConnect forces). The flag alone is not enough: it is indexed by slot number, and a
+// human connecting into that slot (SV_DirectConnect sets a real netchan, then moves the state)
+// would inherit ClientBegin re-arms, keeper writes, a renamed name and a steered usercmd.
+#define IS_OUR_BOT(i) ((i) >= 0 && (i) < 64 && g_isBot[(i)] && *(int*)((BYTE*)SVS_CLIENTS + (size_t)(i) * CLIENT_STRIDE + 0x28) == 0)
 volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
 static volatile LONG g_returnSlot = -1;   // slot whose entity the next builtin call hands to GSC
 static volatile LONG g_botPendingClaim = -1;   // slot the builtin claimed; connect runs next frame
@@ -102,6 +107,7 @@ static DWORD WINAPI BotKeeperThread(LPVOID param)
         {
             if (!g_isBot[i]) continue;
             BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+            if (*(int*)(cl + 0x28) != 0) { g_isBot[i] = 0; continue; }   // a human took this slot
             int st = *(int*)cl;
             if (st == 0 || st == 1) { g_isBot[i] = 0; continue; }   // dropped/zombie: forget it
             *(int*)(cl + 0x2146C) = now;
@@ -125,7 +131,7 @@ static BYTE g_clientBeginStub[32];
 static const char* __cdecl ClientBeginHook(int clientNum, unsigned short seq)
 {
     const char* r = ((ClientBeginRawFn)g_clientBeginStub)(clientNum, seq);
-    if (r == NULL && clientNum >= 0 && clientNum < 64 && g_isBot[clientNum] && InterlockedExchange(&g_botNeedsEnter[clientNum], 0) == 1)
+    if (r == NULL && IS_OUR_BOT(clientNum) && InterlockedExchange(&g_botNeedsEnter[clientNum], 0) == 1)
     {
         BYTE* cl = (BYTE*)SVS_CLIENTS + (size_t)clientNum * CLIENT_STRIDE;
         ((EnterWorldFn)SV_ENTER_WORLD)(cl, (char*)(cl + 0x670));
@@ -210,7 +216,12 @@ static void DoManualConnect(int slot)
     strncpy((char*)(cl + CL_USERINFO), userinfo, 0x7F);
 
     // netchan (client+0x18, 0x630 bytes) with a NA_BOT address (type 0)
-    int adr[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    // netadr_t { type(4) ip(4) port(2) pad(2) ipx(10) }: type 0 = NA_BOT (SV_BotFrame gates on it),
+    // but the rest must be UNIQUE per bot. SV_DirectConnect (0x4E84B4, rizin) scans every slot with
+    // NET_CompareAdr + a qport compare and treats "same address" as "this client is already
+    // connected" - with all bots at the all-zero address a reconnecting human could collide with
+    // one. Give each bot its own port/qport (the master131 addon uses BotPort++ for the same reason).
+    int adr[7] = { 0, 0, 0, 0, 0, 0, 0 };   // (a unique port here hung the server at the first SV_BotFrame - reverted)
     ((NetchanSetupFn)NETCHAN_SETUP)(4, cl + 0x18, adr, 0, 0, 0, 0, 0, 0,
                                      (int)(cl + 0x21494), 0x20000, (int)(cl + 0x41494), 0x800);
     *(int*)(cl + 0x28) = 0;   // force NA_BOT (SV_BotFrame/SV_BotUsercmd gate on it)
@@ -258,6 +269,26 @@ static int  g_lastSpawnTime = -1000000;
 void BotPump(void)
 {
     { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
+    // HUMAN GUARD: a slot we believe is a bot but whose netchan is REAL (adr type != NA_BOT, i.e.
+    // client+0x28 != 0) is a human who connected into that slot (or during the start-up burst).
+    // Forgetting it here is what stops the pump from re-arming ClientBegin on the human, the
+    // SV_ExecUsercmd hook from steering them, and DoManualConnect from renaming them.
+    {
+        BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
+        for (int i = 0; i < maxc; i++)
+        {
+            if (!g_isBot[i]) continue;
+            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+            int st = *(int*)cl;
+            if (st == 0) { g_isBot[i] = 0; continue; }
+            if (*(int*)(cl + 0x28) != 0)   // real netchan: a human owns this slot now
+            {
+                g_isBot[i] = 0; g_botNeedsEnter[i] = 0;
+                extern void BotCmd_Forget(int n); BotCmd_Forget(i);
+                Log("addtestclient: slot %d has a REAL netchan -> a human took it, forgetting it as a bot", i);
+            }
+        }
+    }
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);
@@ -270,7 +301,7 @@ void BotPump(void)
         int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 64;
         for (int i = 0; i < maxc; i++)
         {
-            if (!g_isBot[i] || g_botNeedsEnter[i] != 1) continue;
+            if (!IS_OUR_BOT(i) || g_botNeedsEnter[i] != 1) continue;
             BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
             if (*(int*)cl != 3) { g_botNeedsEnter[i] = 0; continue; }
             InterlockedExchange(&g_botNeedsEnter[i], 0);
@@ -279,7 +310,7 @@ void BotPump(void)
         }
         for (int i = 0; i < maxc; i++)
         {
-            if (!g_isBot[i] || g_botNeedsEnter[i] != 2) continue;
+            if (!IS_OUR_BOT(i) || g_botNeedsEnter[i] != 2) continue;
             BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
             int st = *(int*)cl;
             if (st != 3 && st != 2) { g_botNeedsEnter[i] = 0; continue; }
@@ -319,13 +350,20 @@ void BotPump(void)
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
             int liveBots = 0;
             for (int i = 0; i < maxc; i++)
-                if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
-            if (liveBots < AUTO_BOTS)
+                if (IS_OUR_BOT(i) && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+            // keep room for people: never take the last HUMAN_RESERVE free slots (a human connecting
+            // while the pump is mid-burst used to land on a half-claimed slot -> "Connect" drop)
+            int freeSlots = 0;
+            for (int i = 0; i < maxc; i++) if (*(int*)(clients + (size_t)i * CLIENT_STRIDE) == 0) freeSlots++;
+            if (liveBots < AUTO_BOTS && freeSlots > 2)
             {
                 for (int i = 0; i < maxc; i++)
                 {
                     BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
                     if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
+                    // and never a slot a real client is landing in: SV_DirectConnect sets the
+                    // netchan (client+0x28 != NA_BOT) BEFORE it moves the state off CS_FREE
+                    if (*(int*)(cl + 0x28) != 0) continue;
                     g_lastSpawnTime = now;
                     Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, AUTO_BOTS, now);
                     DoManualConnect(i);
