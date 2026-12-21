@@ -5,11 +5,12 @@
 //     thread maps\mp\yourmod\yourscript::your_init();
 
 #include maps\mp\_utility;
-#include maps\mp\bots;
 
 start()
 {
-	// Bots: d3d9.dll connects 10 test clients on its own; bots.gsc joins them to a team +
-	// class and feeds them input. No InfinityScript plugin, no Bot Warfare.
-	thread maps\mp\bots::bots_init();
+	// Put your own scripts here, e.g. the examples from examples/:
+	//   thread maps\mp\_spawn_hud::spawn_hud_init();
+	//   maps\mp\killstreaks\_adv_predator::adv_init();
+	//   thread maps\mp\killstreaks\_adv_pavelow::adv_pavelow_init();
+	// Bots are NOT part of the release build (see examples/bots/README.md for the dev setup).
 }

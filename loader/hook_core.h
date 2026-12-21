@@ -324,7 +324,11 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     if (type != 0x27 || !nameSL) return g_orig(type, nameSL, wait);
     const char* name = (const char*)(ULONG_PTR)nameSL;
     InterlockedIncrement(&g_hits);
+#ifdef TEKNO_NO_BOTS
+    if (g_hits <= 20) Log("fetch #%ld %s", g_hits, SafeName(name));
+#else
     if (g_hits <= 400) Log("fetch #%ld %s", g_hits, SafeName(name));
+#endif
     // A brand-new script's stack names other scripts (maps\mp\bots\_bot_internal ...); while
     // loading A the engine asks for B, and B's stack names A -> load cycle / hang. Scripts are
     // all preloaded in dependency order, so during a load only answer for the script being loaded.

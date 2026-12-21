@@ -7,3 +7,6 @@ loader/*.obj
 dist/d3d9.lib
 dist/d3d9.exp
 *.pdb
+backup_loader_pre_autobots/
+tokdump.exe
+tokdump.obj

@@ -69,9 +69,15 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
         // The engine fills the GSC builtin table during startup (FUN_004A2DA0), i.e. AFTER
         // DllMain; keep re-asserting our handler for a while in case the table is rebuilt.
+#ifndef TEKNO_NO_BOTS
+        // dev build: the bot machinery (test-client pump + GSC input dispatcher). The release
+        // build (TEKNO_NO_BOTS) is the plain GSC loader and never installs any of it.
         if (m) { int r = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r); InstallBotCmd(); }
         for (int k = 0; k < 50; k++) { Sleep(200); InstallAddTestClientHook(); InstallBotCmd(); }
-        for (int k = 0; k < 600; k++) { Sleep(1000); InstallAddTestClientHook(); if (k == 25) DumpStringListLate(); if (k == 3) DumpBuiltinTable(); }   // keep slots asserted for ~10 min   // table is full by now (10s after TeknoMW3S.dll appeared)
+        for (int k = 0; k < 600; k++) { Sleep(1000); InstallAddTestClientHook(); if (k == 25) DumpStringListLate(); if (k == 3) DumpBuiltinTable(); }
+#else
+        for (int k = 0; k < 30; k++) { Sleep(1000); if (k == 25) DumpStringListLate(); if (k == 3) DumpBuiltinTable(); }   // release: only the string/builtin dumps, no bot hooks
+#endif
         break;
         Sleep(100);
     }
@@ -155,7 +161,11 @@ static void EarlyInstall(void)
     InstallLoadScriptHook(base, preferred);
     InstallEntryHook();   // TeknoGSC: the server-frame init site, before any map load can reach it
     InstallCrashCatch();
-    InstallConLog(); ConLog_Enable(1); InstallFarLog(); InstallComErrorLog(); InstallScrErrorLog(); InstallSysErrorLog(); InstallFixupFix(); InstallBotCmd(); InstallExitLog();
+    InstallConLog(); ConLog_Enable(1); InstallFarLog(); InstallComErrorLog(); InstallScrErrorLog(); InstallSysErrorLog(); InstallFixupFix();
+#ifndef TEKNO_NO_BOTS
+    InstallBotCmd();
+#endif
+    InstallExitLog();
     if (GetEnvironmentVariableA("GSC_HOOK_DUMP", NULL, 0) > 0) { InstallStockDump(); }
     InstallMemDiag();   // TEMP: catch the bad memcpy
     // (diagnostic detours on SV_ClientBegin/SV_ClientEnterWorld removed - they altered the

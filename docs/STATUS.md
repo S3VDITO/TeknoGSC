@@ -1,5 +1,17 @@
 # Status & roadmap
 
+## Release build (no bots)
+
+`loader\build.bat release` -> `dist\release\` (zipped as `dist\TeknoGSC-release.zip`): `d3d9.dll`
+built with `TEKNO_NO_BOTS` (plain GSC loader - no test-client pump, no input dispatcher, no
+per-frame slot re-assert, so `gsc_hook.log` no longer fills with `botcmd: slots now` lines), plus
+`custom_scripts/` with the entry point and `stock/` only, `Start-Dedicated-Server-Once.bat` (the
+stock bat's `goto SV` loop relaunches the server on every exit) and a README. Verified live: server
+starts, `[GSC] loaded maps/mp/gametypes/_tweakables`, zero bot lines in the log.
+
+Known engine issue, not the loader: about 1 in 5 starts dies at "Starting Server" with
+`eip=00593D33` (null `ui_currentFeederMapIndex` dvar read in `Com_Frame`). Start again.
+
 ## Works
 * **Entry point with no overrides**: `maps/mp/gametypes/_tweakables.gsc` (stock + one line) is loaded by the
   engine on every map and gametype and starts `maps/mp/_tekno_entry.gsc`. Verified in game.
