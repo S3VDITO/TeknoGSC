@@ -61,6 +61,7 @@ static LONG g_logCalls = 0;
 #define BTN_MELEE       0x00000400
 #define BTN_HOLD_BREATH 0x00000200
 #define BTN_GOSTAND     0x00010000
+#define BTN_ADS         0x00000800   // CMD_BUTTON_ADS = 1<<11 (iw4x usercmdButtonBits)
 // Ground truth (gsc_hook.log "DUMP ... HUMAN"): while a human holds W the engine-written cmd has
 // buttons = 0x00008000 (the dword reads 00008000 little-endian; I had misread it as 0x800000, which
 // is BACK - hence the bots walking backwards). Standard IW bit order above it:
@@ -73,7 +74,7 @@ static LONG g_logCalls = 0;
 static int ButtonBit(const char* name)
 {
     struct { const char* n; int b; } T[] = {
-        {"attack", BTN_ATTACK}, {"frag", BTN_FRAG}, {"smoke", BTN_SMOKE}, {"reload", BTN_RELOAD},
+        {"attack", BTN_ATTACK}, {"ads", BTN_ADS}, {"frag", BTN_FRAG}, {"smoke", BTN_SMOKE}, {"reload", BTN_RELOAD},
         {"usereload", BTN_RELOAD}, {"use", BTN_USE}, {"sprint", BTN_SPRINT}, {"melee", BTN_MELEE},
         {"holdbreath", BTN_HOLD_BREATH}, {"breath_sprint", BTN_HOLD_BREATH}, {"gostand", BTN_GOSTAND},
         {"forward", BTN_FORWARD}, {"back", BTN_BACK}, {"moveleft", BTN_MOVELEFT}, {"moveright", BTN_MOVERIGHT},

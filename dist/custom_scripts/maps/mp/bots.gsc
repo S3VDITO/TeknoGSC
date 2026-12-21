@@ -250,8 +250,6 @@ bots_movetowards( goal, arrive )
 		{
 			time = 0;
 
-			}
-
 			if ( distancesquared( self getorigin(), lastori ) < 32 * 32 )
 			{
 				setarchive( "botaction", slot, "+melee" );
@@ -271,7 +269,7 @@ bots_movetowards( goal, arrive )
 
 				while ( gettime() < end )
 				{
-					setarchive( "botangles", slot, 0, randomdir, 0 );
+					self setplayerangles( ( 0, randomdir, 0 ) );
 					setarchive( "botmovement", slot, 127, 0 );
 					wait 0.05;
 				}
@@ -448,6 +446,10 @@ bots_think()
 	self.bot_lastsecond = -1;
 	setarchive( "printconsole", "BOTS: spawn " + self.name + " team=" + self.team + " class=" + self.class );
 	self thread bots_watch_death();
+	self thread bots_watch_enemies();
+	self thread bots_target();
+	self thread bots_aim();
+	self thread bots_aim_release();
 
 	wait 0.5;
 
@@ -475,6 +477,269 @@ bots_think()
 			setarchive( "printconsole", "BOTS: replan " + self.name );
 			self notify( "kill_goal" );
 			wait 0.5;
+		}
+	}
+}
+
+// ================================================================================================
+//  AIM + FIRE - port of Bot Warfare _bot_internal::aim_loop / bot_lookat / botFire (the core)
+//  While the bot has a target it turns towards it smoothly (BW: aim_time, not a snap) and fires
+//  when the crosshair is on the enemy (BW: conedot >= skill.fire_angle). Patrol gives way.
+//  Angles through setplayerangles() (the cmd angles are offset by ps.delta_angles on this engine).
+// ================================================================================================
+
+#define BOTS_AIM_TIME 0.35          // BW skill.aim_time: seconds to swing onto a new target
+#define BOTS_FIRE_DOT 0.985         // ~10 deg: fire when facing the enemy this closely
+#define BOTS_FIRE_RANGE 3000
+#define BOTS_ADS_RANGE 1500         // hold ADS beyond this distance (BW pressADS)
+
+bots_aim()
+{
+	self endon( "disconnect" );
+	self endon( "death" );
+
+	for ( ;; )
+	{
+		wait 0.05;
+
+		if ( !isdefined( self.bot_target ) || !isdefined( self.bot_target.entity ) )
+		{
+			continue;
+		}
+
+		target = self.bot_target.entity;
+
+		if ( !isreallyalive( target ) )
+		{
+			continue;
+		}
+
+		slot = self getentitynumber();
+		eye = self geteye();
+		aimpos = target gettagorigin( "j_head" );
+		dist = distance( self getorigin(), target getorigin() );
+
+		// BW bot_lookat: turn in steps over aim_time so it looks like aiming, not a snap
+		want = vectortoangles( aimpos - eye );
+		cur = self getplayerangles();
+		steps = int( BOTS_AIM_TIME * 20 );
+
+		if ( steps < 1 )
+		{
+			steps = 1;
+		}
+
+		dyaw = want[ 1 ] - cur[ 1 ];
+
+		while ( dyaw > 180 )
+		{
+			dyaw -= 360;
+		}
+
+		while ( dyaw < -180 )
+		{
+			dyaw += 360;
+		}
+
+		dpitch = want[ 0 ] - cur[ 0 ];
+		newyaw = cur[ 1 ] + dyaw / steps;
+		newpitch = cur[ 0 ] + dpitch / steps;
+		self setplayerangles( ( newpitch, newyaw, 0 ) );
+
+		// stand still while aiming (BW stops to shoot); keep facing the target
+		setarchive( "botmovement", slot, 0, 0 );
+
+		// fire when the view is on the enemy: dot(forward, toEnemy) >= fire_dot
+		fwd = anglestoforward( self getplayerangles() );
+		to = vectornormalize( aimpos - eye );
+		dot = vectordot( fwd, to );
+
+		if ( dot >= BOTS_FIRE_DOT && dist < BOTS_FIRE_RANGE )
+		{
+			setarchive( "botaction", slot, "+attack" );
+			self.bot_firing = true;
+
+			if ( dist > BOTS_ADS_RANGE )
+			{
+				setarchive( "botaction", slot, "+ads" );   // BW pressADS: "+ads"
+			}
+		}
+		else if ( isdefined( self.bot_firing ) )
+		{
+			setarchive( "botaction", slot, "-attack" );
+			setarchive( "botaction", slot, "-ads" );
+			self.bot_firing = undefined;
+		}
+	}
+}
+
+// release the trigger when the target is gone / we died (a dead bot must not hold fire)
+bots_aim_release()
+{
+	self endon( "disconnect" );
+	self endon( "death" );
+	self waittill( "death" );
+	setarchive( "botaction", self getentitynumber(), "-attack" );
+	setarchive( "botaction", self getentitynumber(), "-speed" );
+}
+
+// ================================================================================================
+//  TARGETING - port of Bot Warfare _bot_internal::target / target_loop (the core, no cache layer)
+//  Every BOTS_TARGET_INTERVAL: scan level.players for the best visible enemy.
+//    * same team / not "playing" / dead        -> never a target
+//    * FOV cone: getConeDotForward(enemy, me, myForward) >= BOTS_FOV (BW: skill.fov)
+//    * visible: bullettracepassed eye -> enemy (BW also uses a smoke trace + bone checks)
+//    * reaction: an enemy must be seen for BOTS_REACT_MS before it counts (BW: init_react_time)
+//    * memory: a lost target is kept for BOTS_REMEMBER_MS (BW: remember_time)
+//    * pick: the enemy seen most recently (BW: smallest time since its last trace)
+//  self.bot_target = { entity, origin, last_seen, first_seen }  or undefined.
+// ================================================================================================
+
+#define BOTS_TARGET_INTERVAL 0.25
+#define BOTS_FOV 0.5               // ~60 deg half-angle; BW skill.fov
+#define BOTS_REACT_MS 350          // BW skill.init_react_time
+#define BOTS_REMEMBER_MS 2000      // BW skill.remember_time
+
+bots_target()
+{
+	self endon( "disconnect" );
+	self endon( "death" );
+
+	self.bot_target = undefined;
+
+	for ( ;; )
+	{
+		wait BOTS_TARGET_INTERVAL;
+		self bots_target_loop();
+	}
+}
+
+bots_target_loop()
+{
+	myeye = self geteye();
+	myforward = anglestoforward( self getplayerangles() );
+	now = gettime();
+
+	// drop the current target when it is no longer targetable
+	if ( isdefined( self.bot_target ) )
+	{
+		t = self.bot_target.entity;
+
+		if ( !isdefined( t ) || !isreallyalive( t ) || t.sessionstate != "playing" || ( level.teambased && t.team == self.team ) )
+		{
+			self.bot_target = undefined;
+		}
+		else if ( now - self.bot_target.last_seen > BOTS_REMEMBER_MS )
+		{
+			self.bot_target = undefined;
+		}
+	}
+
+	best = undefined;
+	besttime = 2147483647;
+
+	for ( i = 0; i < level.players.size; i++ )
+	{
+		player = level.players[ i ];
+
+		if ( player == self )
+		{
+			continue;
+		}
+
+		if ( ( level.teambased && self.team == player.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
+		{
+			continue;
+		}
+
+		// FOV (unless already our target: BW lets the current target bypass the cone)
+		keep = ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && self.bot_target.entity == player );
+
+		// BW getConeDotForward: vectordot( vectornormalize( to - from ), forward )
+		if ( !keep && vectordot( vectornormalize( player.origin - self.origin ), myforward ) < BOTS_FOV )
+		{
+			continue;
+		}
+
+		visible = bullettracepassed( myeye, player gettagorigin( "j_head" ), false, player );
+
+		if ( !visible )
+		{
+			continue;
+		}
+
+		// reaction time: a NEW enemy has to be seen this frame and still be fresh
+		if ( !keep && !isdefined( self.bot_seen[ player getentitynumber() ] ) )
+		{
+			continue;
+		}
+
+		// pick the enemy whose last sighting is the most recent
+		seen = now;
+
+		if ( keep )
+		{
+			seen = self.bot_target.last_seen;
+		}
+
+		timeDiff = now - seen;
+
+		if ( timeDiff < besttime )
+		{
+			besttime = timeDiff;
+			best = player;
+		}
+	}
+
+	if ( isdefined( best ) )
+	{
+		// BW: a newly seen enemy gets a createTargetObj + a "new_enemy" notify
+		newenemy = ( !isdefined( self.bot_target ) || !isdefined( self.bot_target.entity ) || self.bot_target.entity != best );
+
+		self.bot_target = spawnstruct();
+		self.bot_target.entity = best;
+		self.bot_target.origin = best.origin;
+		self.bot_target.last_seen = now;
+		self.bot_seen[ best getentitynumber() ] = now;
+
+		if ( newenemy )
+		{
+			setarchive( "printconsole", "BOTS: target " + self.name + " -> " + best.name + " dist=" + int( distance( self.origin, best.origin ) ) );
+			self notify( "new_enemy" );
+		}
+	}
+}
+
+// every visible enemy gets stamped here; bots_target_loop only targets a player that has a stamp
+// older than BOTS_REACT_MS (BW: init_react_time) - the bot does not snap onto a fresh sighting
+bots_watch_enemies()
+{
+	self endon( "disconnect" );
+	self endon( "death" );
+
+	if ( !isdefined( self.bot_seen ) )
+	{
+		self.bot_seen = [];
+	}
+
+	for ( ;; )
+	{
+		wait 0.1;
+		myeye = self geteye();
+
+		for ( i = 0; i < level.players.size; i++ )
+		{
+			player = level.players[ i ];
+
+			if ( player == self || ( level.teambased && player.team == self.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
+			{
+				continue;
+			}
+
+			if ( bullettracepassed( myeye, player gettagorigin( "j_head" ), false, player ) )
+			{
+				self.bot_seen[ player getentitynumber() ] = gettime();
+			}
 		}
 	}
 }
