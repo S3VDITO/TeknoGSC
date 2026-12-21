@@ -215,23 +215,27 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         BotCmd* c = &g_cmd[num];
         BYTE* u = (BYTE*)cmd;
         int buttons = c->buttons;
-        if (c->forward > 40) buttons |= BTN_SPRINT;
+        // (no sprint bit: the human cmd while walking W is buttons=0x8000 exactly; 0x20 in this exe is not sprint)
         // IW5 usercmd as consumed by Pmove (PM_Move 0x421540 reads forward from cmd+0x1C and right
         // from cmd+0x1D; ClientThink_player 0x475D8A stores cmd+0x0C..0x14 as the view):
         //   +0x00 serverTime  +0x04 buttons  +0x08/+0x0C/+0x10 angles (short, ANGLE2SHORT)
         //   +0x1C forwardmove (char)  +0x1D rightmove (char)  +0x1E upmove (char)  +0x20 0x7FF
-        memset(u, 0, 0x2C);
-        *(int*)(u + 0x00) = *(int*)SVS_TIME;
-        *(int*)(u + 0x04) = buttons;
-        // angles[0] = pitch @ +0x08, angles[1] = yaw @ +0x0C (classic CoD usercmd order; the swapped
-        // order made the bots crawl at 55 u/s while climbing - the yaw was being applied as pitch)
-        *(short*)(u + 0x08) = (short)(c->pitch * 65536 / 360);
-        *(short*)(u + 0x0C) = (short)(c->yaw   * 65536 / 360);
-        *(short*)(u + 0x10) = (short)(c->roll  * 65536 / 360);
-        *(char*)(u + 0x1C) = (char)(c->forward > 40 ? 127 : (c->forward < -40 ? -127 : 0));
-        *(char*)(u + 0x1D) = (char)(c->right > 40 ? 127 : (c->right < -40 ? -127 : 0));
-        *(char*)(u + 0x1E) = 0;
-        *(int*)(u + 0x20) = 0x7FF;
+        // THE STACK CMD LAYOUT, read from the stock SV_BotUsercmd (0x4EC5F0, rizin; cmd = [esp+8]
+        // after "add esp,0x14"): +0x00 buttons ("or [cmd],0x01/0x20/0x200"), +0x04 serverTime
+        // (call 0x4EC500 = svs.time scaled), +0x08 (call 0x4EC590), +0x10 svs.time-200,
+        // +0x18 byte, +0x24 [botstate+0x370]. ClientThink_player then reads [cmd+8] as buttons
+        // (test 0x800) and cmd+0x0C/0x10/0x14 as the view (float) -> gentity+0x138.
+        // We had buttons on +0x04 = the serverTime slot: a "cmd from the future" every frame,
+        // and the engine took the weapon away 1.25 s after spawn. Keep the stock values, OR in.
+        // buttons are READ from cmd+0x08: ClientThink_player 0x475D17 "test dword [cmd+8], 0x800"
+        // (rizin). The stock SV_BotUsercmd's "or [cmd],0x01" at +0x00 is a different word
+        // (the engine's own bot flags), not the button mask. +0x00 with 0x1 did nothing; W worked
+        // only because it went through the +0x1C move byte.
+        *(int*)(u + 0x08) |= buttons;
+        int fwd = (c->forward > 40) ? 127 : (c->forward < -40 ? -127 : 0);
+        int rgt = (c->right > 40) ? 127 : (c->right < -40 ? -127 : 0);
+        *(char*)(u + 0x1C) = (char)fwd;
+        *(char*)(u + 0x1D) = (char)rgt;
     }
     ((SvExecUsercmdFn)g_execStub)(client, cmd);
 }

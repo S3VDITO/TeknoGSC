@@ -31,7 +31,16 @@ bots_init()
 		return;   // _tweakables::init() ran again: keep the single listener from the first call
 	}
 
-	setdvar( "bots_join_delay", "3" );   // let the stock connect flow settle first (BotsSpawn used 3 s too)
+	setdvar( "bots_join_delay", "3" );
+
+	// tuning constants (BW skill defaults) - gsc-tool turns #define into a local variable, so they live on level
+	level.bots_aim_time = 0.35;
+	level.bots_fire_dot = 0.985;
+	level.bots_fire_range = 1500;
+	level.bots_target_interval = 0.25;
+	level.bots_fov = 0.5;
+	level.bots_react_ms = 350;
+	level.bots_remember_ms = 500;   // let the stock connect flow settle first (BotsSpawn used 3 s too)
 
 	// waypoint graph for the current map (Bot Warfare format: level.waypoints[i].origin/.type/.children[])
 	maps\mp\mp_dome\wps_dome::load_waypoints();
@@ -156,6 +165,51 @@ bots_switch( player, toTeam )
 	}
 }
 
+// Bot Warfare setClasses(), simplified: a test client has an empty playerdata blob, so "class0"
+// (the default/recipe classes) resolves to nothing and the stock class menu takes the gun away a
+// couple of seconds after spawn. Write 5 real custom classes into the bot's own playerdata and
+// join with "custom1".."custom5" - exactly what a human's classes look like to giveLoadout.
+bots_setclasses()
+{
+	loadouts = [];
+	loadouts[ loadouts.size ] = [ "iw5_m4",   "iw5_usp45",      "specialty_bulletaccuracy", "specialty_quickdraw",   "specialty_scavenger" ];
+	loadouts[ loadouts.size ] = [ "iw5_ak47", "iw5_mp412",      "specialty_hardline",       "specialty_fastreload",  "specialty_stalker" ];
+	loadouts[ loadouts.size ] = [ "iw5_scar", "iw5_p99",        "specialty_blindeye",       "specialty_quickdraw",   "specialty_twoprimaries" ];
+	loadouts[ loadouts.size ] = [ "iw5_mp5",  "iw5_fnfiveseven","specialty_longersprint",   "specialty_fastreload",  "specialty_stalker" ];
+	loadouts[ loadouts.size ] = [ "iw5_m16",  "iw5_44magnum",   "specialty_paint",          "specialty_hardline",    "specialty_bulletaccuracy" ];
+
+	where = "customClasses";
+
+	if ( getdvarint( "xblive_privatematch" ) )
+	{
+		where = "privateMatchCustomClasses";
+	}
+
+	for ( i = 0; i < loadouts.size; i++ )
+	{
+		l = loadouts[ i ];
+		self setplayerdata( where, i, "name", "bot" + ( i + 1 ) );
+		self setplayerdata( where, i, "weaponSetups", 0, "weapon", l[ 0 ] );
+		self setplayerdata( where, i, "weaponSetups", 0, "attachment", 0, "none" );
+		self setplayerdata( where, i, "weaponSetups", 0, "attachment", 1, "none" );
+		self setplayerdata( where, i, "weaponSetups", 0, "camo", "none" );
+		self setplayerdata( where, i, "weaponSetups", 0, "reticle", "none" );
+		self setplayerdata( where, i, "weaponSetups", 0, "buff", "specialty_null" );
+		self setplayerdata( where, i, "weaponSetups", 1, "weapon", l[ 1 ] );
+		self setplayerdata( where, i, "weaponSetups", 1, "attachment", 0, "none" );
+		self setplayerdata( where, i, "weaponSetups", 1, "attachment", 1, "none" );
+		self setplayerdata( where, i, "weaponSetups", 1, "camo", "none" );
+		self setplayerdata( where, i, "weaponSetups", 1, "reticle", "none" );
+		self setplayerdata( where, i, "weaponSetups", 1, "buff", "specialty_null" );
+		self setplayerdata( where, i, "perks", 0, "specialty_null" );
+		self setplayerdata( where, i, "perks", 1, l[ 2 ] );
+		self setplayerdata( where, i, "perks", 2, l[ 3 ] );
+		self setplayerdata( where, i, "perks", 3, l[ 4 ] );
+	}
+
+	level.bots_loadouts = loadouts;
+}
+
 // Join: team first (autoassign - the engine balances the sides itself), then a class.
 // Both are stock menu responses, delivered as notifies exactly like the menu buttons do.
 bots_join()
@@ -179,13 +233,16 @@ bots_join()
 		wait 1;
 	}
 
+	// our own classes in the bot's playerdata (see bots_setclasses), then one of them
+	self bots_setclasses();
+
 	// A class is needed to spawn - but ONLY ask for one when there is none. A changeclass on an
-	// already-spawned player re-runs the stock class menu: userinfo change -> ClientUserinfoChanged
-	// -> the engine resets sess.sessionState to 0 and the bot freezes (it walked 1-2 s, then stood).
+	// already-spawned player re-runs the stock class menu and freezes the bot.
 	if ( !isdefined( self.class ) || self.class == "" )
 	{
-		self notify( "menuresponse", "changeclass", "class0" );
-		setarchive( "printconsole", "BOTS: join " + self.name + " (class0)" );
+		pick = "custom" + ( randomint( 5 ) + 1 );
+		self notify( "menuresponse", "changeclass", pick );
+		setarchive( "printconsole", "BOTS: join " + self.name + " (" + pick + ")" );
 	}
 
 	self thread bots_input();
@@ -220,6 +277,30 @@ bots_input()
 // Bot Warfare movetowards: aim at the goal and hold W; every 50 ms re-aim and watch for being stuck.
 // Stuck = barely moved for 3 s -> knife, strafe into the freest direction, wait it out, stand.
 // Slow (velocity < ~31 u/s) -> try a mantle. Arrives within `arrive` units.
+// BW: a bot only stops to fight when it actually has a weapon and the target is in range.
+// A test client without a gun keeps walking (never freeze in place staring at an enemy).
+bots_can_engage()
+{
+	if ( !isdefined( self.bot_target ) || !isdefined( self.bot_target.entity ) )
+	{
+		return false;
+	}
+
+	weap = self getcurrentweapon();
+
+	if ( !isdefined( weap ) || weap == "none" || weap == "" )
+	{
+		return false;
+	}
+
+	if ( distance( self getorigin(), self.bot_target.entity getorigin() ) > level.bots_fire_range )
+	{
+		return false;
+	}
+
+	return true;
+}
+
 bots_movetowards( goal, arrive )
 {
 	self endon( "death" );
@@ -239,6 +320,15 @@ bots_movetowards( goal, arrive )
 
 	while ( distancesquared( self getorigin(), goal ) > arrive2 )
 	{
+		// BW killWalkOnEvents: an enemy seen stops the walk - the aim thread owns the view and the
+		// fire, the leg resumes (re-planned) once the target is gone. Never fight over setplayerangles.
+		if ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && self bots_can_engage() )
+		{
+			setarchive( "botmovement", slot, 0, 0 );
+			wait 0.1;
+			continue;
+		}
+
 		vec = goal - self getorigin();
 		yaw = vectortoangles( ( vec[0], vec[1], 0 ) )[1];
 		// angles through the ENGINE (stock player method - it handles delta_angles itself);
@@ -488,10 +578,6 @@ bots_think()
 //  Angles through setplayerangles() (the cmd angles are offset by ps.delta_angles on this engine).
 // ================================================================================================
 
-#define BOTS_AIM_TIME 0.35          // BW skill.aim_time: seconds to swing onto a new target
-#define BOTS_FIRE_DOT 0.985         // ~10 deg: fire when facing the enemy this closely
-#define BOTS_FIRE_RANGE 3000
-#define BOTS_ADS_RANGE 1500         // hold ADS beyond this distance (BW pressADS)
 
 bots_aim()
 {
@@ -522,13 +608,8 @@ bots_aim()
 		// BW bot_lookat: turn in steps over aim_time so it looks like aiming, not a snap
 		want = vectortoangles( aimpos - eye );
 		cur = self getplayerangles();
-		steps = int( BOTS_AIM_TIME * 20 );
-
-		if ( steps < 1 )
-		{
-			steps = 1;
-		}
-
+		// BW bot_lookat: steps = aim_time * 20 computed from the REMAINING angle, and a minimum
+		// turn per step so the swing converges instead of creeping (Zeno): at least 3 deg per step.
 		dyaw = want[ 1 ] - cur[ 1 ];
 
 		while ( dyaw > 180 )
@@ -541,10 +622,53 @@ bots_aim()
 			dyaw += 360;
 		}
 
+		// pitch: vectortoangles returns [0..360) but playerangles pitch is [-90..90] - "356" is -4 deg.
+		// Without this the pitch summed into the sky (want 356 vs engine 123 -> +33/step -> "looking up").
 		dpitch = want[ 0 ] - cur[ 0 ];
-		newyaw = cur[ 1 ] + dyaw / steps;
-		newpitch = cur[ 0 ] + dpitch / steps;
-		self setplayerangles( ( newpitch, newyaw, 0 ) );
+
+		while ( dpitch > 180 )
+		{
+			dpitch -= 360;
+		}
+
+		while ( dpitch < -180 )
+		{
+			dpitch += 360;
+		}
+
+		steps = int( level.bots_aim_time * 20 );
+
+		if ( steps < 1 )
+		{
+			steps = 1;
+		}
+
+		turny = dyaw / steps;
+		turnp = dpitch / steps;
+
+		if ( abs( turny ) < 3 && abs( dyaw ) >= 3 )
+		{
+			turny = ( dyaw > 0 ) ? 3 : -3;
+		}
+
+		if ( abs( turnp ) < 2 && abs( dpitch ) >= 2 )
+		{
+			turnp = ( dpitch > 0 ) ? 2 : -2;
+		}
+
+		newpitch = cur[ 0 ] + turnp;
+
+		while ( newpitch > 180 )
+		{
+			newpitch -= 360;
+		}
+
+		while ( newpitch < -180 )
+		{
+			newpitch += 360;
+		}
+
+		self setplayerangles( ( newpitch, cur[ 1 ] + turny, 0 ) );
 
 		// stand still while aiming (BW stops to shoot); keep facing the target
 		setarchive( "botmovement", slot, 0, 0 );
@@ -554,20 +678,16 @@ bots_aim()
 		to = vectornormalize( aimpos - eye );
 		dot = vectordot( fwd, to );
 
-		if ( dot >= BOTS_FIRE_DOT && dist < BOTS_FIRE_RANGE )
+
+		if ( dot >= level.bots_fire_dot && dist < level.bots_fire_range )
 		{
 			setarchive( "botaction", slot, "+attack" );
 			self.bot_firing = true;
 
-			if ( dist > BOTS_ADS_RANGE )
-			{
-				setarchive( "botaction", slot, "+ads" );   // BW pressADS: "+ads"
-			}
 		}
 		else if ( isdefined( self.bot_firing ) )
 		{
 			setarchive( "botaction", slot, "-attack" );
-			setarchive( "botaction", slot, "-ads" );
 			self.bot_firing = undefined;
 		}
 	}
@@ -585,20 +705,16 @@ bots_aim_release()
 
 // ================================================================================================
 //  TARGETING - port of Bot Warfare _bot_internal::target / target_loop (the core, no cache layer)
-//  Every BOTS_TARGET_INTERVAL: scan level.players for the best visible enemy.
+//  Every level.bots_target_interval: scan level.players for the best visible enemy.
 //    * same team / not "playing" / dead        -> never a target
-//    * FOV cone: getConeDotForward(enemy, me, myForward) >= BOTS_FOV (BW: skill.fov)
+//    * FOV cone: getConeDotForward(enemy, me, myForward) >= level.bots_fov (BW: skill.fov)
 //    * visible: bullettracepassed eye -> enemy (BW also uses a smoke trace + bone checks)
-//    * reaction: an enemy must be seen for BOTS_REACT_MS before it counts (BW: init_react_time)
-//    * memory: a lost target is kept for BOTS_REMEMBER_MS (BW: remember_time)
+//    * reaction: an enemy must be seen for level.bots_react_ms before it counts (BW: init_react_time)
+//    * memory: a lost target is kept for level.bots_remember_ms (BW: remember_time)
 //    * pick: the enemy seen most recently (BW: smallest time since its last trace)
 //  self.bot_target = { entity, origin, last_seen, first_seen }  or undefined.
 // ================================================================================================
 
-#define BOTS_TARGET_INTERVAL 0.25
-#define BOTS_FOV 0.5               // ~60 deg half-angle; BW skill.fov
-#define BOTS_REACT_MS 350          // BW skill.init_react_time
-#define BOTS_REMEMBER_MS 2000      // BW skill.remember_time
 
 bots_target()
 {
@@ -609,7 +725,7 @@ bots_target()
 
 	for ( ;; )
 	{
-		wait BOTS_TARGET_INTERVAL;
+		wait level.bots_target_interval;
 		self bots_target_loop();
 	}
 }
@@ -629,7 +745,7 @@ bots_target_loop()
 		{
 			self.bot_target = undefined;
 		}
-		else if ( now - self.bot_target.last_seen > BOTS_REMEMBER_MS )
+		else if ( now - self.bot_target.last_seen > level.bots_remember_ms )
 		{
 			self.bot_target = undefined;
 		}
@@ -647,6 +763,12 @@ bots_target_loop()
 			continue;
 		}
 
+		// bots fight bots: a human on the server is never targeted (dev mode - do not touch the player)
+		if ( !player bots_is_bot() )
+		{
+			continue;
+		}
+
 		if ( ( level.teambased && self.team == player.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
 		{
 			continue;
@@ -656,7 +778,7 @@ bots_target_loop()
 		keep = ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && self.bot_target.entity == player );
 
 		// BW getConeDotForward: vectordot( vectornormalize( to - from ), forward )
-		if ( !keep && vectordot( vectornormalize( player.origin - self.origin ), myforward ) < BOTS_FOV )
+		if ( !keep && vectordot( vectornormalize( player.origin - self.origin ), myforward ) < level.bots_fov )
 		{
 			continue;
 		}
@@ -711,7 +833,7 @@ bots_target_loop()
 }
 
 // every visible enemy gets stamped here; bots_target_loop only targets a player that has a stamp
-// older than BOTS_REACT_MS (BW: init_react_time) - the bot does not snap onto a fresh sighting
+// older than level.bots_react_ms (BW: init_react_time) - the bot does not snap onto a fresh sighting
 bots_watch_enemies()
 {
 	self endon( "disconnect" );
@@ -731,7 +853,7 @@ bots_watch_enemies()
 		{
 			player = level.players[ i ];
 
-			if ( player == self || ( level.teambased && player.team == self.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
+			if ( player == self || !player bots_is_bot() || ( level.teambased && player.team == self.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
 			{
 				continue;
 			}

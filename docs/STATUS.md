@@ -29,21 +29,31 @@ Known engine issue, not the loader: about 1 in 5 starts dies at "Starting Server
     writes the name to `client+0x21428` (where the engine keeps it; the old `+0x41C94` is the netadr).
   * **dll feeds input** (`loader/botcmd.c`, `SV_ExecUsercmd` hook at 0x4E7760). The whole chain,
     read from rizin: `SV_BotUsercmd` builds a zero usercmd on the stack and calls
-    `SV_ExecUsercmd(client, &cmd)`, which copies it to `client+0x20E94` and then runs the think;
+    `SV_ExecUsercmd(client, &cmd)`, which copies it to `client+0x20E94` and only THEN runs the think;
     `0x476460` refreshes `pers.cmd` (`gclient+0x333C`) FROM `client+0x20E94` every frame. Writing into
-    `gclient+0x333C` was therefore always overwritten (the bots ran on a zero cmd and "flew" once
-    pm_type was forced). The hook patches the engine's own stack cmd in place, before the copy.
-    Layout: `+0x00` serverTime, `+0x04` buttons (W `0x8000`, S `0x10000`, A `0x20000`, D `0x40000`,
-    sprint `0x20`, jump `+gostand`), `+0x08/+0x0C/+0x10` angles (short), `+0x1C` forwardmove,
-    `+0x1D` rightmove (PM_Move 0x421540 reads them from pmove+0x4C/0x4D = cmd+0x1C/0x1D).
+    `gclient+0x333C` was therefore always overwritten. The hook patches the engine's own stack cmd
+    in place, BEFORE the copy. STACK-CMD LAYOUT (stock `SV_BotUsercmd` 0x4EC5F0 with `cmd=[esp+8]`
+    after `add esp,0x14`, and `ClientThink_player` 0x475C70): `+0x04` serverTime (0x4EC500),
+    `+0x08` **buttons** (`test [cmd+8],0x800` at 0x475D17), `+0x0C/0x10/0x14` view (float, stored to
+    `gentity+0x138..0x140`), `+0x1C` forwardmove, `+0x1D` rightmove, `+0x24` `[botstate+0x370]`.
+    Rules that cost a night each: keep the stock `serverTime` (a cmd with `buttons` in the
+    serverTime slot reads as "from the future" and the engine TAKES THE WEAPON AWAY 1.25 s after
+    spawn); buttons are at `+0x08`, not `+0x00` (the stock's `or [cmd],1` at `+0x00` is the bot
+    flag word); W/S/A/D are the `+0x1C/+0x1D` move bytes, `attack` `0x1` is a button.
   * **angles go through the stock `setplayerangles()`**, not the cmd: the cmd's yaw is applied on
-    top of `ps.delta_angles` and every bot ended up a constant offset off its heading (bot1 -75,
-    bot2 +119). The engine's player method handles that itself - `getplayerangles()` now equals the
-    wanted yaw to 0.001 deg. The dll only holds the move key.
-  * **Do NOT touch `ps.pm_type` / `sess.sessionState` from the dll.** Forcing them to the human
-    values (PM_NORMAL / playing) makes the engine treat the slot as playing without ever having
-    run `ClientSpawn` for it: the bots walk but the clients never see them (no minimap arrows, not
-    rendered). Left alone, the engine's own path spawns them visibly and killable.
+    top of `ps.delta_angles` and every bot ended up a constant offset off its heading. Pitch from
+    `vectortoangles` is `[0..360)` and playerangles is `[-90..90]`: normalise before turning or the
+    bots stare into the sky.
+  * **Do NOT touch `ps.pm_type` / `sess.sessionState` from the dll** (makes bots invisible).
+  * **Bots need real classes**: a test client has an empty playerdata blob, `class0` resolves to
+    nothing and the stock class menu takes the gun. `bots_setclasses()` writes 5 custom classes into
+    the bot's playerdata (BW `setClasses`), join with `custom1..5`; `main/TDM_default.dsr` also has 5
+    armed default classes.
+  * **They fight**: `bots_target` (BW target_loop: FOV cone, bullettrace to j_head, reaction,
+    memory) + `bots_aim` (BW bot_lookat: turn over aim_time with a minimum step so it converges,
+    `+attack` when dot >= fire_dot). The patrol stops for an enemy only when the bot can engage
+    (has a gun, in range); a human on the server is never targeted (dev mode). Live: bots kill
+    each other, 5/5, visible, killable.
   * **GSC joins and patrols them** (`examples/bots/bots.gsc`, the only script): on `connected`,
     `menuresponse team_marinesopfor autoassign`, then `changeclass class0` only when unclassed.
     `bots_init` guards against `_tweakables::init()` running twice. The 5/5 watchdog switches a
