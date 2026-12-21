@@ -1,4 +1,5 @@
-main()
+// entry renamed: "main" is an engine token and resolves to the stock function (see README)
+load_waypoints()
 {
 	level.waypoints = Dome();
 }

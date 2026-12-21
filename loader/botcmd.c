@@ -57,14 +57,17 @@ static LONG g_logCalls = 0;
 #define BTN_SMOKE       0x00000004
 #define BTN_RELOAD      0x00000008
 #define BTN_USE         0x00000010
-#define BTN_SPRINT      0x00000020
+#define BTN_SPRINT      0x00000020   // THIS exe's table (0x2 is FRAG here; iw4x's 1<<1 bit layout does not apply)
 #define BTN_MELEE       0x00000400
 #define BTN_HOLD_BREATH 0x00000200
 #define BTN_GOSTAND     0x00010000
-#define BTN_FORWARD     0x00800000   // verified live: the human's cmd while holding W had buttons=0x00800000
-#define BTN_BACK        0x01000000
-#define BTN_MOVELEFT    0x02000000
-#define BTN_MOVERIGHT   0x04000000
+// Ground truth (gsc_hook.log "DUMP ... HUMAN"): while a human holds W the engine-written cmd has
+// buttons = 0x00008000 (the dword reads 00008000 little-endian; I had misread it as 0x800000, which
+// is BACK - hence the bots walking backwards). Standard IW bit order above it:
+#define BTN_FORWARD     0x00008000
+#define BTN_BACK        0x00010000
+#define BTN_MOVELEFT    0x00020000
+#define BTN_MOVERIGHT   0x00040000
 #define BTN_SPRINT_HOLD 0x08000000
 
 static int ButtonBit(const char* name)
@@ -202,17 +205,35 @@ static void __cdecl SvBotUsercmdBody(void* client)
     BYTE* gc = *(BYTE**)((BYTE*)0x018FBB28 + (size_t)num * 0x274 + 0x158);
     if (!gc) { __asm { mov edi, client } ((SvBotUsercmdFn)g_stub)(client); return; }
     {
-        BYTE* oldcmd = gc + 0x3368;
-        int* delta = (int*)(gc + 0x60);   // ps.delta_angles[3]
+        BYTE* oldcmd = gc + 0x333C;   // pers.cmd = the one ClientThink reads THIS frame (0x3368 is the previous frame's copy)
+        // yaw is ABSOLUTE (ANGLE2SHORT). The IW4x-style "- ps.delta_angles" correction was wrong here:
+        // playerState +0x60 is not delta_angles on IW5 (it read back as garbage, 1122880718), so the
+        // bots were steered to a random heading. The experiment that made them walk used absolute yaw.
         int buttons = 0;
-        if (c->forward > 40) buttons |= BTN_FORWARD; else if (c->forward < -40) buttons |= BTN_BACK;
-        if (c->right > 40) buttons |= BTN_MOVERIGHT; else if (c->right < -40) buttons |= BTN_MOVELEFT;
+        // IW button bits (iw4x usercmdButtonBits): ATTACK 1, SPRINT 1<<1, MELEE 1<<2, ACTIVATE 1<<3,
+        // RELOAD 1<<4, FRAG 1<<14, REMOTE 1<<20. W/S/A/D are NOT buttons here: they are the signed
+        // forward/right bytes of the stored cmd (+0x24/+0x25, see below). The earlier "0x800000 = W"
+        // read off a human cmd was a sprint/stance flag: feeding it made the bots walk BACKWARDS.
         buttons |= (c->buttons & ~(BTN_FORWARD|BTN_BACK|BTN_MOVELEFT|BTN_MOVERIGHT));
+        if (c->forward > 40) buttons |= BTN_SPRINT;   // sprint while walking forward
         *(int*)(oldcmd + 0x00) = *(int*)SVS_TIME;
         *(int*)(oldcmd + 0x04) = buttons;
-        *(int*)(oldcmd + 0x08) = (int)(c->pitch * 65536 / 360) - delta[0];
-        *(int*)(oldcmd + 0x0C) = (int)(c->yaw   * 65536 / 360) - delta[1];
-        *(int*)(oldcmd + 0x10) = (int)(c->roll  * 65536 / 360) - delta[2];
+        // movement: signed forward/right bytes. In the human's stored cmd the moving sample had
+        // FF 07 00 00 at +0x24 while walking forward: +0x24 is forwardmove (char), +0x25 rightmove.
+        // angles are THREE SHORTS at +0x08/+0x0A/+0x0C (classic CoD usercmd_t), each ANGLE2SHORT =
+        // deg*65536/360. Written as int they never took effect: the bot kept turning at a fixed rate
+        // (calibration log: look = -23, -3, 16, 36 ... regardless of the wanted yaw).
+        // Angles: the engine steers from ps.viewangles (float[3] at gclient+0x60: pitch, yaw, roll -
+        // found by matching a float dump against getPlayerAngles()). Writing angles into the cmd did
+        // nothing: the bot kept rotating at a fixed +20 deg/step regardless of the wanted yaw.
+        // So set viewangles directly and leave the cmd's angle fields alone.
+        float* view = (float*)(gc + 0x60);
+        view[0] = (float)c->pitch;
+        view[1] = (float)c->yaw;
+        view[2] = (float)c->roll;
+        // cmd angle fields stay 0 like a human's engine-written cmd (the DUMP shows zeros there even
+        // while the player turns): the heading lives in ps.viewangles only.
+        *(int*)(oldcmd + 0x08) = 0; *(int*)(oldcmd + 0x0C) = 0; *(int*)(oldcmd + 0x10) = 0;
     }
     __asm { mov edi, client }
     ((SvBotUsercmdFn)g_stub)(client);
@@ -306,7 +327,14 @@ static void __cdecl GscBotDispatch(void)
                 const char* a = Scr_GetString(2); int bit = ButtonBit(a[0] == '+' || a[0] == '-' ? a + 1 : a);
                 if (bit) { if (a[0] == '-') c->buttons &= ~bit; else c->buttons |= bit; }
             }
-            else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->forward = 0; c->right = 0; }
+            else if (!_stricmp(op, "botstop"))
+            {
+                c->active = 0; c->buttons = 0; c->forward = 0; c->right = 0;
+                // the mover keeps consuming the STORED cmd (pers.oldcmd) after we stop steering:
+                // clear the movement buttons we put there or the bot walks on forever
+                BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
+                if (gc) { int* oc = (int*)(gc + 0x333C); oc[1] &= ~(BTN_FORWARD|BTN_BACK|BTN_MOVELEFT|BTN_MOVERIGHT); }
+            }
             { static LONG s_fn = 0; if (InterlockedIncrement(&s_fn) <= 12) Log("botcmd: INPUT(fn) op='%s' slot=%d fwd=%d yaw=%d", op, sn, c->forward, c->yaw); }
         }
         Scr_AddUndefined(); return;

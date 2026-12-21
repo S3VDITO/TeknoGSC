@@ -15,21 +15,31 @@
     slot prep marks stats "already set" (`word +0x452B2 = 0x3FF` + two memsets, the step the Steam
     AddTestClient addon does) so `SV_ClientEnterWorld` does not park the slot on `requeststats`, and
     writes the name to `client+0x21428` (where the engine keeps it; the old `+0x41C94` is the netadr).
-  * **dll feeds input** (`loader/botcmd.c`, `SV_BotUsercmd` hook): the mover reads the client's
-    **stored** usercmd - `gclient+0x3368` (`pers.oldcmd`), shifted to `+0x333C` every think - not the
-    block `SV_ExecUsercmd` copies. Injecting a hand-built cmd through `SV_ExecUsercmd` never moved
-    the bots (they turned, held their gun, stood). The hook now edits `pers.oldcmd` in place and
-    lets the stock trampoline run the think path. Layout (read from a human's live cmd): `+0x00`
-    serverTime, `+0x04` buttons (`0x800000` W, `0x1000000` S, `0x2000000` A, `0x4000000` D),
-    `+0x08/0x0C/0x10` pitch/yaw/roll as `ANGLE2SHORT(wanted - ps.delta_angles)`.
-  * **GSC joins them** (`examples/bots/bots.gsc`, the only script): on `connected`, `menuresponse
-    team_marinesopfor autoassign`, then `changeclass class0` only when unclassed - a changeclass on
-    a spawned player re-runs the class menu and freezes the bot. `bots_init` guards against
-    `_tweakables::init()` running twice (a second listener replayed the join for every bot and
-    scrambled a joining human's team). A 2 s watchdog moves one bot to the smaller team if the
-    split drifts past 5/5. Input calls go through the **function** slot (`setarchive("botmovement",
-    slot, fwd, right)` / `"botangles"`) with the client slot passed explicitly: the engine never
-    routes method calls (`self setrank`) to our dispatcher.
+  * **dll feeds input** (`loader/botcmd.c`, `SV_BotUsercmd` hook). Ground truth, read from a DUMP of
+    a human's gclient while walking next to a steered bot: the engine-written `pers.cmd`
+    (`gclient+0x333C`) carries `buttons = 0x8000` for W (S `0x10000`, A `0x20000`, D `0x40000`,
+    sprint `0x20`) and **zeros in every angle field even while the player turns** - the heading lives
+    only in `ps.viewangles` (`float[3]` at `gclient+0x60`, found by matching a float dump against
+    `getPlayerAngles()`). The hook therefore writes the buttons into `pers.cmd` and the wanted
+    yaw into `ps.viewangles`, then runs the stock trampoline. Three wrong turns on the way, all
+    now documented in the code: `0x800000` is BACK (misread the little-endian dword - "bots walk
+    backwards"), `gclient+0x3368` is the previous frame's copy, and `- ps.delta_angles` at `+0x60`
+    was garbage (that offset is `viewangles`, not `delta_angles`, on IW5).
+  * **GSC joins and patrols them** (`examples/bots/bots.gsc`, the only script): on `connected`,
+    `menuresponse team_marinesopfor autoassign`, then `changeclass class0` only when unclassed (a
+    changeclass on a spawned player re-runs the class menu and freezes the bot). `bots_init` guards
+    against `_tweakables::init()` running twice. A 2 s watchdog moves one bot to the smaller team
+    if the split drifts past 5/5 (never with a `changeclass`). Input calls go through the
+    **function** slot (`setarchive("botmovement", slot, fwd, right)` / `"botangles"`) with the
+    client slot passed explicitly - the engine never routes method calls (`self setrank`) to our
+    dispatcher.
+  * **Waypoint patrol, Bot Warfare style**: `maps/mp/mp_dome/wps_dome.gsc` (Bot Warfare's graph,
+    209 nodes with `children`, entry renamed `load_waypoints` - `main` is an engine token). Each
+    bot stands on a node, picks a walkable child (never the one it came from, `stand` nodes only),
+    walks to it in a straight line (`vectortoangles` to the node, re-aimed every 0.2 s, 48 units
+    counts as arrived, 30 s cap per leg), repeat. Live: bots reach node after node (`dist` to the
+    goal falls monotonically 536 -> 110 on a leg, 5-8 hops per bot per minute). No A*, no
+    obstacle avoidance - adjacent `stand` nodes on `wps_dome` see each other.
 * Removed: InfinityScript plugin `scripts/BotsSpawn.auto.dll` (kept as `.REMOVED` next to it).
 
 ## Rules learned the hard way (all verified by control runs)

@@ -16,6 +16,7 @@
 //                                 the stock _teams script when the join really happened)
 
 #include maps\mp\_utility;
+#include maps\mp\mp_dome\wps_dome;
 
 bots_init()
 {
@@ -31,6 +32,10 @@ bots_init()
 	}
 
 	setdvar( "bots_join_delay", "3" );   // let the stock connect flow settle first (BotsSpawn used 3 s too)
+
+	// waypoint graph for the current map (Bot Warfare format: level.waypoints[i].origin/.type/.children[])
+	maps\mp\mp_dome\wps_dome::load_waypoints();
+	setarchive( "printconsole", "BOTS: " + level.waypoints.size + " waypoints loaded" );
 
 	level thread bots_on_connected();
 	level thread bots_balance();
@@ -134,8 +139,9 @@ bots_switch( player, toTeam )
 
 	setarchive( "printconsole", "BOTS: balance " + player.name + " -> " + toTeam );
 	player notify( "menuresponse", "team_marinesopfor", toTeam );
+	// NO changeclass here: on a spawned player it re-runs the class menu and freezes the bot.
+	// The stock team change respawns the bot with the class it already has.
 	wait 1;
-	player notify( "menuresponse", "changeclass", "class0" );
 }
 
 // Join: team first (autoassign - the engine balances the sides itself), then a class.
@@ -193,42 +199,124 @@ bots_input()
 	}
 }
 
-// The simplest input there is: walk forward, turn to a fresh heading every 2 s.
-// The dll dispatcher turns these into the bot's usercmd. Input goes through the FUNCTION slot
-// (setarchive, the one channel the engine actually routes to our dispatcher) with the client slot
-// passed explicitly - method calls (self setrank) never reach it:
-//   setarchive( "botmovement", slot, forward, right )     forward/right: -127..127
-//   setarchive( "botangles",   slot, pitch, yaw, roll )   degrees
+// Waypoint patrol, Bot Warfare style: stand on a node, pick one of its children (never the node we
+// came from), walk to it in a straight line, repeat. The dll turns the two setarchive calls into the
+// bot's usercmd (angles + the W button). Nodes other than "stand" are skipped: crouch/climb/grenade/
+// claymore/javelin need moves this minimal patrol does not have.
 bots_think()
 {
 	self endon( "death" );
 	self endon( "disconnect" );
 
-	// self.team / self.class exist only if the stock join really ran: this line is the proof.
 	self.bots_spawned = true;
-	setarchive( "printconsole", "BOTS: spawn " + self.name + " team=" + self.team + " class=" + self.class + " health=" + self.health + " sess=" + self.sessionstate );
+	setarchive( "printconsole", "BOTS: spawn " + self.name + " team=" + self.team + " class=" + self.class );
 	self thread bots_watch_death();
 
-	// WATCH: log the engine sessionState every 0.1 s for the first second after spawn, to catch
-	// the exact moment (and the script that) flips it from "playing" back to something else.
+	wait 0.5;
 
-	wait 1;
+	slot = self getentitynumber();
+	cur = bots_nearest_node( self getorigin() );   // node we start from
+	prev = -1;                                    // node we came from
 
 	for ( ;; )
 	{
-		setarchive( "botangles", self getentitynumber(), 0, randomint( 360 ), 0 );
-		setarchive( "botmovement", self getentitynumber(), 127, 0 );
-		wait 2;
+		next = bots_next_node( cur, prev );
 
-		// movement proof, but only for ONE bot and every 5th cycle (Log() is a synchronous file write)
-		if ( self.name == "bot1" )
+		if ( next < 0 )
 		{
-			self.bots_posn = ( isdefined( self.bots_posn ) ? self.bots_posn + 1 : 1 );
+			setarchive( "botstop", slot );
+			wait 1;
+			cur = bots_nearest_node( self getorigin() );
+			prev = -1;
+			continue;
+		}
 
-				if ( self.bots_posn % 5 == 1 )
-				{
-					setarchive( "printconsole", "BOTS: pos " + self.name + " " + self getorigin() );
-				}
+		goal = level.waypoints[ next ].origin;
+		setarchive( "printconsole", "BOTS: patrol " + self.name + " node " + cur + " -> " + next );
+
+		// steer towards the node until close enough (re-aim every 0.2 s; the dll applies it per frame)
+		for ( tries = 0; tries < 150; tries++ )   // 30 s cap per leg, then re-plan from the nearest node
+		{
+			vec = goal - self getorigin();
+			vec = ( vec[ 0 ], vec[ 1 ], 0 );   // ignore height: nodes are at floor level, bots walk on it
+			dist = length( vec );
+
+			if ( dist < 48 )
+			{
+				break;
+			}
+
+			yaw = vectortoangles( vec )[ 1 ];
+			setarchive( "botangles", slot, 0, yaw, 0 );
+			setarchive( "botmovement", slot, 127, 0 );
+
+			wait 0.2;
+		}
+
+		prev = cur;
+		cur = next;
+	}
+}
+
+// nearest "stand" node to a point
+bots_nearest_node( origin )
+{
+	best = -1;
+	bestd = 1e9;
+
+	for ( i = 0; i < level.waypoints.size; i++ )
+	{
+		node = level.waypoints[ i ];
+
+		if ( node.type != "stand" )
+		{
+			continue;
+		}
+
+		d = distancesquared( origin, node.origin );
+
+		if ( d < bestd )
+		{
+			bestd = d;
+			best = i;
 		}
 	}
+
+	return best;
+}
+
+// a child of `cur` that is walkable and not `prev`; -1 if the node has none
+bots_next_node( cur, prev )
+{
+	node = level.waypoints[ cur ];
+	choices = [];
+
+	if ( !isdefined( node.children ) )
+	{
+		return -1;
+	}
+
+	for ( i = 0; i < node.children.size; i++ )
+	{
+		c = node.children[ i ];
+
+		if ( c == prev )
+		{
+			continue;
+		}
+
+		if ( !isdefined( level.waypoints[ c ] ) || level.waypoints[ c ].type != "stand" )
+		{
+			continue;
+		}
+
+		choices[ choices.size ] = c;
+	}
+
+	if ( !choices.size )
+	{
+		return ( prev >= 0 ) ? prev : -1;   // dead end: go back the way we came
+	}
+
+	return choices[ randomint( choices.size ) ];
 }
