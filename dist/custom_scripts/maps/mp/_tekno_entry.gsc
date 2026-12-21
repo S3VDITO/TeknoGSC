@@ -24,8 +24,14 @@ start()
 	maps\mp\killstreaks\_adv_pavelow::adv_pavelow_init();
 	thread maps\mp\_spawn_hud::spawn_hud_init();
 
-	// Bot Warfare (needs the native addtestclient in d3d9.dll)
+	// Bot Warfare (needs the native addtestclient in d3d9.dll).
+	// mb.gsc must call _bw_adapter::bw_init / _bot::bw_init - stock names resolve to the
+	// stock engine functions and silently skip the whole bot chain.
 	maps\mp\bots\mb::bw_init();
+
+	// 10 bots, watchdog that keeps the split 5 allies / 5 axis
+	//thread maps\mp\bots\bot_teams::bot_teams_init();   // TEST: dll auto-spawns, no GSC
+
 	thread tekno_spawn_killstreaks();
 }
 
@@ -45,6 +51,12 @@ tekno_spawn_killstreaks()
 tekno_give_spawn_killstreaks()
 {
 	self endon( "disconnect" );
+
+	// no killstreak spam from the 10 team-splits bots
+	if ( isdefined( self.pers["isBot"] ) )
+	{
+		return;
+	}
 
 	for ( ;; )
 	{

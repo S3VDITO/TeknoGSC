@@ -295,7 +295,8 @@ static void InstallBuiltins(void)
     VirtualProtect(m, 4, PAGE_EXECUTE_READWRITE, &op); *m = (DWORD)(void*)GscBotDispatch; VirtualProtect(m, 4, op, &op);
     VirtualProtect(f, 4, PAGE_EXECUTE_READWRITE, &op); *f = (DWORD)(void*)GscBotDispatch; VirtualProtect(f, 4, op, &op);
     Log("botcmd: dispatcher installed: method setrank (A[364]) + function setarchive (A[333])");
-    InstallBotUsercmdHook();   // CheckTimeouts hook disabled for bisect
+    InstallBotUsercmdHook();
+    InstallCheckTimeoutsHook();   // per-frame pump host: drives BotPump every SV_Frame
 }
 
 void InstallBotCmd(void)
@@ -322,8 +323,10 @@ void BotCmd_Reassert(void)
 // SV_CalcPings: "if (netchan.remoteAddress.type == NA_BOT) lastPacketTime = svs.time").
 typedef void (__cdecl *CheckTimeoutsFn)(void);
 static BYTE g_ctStub[32];
+extern void BotPump(void);
 static void __cdecl CheckTimeoutsHook(void)
 {
+    BotPump();   // deferred connect + EnterWorld for bot slots (game thread, outside any VM)
     BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
     int now = *(int*)SVS_TIME;
     for (int i = 0; i < maxc; i++)

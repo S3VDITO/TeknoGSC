@@ -1,31 +1,47 @@
-// addtestclient.c - GSC builtin "addtestclient" for TeknoMW3.
+// addtestclient.c - GSC builtin "addtestclient" for TeknoMW3 (IW5 DS 1.4.382).
 //
 // TeknoMW3 removed addtestclient twice: the TeknoMW3S.dll export GI_AddTestClient is
 // "xor eax,eax; ret", and the engine's GSC builtin table (id 331) points at an empty
-// stub (0x47B700). The rest of the testclient machinery is intact (SV_BotUsercmd at
-// 0x4EC5F0 drives any connected client whose gentity pointer is set).
+// stub (0x47B700). This file installs a real builtin handler in slot 331 (table
+// @ 0x1BF84E4, filled by FUN_004A2DA0 from {handler,id} rows).
 //
-// This file installs a real builtin handler in slot 331 (table @ 0x1BF84E4, filled by
-// FUN_004A2DA0 from {handler,id} rows) that prepares a free client slot like a connect
-// would and returns the player entity to the script VM.
+// CONNECT STRATEGY (v2 - the SV_DirectConnect path):
+// The previous version hand-built the client slot (userinfo memset, Netchan_Setup,
+// rate/snaps fields, manual state=3, deferred SV_ClientBegin/SV_ClientEnterWorld).
+// One bot worked; the 2nd add_bot crashed the VM cursor (0xDECA6) because the engine
+// invariants around a freshly connected slot were only partially replicated.
 //
-// Engine facts (Ghidra, iw5mp_server.exe, base 0x400000):
-//   GSC builtin table (level funcs)   0x1BF84E4  [id] = handler
-//   Scr_AddEntity(entnum, ?)          0x4DE360   - pushes an entity value on the VM stack
-//   svs.clients                       0x049EB690 stride 0x78688
-//   svs.maxclients                    *(int*)0x049EB68C
-//   client.state                      +0x00   0=CS_FREE 4=CS_PRIMED 5=CS_ACTIVE
-//   client.userinfo                   +0x20E94 (copied 11 dwords by SV_ClientEnterWorld)
-//   SV_ClientUserinfoChanged          0x4E6760 (client, userinfo, allowSpectate)
-//   SV_Frame (0x4E26A0) primes CS_PRIMED slots with no player via SV_ClientEnterWorld
-//   gentity table                     0x018FBB28 stride 0x274, +0x40C = inuse, +0 = entnum
+// The correct approach is the one master131 shipped for the Steam 1.9.461 server
+// (ItsMods "[Release] MW3 Server Addon Extensions", credits NTAuthority for the
+// original AddTestClients code): tokenize a REAL "connect" command string and call
+// the engine's own SV_DirectConnect with a NA_BOT address - the engine then does
+// netchan, userinfo parsing, SV_ClientBegin, gamestate bookkeeping itself.
+// Addresses below were re-derived for OUR 1.4.382 exe with Ghidra headless:
 //
-// Builtin convention (from getent @ 0x4A6840): handler(void), reads args from the VM
-// stack, calls Scr_AddEntity to return.
+//   SV_Cmd_TokenizeString(char*)      0x4BF6E0  (wrapper -> FUN_004bf600)
+//   SV_Cmd_EndTokenizedString()       0x4BF710  (pops sv_cmd argc @ 0x1B3EB98)
+//   SV_DirectConnect(netadr_t 6dw)    0x4E8200  (cdecl; validated fields:
+//        protocol  == FUN_0051B440() = 19816 (0x4D68)
+//        checksum  == FUN_004199F0() (hash over the 4 stat CSV tables)
+//        statver   "%d %d" == FUN_004C1E50() FUN_004C1E70() (mp/playerdata.def hash)
+//        qport     used for the duplicate check; challenge SKIPPED when adr.type==0
+//                  (NA_BOT): FUN_004D1DC0 returns 1 for type 0 and 2)
+//   SV_BotFrame()                     0x4EC790  (hooked: runs on the game thread in
+//                  SV_Frame, outside any GSC VM frame - where the connect must happen:
+//                  SV_DirectConnect -> SV_ClientBegin -> GSC "begin"/"connected"
+//                  callbacks; doing that inside the VM re-enters the VM = crash 0xDECA6)
+//   SV_BotUsercmd(client in EDI)      0x4EC5F0  (existing botcmd.c hook does the
+//                  deferred SV_ClientEnterWorld one frame later)
+//   svs.clients 0x049EB690 stride 0x78688; svs.maxclients *(int*)0x049EB68C
+//   client+0x28 = netchan remote adr type (0 = NA_BOT, this is what SV_BotFrame tests);
+//   client+0x30 = netchan remote adr port; name +0x41C94; qport field +0x41CA6.
+//   steamid (8 bytes) lands at client+0x452B8 from \steamid\ in the userinfo.
+//
+// The builtin itself ONLY finds a free slot and marks it (inside the VM no engine
+// connect code may run). The next SV_BotFrame frame performs the whole connect.
 
 #include <windows.h>
 #include <stdio.h>
-#include <intrin.h>
 #include "hook_core.h"
 
 #define GSC_BUILTIN_TABLE  0x1BF84E4
@@ -35,75 +51,77 @@
 #define SVS_MAXCLIENTS     0x049EB68C
 #define CLIENT_STRIDE      0x78688
 #define CL_STATE           0x00
+#define SV_ENTER_WORLD     0x4E6E10
+#define SV_CLIENT_BEGIN    0x477CA0
 #define CL_USERINFO        0x20E94
-#define SV_USERINFO_CHANGED 0x4E6760
+#define NETCHAN_SETUP      0x4D1AF0
+typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13);
+#define SV_CLIENT_BEGIN    0x477CA0
+#define SVS_TIME           0x049EB680
+
+// --- SV_DirectConnect connect path (see header comment) ---
+#define SV_CMD_TOKENIZE    0x4BF6E0
+#define SV_CMD_ENDTOKENIZE 0x4BF710
+#define SV_DIRECT_CONNECT  0x4E8200
+#define SV_BOT_FRAME       0x4EC790
+#define GET_PROTOCOL       0x51B440
+#define GET_CHECKSUM       0x4199F0
+#define GET_STATMAJOR      0x4C1E50
+#define GET_STATMINOR      0x4C1E70
 
 typedef void (__cdecl *ScrAddEntityFn)(int entnum, int unknown);
 typedef void (__cdecl *EnterWorldFn)(void* client, void* userinfo);
-typedef const char* (__cdecl *ClientBeginFn)(int clientNum, unsigned short seq);
+typedef const char* (__cdecl *ClientBeginRawFn)(int clientNum, unsigned short seq);
+typedef void (__cdecl *SvCmdTokenizeFn)(const char* s);
+typedef void (__cdecl *SvCmdEndTokenizeFn)(void);
+typedef void (__cdecl *SvDirectConnectFn)(int a1, int a2, int a3, int a4, int a5, int a6);
+typedef int  (__cdecl *FuncInt0Fn)(void);
 extern void ConLog_Enable(int on);
-#define SV_ENTER_WORLD 0x4E6E10
-#define SV_CLIENT_BEGIN 0x477CA0
-#define NETCHAN_SETUP 0x4D1AF0
-// Netchan_Setup @ 0x4D1AF0, as called by SV_DirectConnect @ 0x4E899D:
-//   (sock=4, netchan=client+0x18, netadr=client+0x41C94 [7 dwords], EBP, client+0x21494,
-//    0x20000, client+0x41494, 0x800); chan[0x12] = message buffer (NULL = crash on transmit).
-typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13);
-typedef int  (__cdecl *UserinfoChangedFn)(void* client, const char* userinfo, char allow);
 
 static int g_testClientCounter = 0;
 #define BOT_LIMIT 12  // sv_maxclients is 12 in Server.cfg
-LONG g_isBot[64];               /* shared with botcmd.c (deferred EnterWorld) */
-volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c */
-static volatile LONG g_returnSlot = -1;   // slot whose entity the next call hands to GSC
-#define SVS_TIME 0x049EB680
+LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
+volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
+static volatile LONG g_returnSlot = -1;   // slot whose entity the next builtin call hands to GSC
+static volatile LONG g_botPendingClaim = -1;   // slot the builtin claimed; connect runs next frame
+static volatile LONG g_botQport = 27600;       // unique per bot (SV_DirectConnect dup check)
 
 
-// Bot keeper: a bot never sends packets, so nothing in the engine ever advances its slot
-// past CS_CONFIGURING (3) - a real client would send "client_begin". Poll the bot slots and
-// play that part. Runs on its own thread, only touching client struct fields (no detours).
+// Bot keeper: a bot never sends packets, so nothing in the engine ever refreshes its
+// slot clocks (SV_CheckTimeouts would kick it). Refresh the timeouts for bot slots.
+// Runs on its own thread, only touching client struct fields (no detours, no VM).
 static DWORD WINAPI BotKeeperThread(LPVOID param)
 {
     for (;;)
     {
         Sleep(50);
-    BYTE* clients = (BYTE*)SVS_CLIENTS;
-    int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
-    int now = *(int*)SVS_TIME;
-    for (int i = 0; i < maxc; i++)
-    {
-        if (!g_isBot[i]) continue;
-        BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-        int st = *(int*)cl;
-        static LONG tick = 0;
-        if (InterlockedIncrement(&tick) % 100 == 0)
+        BYTE* clients = (BYTE*)SVS_CLIENTS;
+        int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
+        int now = *(int*)SVS_TIME;
+        for (int i = 0; i < maxc; i++)
         {
-            BYTE* gclients = *(BYTE**)0x1B01C80;
-            BYTE* gc = gclients ? gclients + (size_t)i * 0x38A4 : NULL;
-            BYTE* ge = (BYTE*)0x018FBB28 + (size_t)i * 0x274;
-            Log("addtestclient: keeper slot %d state=%d name='%s' | gclient +4=%d team(+0x3338)=%d score=%d | gentity inuse(+0x103)=%d client(+0x158)=0x%X health(+0x84)=%d",
-                i, st, (char*)(cl + 0x41C94), gc ? *(int*)(gc + 4) : -1, gc ? *(int*)(gc + 0x3338) : -1, gc ? *(int*)(gc + 0x3324) : -1,
-                ge[0x103], *(unsigned int*)(ge + 0x158), *(int*)(ge + 0x84));
+            if (!g_isBot[i]) continue;
+            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+            int st = *(int*)cl;
+            if (st == 0 || st == 1) { g_isBot[i] = 0; continue; }   // dropped/zombie: forget it
+            *(int*)(cl + 0x2146C) = now;
+            *(int*)(cl + 0x21464) = now;
+            *(int*)(cl + 0x21468) = now;
+            // reliable command overflow fix (master131's ResetReliableCmd, offsets identical
+            // in 1.4.382 - FUN_004EB0B0: sendSeq +0x20E70, ackSeq +0x20E74, kick at diff 0x81):
+            // bots never ACK, so keep ackSeq == sendSeq -> pending reliable commands are
+            // discarded instead of accumulating to the overflow kick.
+            *(int*)(cl + 0x20E74) = *(int*)(cl + 0x20E70);
         }
-        if (st == 0) { g_isBot[i] = 0; continue; }          // dropped: forget it
-        *(int*)(cl + 0x2146C) = now;
-        *(int*)(cl + 0x21464) = now;
-        *(int*)(cl + 0x21468) = now;
-        // reliable command overflow fix: bots never ACK, so keep ackSeq (+0x20E74) synced
-        // with sendSeq (+0x20E70) or the 128-slot queue fills (FUN_004EB0B0 kicks at
-        // sendSeq-ackSeq == 0x81 with EXE_SERVERCOMMANDOVERFLOW after ~a minute).
-        // Same offsets as master131's ResetReliableCmd for 1.9.461 - verified on 1.4.382.
-        *(int*)(cl + 0x20E74) = *(int*)(cl + 0x20E70);
-        // (flag handling lives in the builtin + SV_BotUsercmd hook; the keeper only refreshes clocks)
-    }
     }
     return 0;
 }
 
+// Passive ClientBegin hook: kept from v1. SV_DirectConnect itself calls SV_ClientBegin,
+// and the SV_BotUsercmd hook (botcmd.c) performs the deferred SV_ClientEnterWorld for
+// state-3 bot slots one frame later; if that hook is not installed (or missed the slot)
+// this hook is the safety net that enters the world right after ClientBegin.
 static BYTE g_clientBeginStub[32];
-typedef const char* (__cdecl *ClientBeginRawFn)(int clientNum, unsigned short seq);
-typedef const char* (__cdecl *ClientBeginRawFn2)(int clientNum, unsigned short seq);
-
 static const char* __cdecl ClientBeginHook(int clientNum, unsigned short seq)
 {
     const char* r = ((ClientBeginRawFn)g_clientBeginStub)(clientNum, seq);
@@ -132,33 +150,221 @@ static void InstallClientBeginHook(void)
     Log("addtestclient: SV_ClientBegin hook installed");
 }
 
+// Userinfo inside the connect command. The fields SV_DirectConnect validates
+// (protocol/checksum/statver) are filled by the engine's own functions, so the
+// values are always exactly what THIS exe expects. \steamid\-1 marks the bot
+// (lands at client+0x452B8, the xuid field).
 static void BuildUserinfo(char* dst, size_t cap, int n)
 {
     _snprintf(dst, cap,
         "\\name\\bot%d\\cl_guid\\00000000000000000000000000000000\\xuid\\%016I64x"
         "\\rate\\25000\\snaps\\20\\cl_punkbuster\\0\\cl_anonymous\\0"
         "\\weap\\1\\cl_allowdownload\\0\\sex\\male\\personality\\0\\purity\\0"
-        "\\cl_voice\\0\\team\\axis\\bot\\1",
+        "\\cl_voice\\0\\team\\axis\\steamid\\-1\\bot\\1",
         n, (unsigned long long)(0x110000100000000ULL + (unsigned)n));
+    dst[cap - 1] = 0;
 }
 
-// The builtin handler: void __cdecl (void). Returns the new player's entity to the VM.
+// SV_BotFrame prologue hook - the connect happens HERE: game thread, inside SV_Frame,
+// with no GSC VM frame active (SV_DirectConnect -> SV_ClientBegin -> GSC "begin" ->
+// callback_playerconnect -> "connected" all run from this context, exactly like they
+// do for the deferred ClientBegin that already worked in v1).
+static BYTE g_botFrameStub[24];
+typedef void (__cdecl *BotFrameRawFn)(void);
+// The connect pump: called every frame from the SV_CheckTimeouts hook (botcmd.c) on the
+// game thread, outside any VM call. (SV_BotFrame only runs 3x at map load - FUN_004E9490 -
+// so the SV_BotFrame hook alone can never serve a runtime connect.)
+// Manual slot prep (v1 approach, PROVEN on TeknoMW3: SV_DirectConnect goes through Tekno's
+// own connect validation -> "1004 Invalid challenge"; the manual path bypasses it entirely).
+// Prepare a free slot exactly like a connect would: userinfo, Netchan (NA_BOT), rate/snaps,
+// name, state=CS_CONFIGURING. ClientBegin + EnterWorld are deferred to the pump (game thread).
+static void DoManualConnect(int slot)
+{
+    BYTE* clients = (BYTE*)SVS_CLIENTS;
+    int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
+    BYTE* cl = clients + (size_t)slot * CLIENT_STRIDE;
+    if (*(int*)(cl + CL_STATE) != 0) return;   // taken meanwhile
+    int n = ++g_testClientCounter;
+
+    char userinfo[1024];
+    BuildUserinfo(userinfo, sizeof(userinfo), n);
+
+    // SV_GetUserinfo reads client+0x670 (the live userinfo string)
+    memset(cl + 0x670, 0, 0x400);
+    strncpy((char*)(cl + 0x670), userinfo, 0x3FF);
+    // zero the remote-address area so snapshot probes see an empty sequence
+    memset(cl + 0x41C80, 0, 0x80);
+    // SV_ClientEnterWorld copies 44 bytes of userinfo from the slot's own copy area
+    memset(cl + CL_USERINFO, 0, 0x80);
+    strncpy((char*)(cl + CL_USERINFO), userinfo, 0x7F);
+
+    // netchan (client+0x18, 0x630 bytes) with a NA_BOT address (type 0)
+    int adr[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    ((NetchanSetupFn)NETCHAN_SETUP)(4, cl + 0x18, adr, 0, 0, 0, 0, 0, 0,
+                                     (int)(cl + 0x21494), 0x20000, (int)(cl + 0x41494), 0x800);
+    *(int*)(cl + 0x28) = 0;   // force NA_BOT (SV_BotFrame/SV_BotUsercmd gate on it)
+
+    // fields SV_SendClientMessages divides by / validates
+    *(int*)(cl + 0x2148C) = 25000;        // rate (a zero crashes with #DE)
+    *(int*)(cl + 0x21490) = 20;           // snaps
+    *(int*)(cl + 0x21494) = 0x7FFFFFFF;   // maxsnapshots
+
+    // client->name at +0x41C94
+    memset(cl + 0x41C94, 0, 0x40);
+    _snprintf((char*)(cl + 0x41C94), 0x3F, "bot%d", n);
+
+    // mirror the tail of SV_DirectConnect for a slot that never sent a packet:
+    // state = CS_CONFIGURING(3), clocks = svs.time, gamestate seq 0, +0x20E80 = -1
+    *(int*)(cl + CL_STATE) = 3;
+    int now = *(int*)SVS_TIME;
+    *(int*)(cl + 0x2146C) = now;
+    *(int*)(cl + 0x21464) = now;
+    *(int*)(cl + 0x21468) = now;
+    *(int*)(cl + 0x10) = 0;
+    *(int*)(cl + 0x20E80) = -1;
+
+    g_isBot[slot] = 1;
+    g_botNeedsEnter[slot] = 2;   // 2 = SV_ClientBegin pending, then 1 = EnterWorld pending
+    g_returnSlot = slot;
+    Log("addtestclient: manual connect slot %d as bot%d -> state 3 (ClientBegin deferred)", slot, n);
+}
+
+// Auto test clients: the dll itself connects AUTO_BOTS clients once the server is running
+// frames (svs.time advancing past 15s of game time), one per second. No GSC involvement.
+#define AUTO_BOTS        10
+#define AUTO_START_TIME  15000    // svs.time ms: ~15s of running frames (past prematch start)
+#define AUTO_SPACING     1000     // ms between connects
+static int  g_autoSpawned = 0;
+static int  g_lastSpawnTime = -1000000;
+
+void BotPump(void)
+{
+    { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
+
+    // GSC builtin path (kept for future script use): a pending claim from addtestclient()
+    int claim = InterlockedExchange(&g_botPendingClaim, -1);
+    if (claim >= 0) DoManualConnect(claim);
+
+    // deferred SV_ClientBegin (needs==2) then SV_ClientEnterWorld (needs==1), ONE FRAME APART.
+    // Both re-enter GSC (callbacks are script), so they must run here on the game thread at
+    // VM depth 0 - exactly the context the engine's own load pump uses for ClientBegin.
+    {
+        BYTE* clients = (BYTE*)SVS_CLIENTS;
+        int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 64;
+        for (int i = 0; i < maxc; i++)
+        {
+            if (!g_isBot[i] || g_botNeedsEnter[i] != 1) continue;
+            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+            if (*(int*)cl != 3) { g_botNeedsEnter[i] = 0; continue; }
+            InterlockedExchange(&g_botNeedsEnter[i], 0);
+            ((EnterWorldFn)SV_ENTER_WORLD)(cl, (char*)(cl + 0x670));
+            Log("addtestclient: EnterWorld bot %d -> state %d", i, *(int*)cl);
+        }
+        for (int i = 0; i < maxc; i++)
+        {
+            if (!g_isBot[i] || g_botNeedsEnter[i] != 2) continue;
+            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+            int st = *(int*)cl;
+            if (st != 3 && st != 2) { g_botNeedsEnter[i] = 0; continue; }
+            InterlockedExchange(&g_botNeedsEnter[i], 1);
+            const char* err = ((ClientBeginRawFn)SV_CLIENT_BEGIN)(i, *(unsigned short*)(cl + 0x41CA6));
+            Log("addtestclient: ClientBegin bot %d -> err=%s state %d", i, err ? err : "(ok)", *(int*)cl);
+        }
+    }
+
+    // auto test clients: maintain AUTO_BOTS connected slots, one new connect per second.
+    // Population-based (not one-shot): kicked/dropped/map-changed bots are replaced.
+    {
+        int now = *(int*)SVS_TIME;
+        // map change / map_restart: svs.time jumps backwards.
+        //  - map_restart keeps the slots occupied (clients sit in CS_CONNECTED/"CNnC") ->
+        //    re-arm ClientBegin for every bot slot; the pump redoes Begin+EnterWorld.
+        //  - a real map change frees slots (state 0) -> the population logic reconnects.
+        { static int prevTime = 0;
+          if (now + 5000 < prevTime)
+          {
+              BYTE* cl2 = (BYTE*)SVS_CLIENTS;
+              int re = 0;
+              for (int i = 0; i < 64; i++)
+              {
+                  if (!g_isBot[i]) continue;
+                  int st2 = *(int*)(cl2 + (size_t)i * CLIENT_STRIDE);
+                  if (st2 != 0) { g_botNeedsEnter[i] = 2; re++; }
+                  else g_isBot[i] = 0;
+              }
+              g_lastSpawnTime = 0;
+              Log("addtestclient: map restart/change (svs.time %d -> %d), re-arming %d bots", prevTime, now, re);
+          }
+          prevTime = now; }
+        if (now > AUTO_START_TIME && now - g_lastSpawnTime > AUTO_SPACING)
+        {
+            BYTE* clients = (BYTE*)SVS_CLIENTS;
+            int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
+            int liveBots = 0;
+            for (int i = 0; i < maxc; i++)
+                if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+            if (liveBots < AUTO_BOTS)
+            {
+                for (int i = 0; i < maxc; i++)
+                {
+                    BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                    if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
+                    g_lastSpawnTime = now;
+                    Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, AUTO_BOTS, now);
+                    DoManualConnect(i);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+static void __cdecl BotFrameHook(void)
+{
+    BotPump();
+    ((BotFrameRawFn)g_botFrameStub)();
+}
+
+static void InstallBotFrameHook(void)
+{
+    BYTE* fn = (BYTE*)SV_BOT_FRAME;
+    // prologue: 56 57 E8 rel32 (call FUN_004E9080). Copy the two pushes, re-emit the call
+    // with a fixed-up relative address, then jump back to fn+7. Self-heal: never rewrite
+    // while the bytes are already ours (frames execute through this every tick).
+    static const int PLAIN = 2;       // 56 57
+    static const int TOTAL = 7;       // 56 57 + E8 rel32
+    LONG expectedRel = (LONG)((LONG_PTR)(void*)BotFrameHook - (LONG_PTR)(fn + 5));
+    BYTE cur[8]; memcpy(cur, fn, 8);
+    if (cur[0] == 0xE9 && *(LONG*)(fn + 1) == expectedRel)
+        return;   // already ours
+    memcpy(g_botFrameStub, fn, PLAIN);
+    g_botFrameStub[PLAIN] = 0xE8;
+    *(LONG*)(g_botFrameStub + PLAIN + 1) = (LONG)(0x4E9080L - ((LONG_PTR)(void*)g_botFrameStub + PLAIN + 5));
+    *(LONG*)(g_botFrameStub + TOTAL) = 0xE9;   // jmp back to the instruction after the call
+    *(LONG*)(g_botFrameStub + TOTAL + 1) = (LONG)((LONG_PTR)(fn + TOTAL) - ((LONG_PTR)(void*)g_botFrameStub + TOTAL + 5));
+    DWORD op; VirtualProtect(g_botFrameStub, sizeof(g_botFrameStub), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, TOTAL, PAGE_EXECUTE_READWRITE, &op);
+    fn[0] = 0xE9;
+    *(LONG*)(fn + 1) = expectedRel;
+    memset(fn + 5, 0x90, TOTAL - 5);
+    VirtualProtect(fn, TOTAL, op, &op);
+    { static LONG installs = 0; if (InterlockedIncrement(&installs) == 1) Log("addtestclient: SV_BotFrame hook installed (connect executor)"); }
+}
+
+// The builtin handler: void __cdecl (void). Claims a free slot; the connect itself is
+// deferred to the SV_BotFrame hook. Returns the new player's entity once it is active.
 static void __cdecl GscAddTestClient(void)
 {
-    // Tekno routes the server-frame init call site (0x49F613, original target = this table
-    // slot 0x47B700) through here OUTSIDE any GSC call (vmDepth == 0, checked live via the
-    // entryhook). Touching VM state in that context corrupts the global code cursor
-    // (0xDECA6 family crashes). Behave as the bare-RET stub whenever there is no active
-    // script call: vmDepth at 0x1F3BB7C == 0.
+    // IMPORTANT: the engine/Tekno ALSO routes the server-frame init site (call site 0x49F613,
+    // original target 0x47B700 = this table slot) through this handler - outside any GSC call
+    // (VM depth == 0). Touching the VM there (numParams / Scr_AddEntity) corrupts the VM and
+    // crashes the next frame. Behave as the original bare `ret` stub whenever there is no
+    // active script call: vmDepth (0x1F3BB7C) == 0.
     if (*(int*)0x1F3BB7C == 0) return;
 
     BYTE* clients = (BYTE*)SVS_CLIENTS;
     int maxc = *(int*)SVS_MAXCLIENTS;
     if (maxc <= 0 || maxc > 64) maxc = 18;
-
-    // (the old "heal pass" that called SV_ClientEnterWorld from here was removed: this builtin
-    //  runs inside the VM and EnterWorld re-enters GSC -> corrupted VM frame. EnterWorld is now
-    //  done by the SV_BotUsercmd hook in botcmd.c, on the game thread outside any VM call.)
 
     // Cap: once BOT_LIMIT bot slots are alive, return the first live bot instead of
     // creating another (GSC calls this every tick; level.players only lists spawned bots).
@@ -168,23 +374,24 @@ static void __cdecl GscAddTestClient(void)
         if (!g_isBot[i]) continue;
         int st = *(int*)(clients + (size_t)i * CLIENT_STRIDE);
         if (st == 0) { g_isBot[i] = 0; continue; }                 // dropped
-        if (st == 3 || st == 1) { pending = i; continue; }             // waiting for the deferred ClientBegin/EnterWorld
+        if (st == 3 || st == 1) { pending = i; continue; }         // waiting for the deferred EnterWorld
         liveBots++; if (firstBot < 0) firstBot = i;
     }
-    // A slot that is still CS_CONFIGURING has no gentity/gclient yet. Never hand it to GSC (its
-    // fields would initialise gentity without a ps -> G_Damage recursion on the next frame).
-    // Return undefined; Bot Warfare's add_bot() simply calls addtestclient again on its next tick.
-    if (pending >= 0) { Log("addtestclient: slot %d still configuring -> undefined", pending); return; }
+    if (g_botPendingClaim >= 0) { pending = g_botPendingClaim; }   // claimed, connect next frame
+    // A slot that is still connecting has no gentity/gclient yet. Never hand it to GSC
+    // (its fields would initialise gentity without a ps -> G_Damage recursion next frame).
+    // Return undefined; Bot Warfare's add_bot() simply calls addtestclient again next tick.
+    if (pending >= 0) { Log("addtestclient: slot %d still connecting -> undefined", pending); return; }
     // A bot that finished EnterWorld since our last call is what the caller is waiting for:
     // hand back the most recently activated one (it is not in level.bots yet - add_bot adds it).
     if (g_returnSlot >= 0 && g_isBot[g_returnSlot] && *(int*)(clients + (size_t)g_returnSlot * CLIENT_STRIDE) == 5)
     {
-        // TEMP bisect: hand back the entity but make sure the VM stack is exactly as a builtin must
-        // leave it (numParams cleared first, exactly one value pushed).
+        // Make sure the VM stack is exactly as a builtin must leave it (numParams cleared
+        // first, exactly one value pushed).
         int r = g_returnSlot; g_returnSlot = -1;
         *(DWORD*)0x1F3E418 = 0;
         ((ScrAddEntityFn)SCR_ADD_ENTITY)(r, 0);
-        Log("addtestclient: returning freshly entered bot %d (stackTop=%08X top=%08X)", r, *(int*)0x1F3E410, *(int*)0x1F3E404);
+        Log("addtestclient: returning freshly entered bot %d", r);
         return;
     }
     if (liveBots >= BOT_LIMIT)
@@ -198,75 +405,14 @@ static void __cdecl GscAddTestClient(void)
         BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
         if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
 
-        g_testClientCounter++;
-        char userinfo[1024];
-        BuildUserinfo(userinfo, sizeof(userinfo), g_testClientCounter);
-
-        // SV_GetUserinfo (0x4E9700) reads client+0x670 - that is where the live userinfo
-        // string lives (client+0x20E94 is only the copy SV_ClientEnterWorld makes).
-        memset(cl + 0x670, 0, 0x400);
-        strncpy((char*)(cl + 0x670), userinfo, 0x3FF);
-        // A bot has no netchan: zero the remote-address area so SV_Frame's snapshot probe
-        // (FUN_00477CA0(client, client+0x41CA6)) sees an empty sequence.
-        memset(cl + 0x41C80, 0, 0x80);
-
-        // SV_ClientEnterWorld(client, client+0x20E94) copies 44 bytes of userinfo from the
-        // slot's own copy area - fill it too.
-        memset(cl + CL_USERINFO, 0, 0x80);
-        strncpy((char*)(cl + CL_USERINFO), userinfo, 0x7F);
-
-        // netadr_t (7 dwords) built on the stack: NA_LOOPBACK so Netchan_Transmit takes the
-        // loopback branch (FUN_004D2210) instead of a real socket send to 0.0.0.0:0.
-        int adr[7] = { 0, 0, 0, 0, 0, 0, 0 };   // type = NA_BOT (SV_BotFrame only feeds SV_BotUsercmd to clients whose netchan type is 0; NET_SendPacket ignores NA_BOT)
-        // Netchan (client+0x18, 0x630 bytes): gives the channel a real message buffer.
-        ((NetchanSetupFn)NETCHAN_SETUP)(4, cl + 0x18, adr, 0, 0, 0, 0, 0, 0,
-                                         (int)(cl + 0x21494), 0x20000, (int)(cl + 0x41494), 0x800);
-
-        // SV_BotFrame only hands a client to SV_BotUsercmd when client+0x28 (netchan address type)
-        // is 0 (NA_BOT). Netchan_Setup may re-derive the type from the socket, so force it.
-        *(int*)(cl + 0x28) = 0;
-        Log("addtestclient: slot %d netchan type forced to NA_BOT (+0x28=%d, +0x18=%d)", i, *(int*)(cl + 0x28), *(int*)(cl + 0x18));
-
-        // Fields the userinfo parser (SV_HandleConnect) would normally fill from \rate, \snaps...
-        // SV_SendClientMessages divides by client->rate (0x2148C) - a zero crashes with #DE.
-        *(int*)(cl + 0x2148C) = 25000;                 // rate
-        *(int*)(cl + 0x21490) = 20;                   // snaps (also the "XUID set" check)
-        *(int*)(cl + 0x21494) = 0x7FFFFFFF;           // maxsnapshots?
-
-        // client->name lives at +0x41C94 (SV_Status prints piVar8[0x8207] with piVar8=client+0x21478).
-        memset(cl + 0x41C94, 0, 0x40);
-        _snprintf((char*)(cl + 0x41C94), 0x3F, "bot%d", g_testClientCounter);
-
-        // Mirror the tail of SV_DirectConnect (0x4E89C4..0x4E8B3B) for a client with a
-        // zeroed netchan (a bot never sent a packet):
-        //   SV_ClientBegin(num, seq) -> NULL on success
-        //   state = 3 (configuring), lastPacketTime/gamestate fields = svs.time
-        //   client+0x10 = 0 (gamestate message seq), +0x20E80 = -1
-        // then SV_HandleConnect's step for a primed client: SV_ClientEnterWorld -> CS_ACTIVE.
-        // Neither SV_ClientBegin nor SV_ClientEnterWorld runs inside the VM: ClientBegin notifies
-        // "begin" -> callback_playerconnect -> notifies "connected" -> Bot Warfare's connected()
-        // runs nested in the caller's VM frame and clobbers the VM's global code cursor (crash
-        // 0xDECA6). The builtin only claims the slot (CS_CONFIGURING, userinfo/netchan ready) and
-        // flags it; the SV_BotUsercmd hook does ClientBegin now and EnterWorld one frame later,
-        // both on the game thread outside any VM call.
-        {
-            *(int*)(cl + CL_STATE) = 3;                  // CS_CONFIGURING: SV_BotFrame picks it up
-            int now = *(int*)0x049EB680;                 // svs.time
-            *(int*)(cl + 0x2146C) = now;
-            *(int*)(cl + 0x21464) = now;
-            *(int*)(cl + 0x21468) = now;
-            *(int*)(cl + 0x10) = 0;
-            *(int*)(cl + 0x20E80) = -1;
-
-            g_isBot[i] = 1;
-            g_botNeedsEnter[i] = 2;   // 2 = SV_ClientBegin pending, 1 = SV_ClientEnterWorld pending
-            g_returnSlot = i;
-            Log("addtestclient: slot %d -> state %d (EnterWorld deferred), name '%s'", i, *(int*)cl, (char*)(cl + 0x41C94));
-        }
-
-        // No return value yet: the slot has no gentity/gclient until the deferred EnterWorld has
-        // run (next frame). Bot Warfare's add_bot() sees undefined and calls again on its next
-        // tick, at which point the "pending" check at the top returns the live entity.
+        // Claim only. NOTHING else happens inside the VM: the engine connect path
+        // (SV_DirectConnect -> SV_ClientBegin -> GSC connect callbacks) must run on the
+        // game thread outside any VM call - the SV_BotFrame hook does it next frame.
+        InterlockedExchange(&g_botPendingClaim, i);
+        Log("addtestclient: claimed free slot %d for connect (deferred to SV_BotFrame)", i);
+        // No return value yet: the slot has no gentity/gclient until the connect has run.
+        // Bot Warfare's add_bot() sees undefined and calls again on its next tick, at which
+        // point the "pending" check at the top hands back the freshly entered entity.
         return;
     }
     Log("addtestclient: no free slot (max %d)", maxc);
@@ -281,37 +427,15 @@ int InstallAddTestClientHook(void)
     *slot = (DWORD)(void*)GscAddTestClient;
     VirtualProtect(slot, 4, op, &op);
     { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
-    InstallDropReasonHook();
     static LONG keeperStarted = 0;
-    if (InterlockedCompareExchange(&keeperStarted, 1, 0) == 0) { CreateThread(NULL, 0, BotKeeperThread, NULL, 0, NULL); Log("addtestclient: keeper thread started"); }
+    if (InterlockedCompareExchange(&keeperStarted, 1, 0) == 0)
+    {
+        CreateThread(NULL, 0, BotKeeperThread, NULL, 0, NULL);
+        Log("addtestclient: keeper thread started");
+    }
+    InstallBotFrameHook();   // per-frame pump host (SV_BotFrame ticks every frame; the load
+                             // crash it showed earlier only happened with GSC pairs present)
     return (int)*slot;
-}
-
-// --- SV_SetDropReason hook (0x4E68D0): logs every client drop reason + the caller -------
-// The overflow kick (FUN_004EB0B0) and other drop paths store the reason string here
-// before dropping; Tekno's own silent drops may pass through as well. The copied
-// original is the whole 28-byte function (ends with RET, no PC-relative instructions).
-static BYTE g_dropOrig[32];
-typedef void (__cdecl *DropReasonFn)(int client, const char* reason);
-static void __cdecl DropReasonHook(int client, const char* reason)
-{
-    void* ret = _ReturnAddress();
-    int slot = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
-    Log("DROP: slot=%d name='%s' reason='%s' caller=%08X",
-        slot, (char*)(client + 0x41C94), reason ? reason : "(null)", (unsigned)(ULONG_PTR)ret);
-    ((DropReasonFn)g_dropOrig)(client, reason);
-}
-
-static void InstallDropReasonHook(void)
-{
-    BYTE* fn = (BYTE*)0x4E68D0;
-    memcpy(g_dropOrig, fn, 0x1C);
-    DWORD op; VirtualProtect(g_dropOrig, sizeof(g_dropOrig), PAGE_EXECUTE_READWRITE, &op);
-    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &op);
-    fn[0] = 0xE9;
-    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)DropReasonHook - (LONG_PTR)(fn + 5));
-    VirtualProtect(fn, 5, op, &op);
-    Log("addtestclient: drop-reason hook installed");
 }
 
 // Dump the engine's canonical-string table (SL) once, so pack_gsc.py can pre-resolve far-call
@@ -378,6 +502,7 @@ void DumpStringListLate_old(void)
     if (!base) return;
     char path[MAX_PATH]; _snprintf(path, sizeof(path) - 1, "%s\\sl_dump.txt", g_root); path[sizeof(path)-1] = 0;
     HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    Log("SL dump (late): CreateFile(%s)", path);
     if (h == INVALID_HANDLE_VALUE) return;
     char line[600]; int n; DWORD w; int cnt = 0;
     for (int slot = 1; slot < 0xFFF; slot++)

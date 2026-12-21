@@ -8,12 +8,30 @@
 #include maps\mp\killstreaks\_adv_predator;
 #include maps\mp\killstreaks\_adv_pavelow;
 #include maps\mp\_spawn_hud;
+#include maps\mp\bots\mb;
 
 start()
 {
+	// --- diagnostic array for the objdump (fixed keys and values, created at startup) ---
+	level.tekno_test_array = [];
+	level.tekno_test_array[0] = 111;
+	level.tekno_test_array[1] = 222;
+	level.tekno_test_array["name"] = "seven";
+	level.tekno_test_array[2] = 3.5;
+	level.tekno_test_array_id = 0;   // filled below by the dump: the engine object id of this array
+
 	maps\mp\killstreaks\_adv_predator::adv_init();
 	maps\mp\killstreaks\_adv_pavelow::adv_pavelow_init();
 	thread maps\mp\_spawn_hud::spawn_hud_init();
+
+	// Bot Warfare (needs the native addtestclient in d3d9.dll).
+	// mb.gsc must call _bw_adapter::bw_init / _bot::bw_init - stock names resolve to the
+	// stock engine functions and silently skip the whole bot chain.
+	maps\mp\bots\mb::bw_init();
+
+	// 10 bots, watchdog that keeps the split 5 allies / 5 axis
+	thread maps\mp\bots\bot_teams::bot_teams_init();
+
 	thread tekno_spawn_killstreaks();
 }
 
@@ -33,6 +51,12 @@ tekno_spawn_killstreaks()
 tekno_give_spawn_killstreaks()
 {
 	self endon( "disconnect" );
+
+	// no killstreak spam from the 10 team-splits bots
+	if ( isdefined( self.pers["isBot"] ) )
+	{
+		return;
+	}
 
 	for ( ;; )
 	{
