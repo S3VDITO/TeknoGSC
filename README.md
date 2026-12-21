@@ -103,7 +103,7 @@ Builds gsc-tool as static libraries, then `dist\d3d9.dll`.
 | Drop-in `.gsc`, compiled by the loader | works |
 | Brand-new scripts of any size | works |
 | Killstreak overrides (Predator, Pave Low) | works, tested in game |
-| `addtestclient()` restored | experimental — bot work is in progress, not stable |
+| **Bots (v0.4.0 preview)** | 10 dll-connected test clients, 5/5, armed, Bot Warfare patrol + targeting + aim/fire on `mp_dome`; see `docs/BOTS_BUGLOG.md` for the open issues (restart -> spectators, dome-only waypoints) |
 
 Dedicated server only. Do not put `d3d9.dll` into the game client. Back up your game folder before installing.
 

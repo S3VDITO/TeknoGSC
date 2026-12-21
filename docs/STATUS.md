@@ -1,5 +1,12 @@
 # Status & roadmap
 
+## Release builds
+
+* `v0.4.0` **BOTS preview** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.4.0.zip`): the dev dll +
+  `bots.gsc` / `bots_nav.gsc` / `mp_dome\wps_dome.gsc` + `main\TDM_default.dsr` (5 armed default
+  classes) + the once-launcher + a README with the honest known-issues list. Everything the bot
+  work proved live is in it; everything open is listed in `docs\BOTS_BUGLOG.md`.
+
 ## Release build (no bots)
 
 `loader\build.bat release` -> `dist\release\` (zipped as `dist\TeknoGSC-release.zip`): `d3d9.dll`
