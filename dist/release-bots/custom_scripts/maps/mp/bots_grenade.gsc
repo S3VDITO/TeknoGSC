@@ -186,7 +186,7 @@ bots_grenade_init()
 	// BW _bot.gsc: only set when unset, so a server config wins
 	setdvarifuninitialized( "bots_play_nade", "1" );
 	setdvarifuninitialized( "bots_grenade_flee", "1" );      // NOT BW: 0 = BW only (throw back, no flee)
-	setdvarifuninitialized( "bots_grenade_debug", "1" );     // NOT BW: one printconsole line per grenade EVENT
+	setdvarifuninitialized( "bots_grenade_debug", "0" );     // NOT BW: one printconsole line per grenade EVENT
 
 	// BW _bot.gsc: bots_mingrenadedistance 256 / bots_maxgrenadedistance 1024, squared there too
 	level.bots_grenade_min_dist2 = 256 * 256;

@@ -148,7 +148,7 @@ bots_objective_init()
 
 	if ( getdvar( "bots_obj_debug" ) == "" )
 	{
-		setdvar( "bots_obj_debug", "1" );   // one printconsole line per objective DECISION, never per frame
+		setdvar( "bots_obj_debug", "0" );   // 0 = no objective lines (every decision wrote a line = ~1 per second in game); 1 = one line per decision
 	}
 
 	// BW getWaypointsOfType( "camp" ) = crouch nodes with exactly one child. Synchronous like the

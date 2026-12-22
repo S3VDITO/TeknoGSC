@@ -192,7 +192,7 @@ bots_chat_init()
 	// BW _bot_chat::init: bots_main_chat is a RATE, not a switch - every line's chance is multiplied by it
 	// (1.0 = BW's own chances, 0 = mute, >= 100 = every rolled line). BW sets it only when unset: a server config wins.
 	setdvarifuninitialized( "bots_main_chat", "1" );
-	setdvarifuninitialized( "bots_chat_debug", "1" );      // NOT BW: one printconsole line per line SAID (never per roll)
+	setdvarifuninitialized( "bots_chat_debug", "0" );      // NOT BW: one printconsole line per line SAID (never per roll)
 	setdvarifuninitialized( "bots_chat_mode", "0" );       // NOT BW: 1 = iprintlnbold instead of sayall / sayteam
 
 	// NOT BW: BW IW5 has no limiter. At most one line (BotDoChat or a quickmessage) per bot per this many ms.

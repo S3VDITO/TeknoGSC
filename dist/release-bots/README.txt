@@ -1,4 +1,4 @@
-TeknoGSC v0.5.2 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
+TeknoGSC v0.5.3 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
 =====================================================================
 
 WHAT THIS IS
@@ -54,6 +54,17 @@ VERIFIED LIVE (tools/bots_smoke.ps1, 3-8 minute runs, 0 GSC errors each)
   8-minute stress run (dom, mp_dome): 97 spawns, 224 fired, 89 deaths, 36 flag changes, 68-82 KB log
   Bots kill each other (3-5 kills per bot per life), flags change hands all game, bombs get planted
   and defused, HQs get capped, grenades fly, UAVs are called, they talk.
+
+CHANGES in v0.5.3
+  * Map change by score / time limit: the endless kick/connect loop after the change is gone - the bots
+    rejoin the next map and fight (verified: dome -> alpha -> dome -> alpha, 0 kicks). bots_manage counts
+    distinct client slots, waits 20 s after a map load, kicks only a surplus that persists 6 s; the pump
+    reclaims a slot stuck in a non-active state for 15 s.
+  * Less stutter: the periodic status-table dump the InfinityScript GameLogger writes to the console is no
+    longer mirrored into gsc_hook.log (~1100 of every 2000 lines were that), the per-decision debug lines
+    (bots_obj_debug / bots_ks_debug / bots_grenade_debug / bots_chat_debug) default to 0, the log is 3x
+    smaller. The log write is still synchronous (an async writer is in the code, opt-in with
+    GSC_LOGLINE_ASYNC=1, it could hang a map load in tests - not understood yet).
 
 KNOWN ISSUES (honest - details in docs/BOTS_BUGLOG.md in the repo)
   * AC130 / chopper gunner / osprey / airdrop crates / deployables are ported but were not earned in a test
