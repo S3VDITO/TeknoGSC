@@ -149,6 +149,14 @@ bots_balance()
 			continue;   // fixed teams or balancing switched off
 		}
 
+		// INFECT: the team IS the round state (allies = survivors, axis = infected). A balance switch
+		// is a death + zombie respawn mid-round, and it undoes the gametype's own conversions
+		// (seen live: "balance bot1 -> axis", seconds later "bot1 -> allies"). Never balance here.
+		if ( level.gametype == "infect" )
+		{
+			continue;
+		}
+
 		allies = bots_count( "allies" );
 		axis = bots_count( "axis" );
 
@@ -1219,8 +1227,15 @@ bots_infect_init()
 	level.infect_extra_initial = 1;
 
 	level thread bots_infect_brain();
-	level thread bots_infect_extra();
-	level thread bots_infect_hp();
+
+	// GAMETYPE-OWNED while the bridge override is live: infect_custom (maps/mp/infect_custom.gsc)
+	// does the extra starting infected in its own draft and keeps survivor HP. These two are the
+	// stock-gametype fallback only - running both owners double-converted and double-counted.
+	if ( !isdefined( level.infect_custom_active ) )
+	{
+		level thread bots_infect_extra();
+		level thread bots_infect_hp();
+	}
 
 	iprintlnbold( "^1CUSTOM INFECT^7: knife+throwing knife zombies | 2 starting | 150 HP survivors" );
 }
