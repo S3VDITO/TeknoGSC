@@ -43,6 +43,8 @@ bots_init()
 	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
 	// write from 10 bots every 50 ms froze the server).
 	setdvarifuninitialized( "bots_debug", "0" );
+	// a new map: tell the pump to drop the bot slots of the previous map so they reconnect (BOTS_BUGLOG A)
+	setarchive( "botreclaim" );
 	setdvarifuninitialized( "bots_play_against_humans", "1" );   // Bot Warfare behaviour; 0 = the dev mode (bots never target a human)
 	level.bots_vs_humans = getdvarint( "bots_play_against_humans" );
 	level.bots_log_gate = 0;
@@ -84,6 +86,7 @@ bots_init()
 	maps\mp\bots_grenade::bots_grenade_init();
 	setarchive( "printconsole", "BOTS: chat init ok" );
 	maps\mp\bots_chat::bots_chat_init();
+	maps\mp\bots_killstreak::bots_ks_init();
 	setarchive( "printconsole", "BOTS: grenade init ok" );
 }
 
@@ -288,6 +291,7 @@ bots_join()
 
 	// our own classes in the bot's playerdata (see bots_setclasses), then one of them
 	self bots_setclasses();
+	self maps\mp\bots_killstreak::bots_ks_setclasses();   // the streak list + type (BW setClasses), before the changeclass menu response
 
 	// A class is needed to spawn - but ONLY ask for one when there is none. A changeclass on an
 	// already-spawned player re-runs the stock class menu and freezes the bot.
@@ -651,6 +655,7 @@ bots_think()
 	self thread maps\mp\bots_objective::bots_objective_spawn();   // Bot Warfare objectives (dom / koth / sd / camp / follow)
 	self thread maps\mp\bots_grenade::bots_grenade_spawn();    // Bot Warfare grenades (frag / smoke, throw-back, flee)
 	self thread maps\mp\bots_chat::bots_chat_spawn();    // Bot Warfare chat (quickmessages on kill / death / grenade ...)
+	self thread maps\mp\bots_killstreak::bots_ks_spawn();    // Bot Warfare killstreaks (use earned streaks, steer predator / gunners, crates)
 	self thread bots_aim_release();
 
 	wait 0.5;
