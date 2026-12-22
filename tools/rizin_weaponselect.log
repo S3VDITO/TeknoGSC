@@ -1,0 +1,153 @@
+rizin_weaponselect.log - weapon select through the usercmd (rizin 0.9.1, 2026-xx-xx)
+server = iw5mp_server.exe 1.4.382 (base 0x400000), client = iw5mp.exe (comparison only)
+helper: tools/rz.sh <server|client> "<cmds>" / tools/rzr.sh <server|client> <addr> (xrefs, .text only)
+NOTE: `/r` MISSES some rel32 calls (0x4E7CD1 -> SV_ExecUsercmd was not listed); trust `pd` over `/r`.
+
+====================================================================================================
+1. usercmd_t (44 = 0x2C bytes) - CONFIRMED
+====================================================================================================
+server reads (MSG_ReadDeltaUsercmdKey 0x4D0060, full form branch 0x4D0215..0x4D04EE):
+  0x004d0075   rep movsd                  *to = *from (11 dwords = whole struct copied first)
+  0x004d00a1   mov [ebx],eax              +0x00 serverTime (int)
+  0x004d0104   or [ebx+4],eax             +0x04 buttons (int): bit0 read separately, +4 = attack
+  0x004d0133   mov [ebx+8],edx            +0x08 angles[0] (int, 16-bit delta from from->angles[0] ^ serverTime)
+  0x004d0162   mov [ebx+0xc],edx          +0x0C angles[1]
+  0x004d0165   movsx eax,byte [ebp+0x1c]  +0x1C forwardmove (signed char; wire = 4-bit nibble, decoded to 0x7F/-0x81/0 at 0x4d01c3/0x4d01d4)
+  0x004d0169   movsx ecx,byte [ebp+0x1d]  +0x1D rightmove  (signed char; decoded at 0x4d01de/0x4d01ff)
+  0x004d034f   mov [ebx+0x10],edx         +0x10 angles[2] (int, 16-bit delta)            [full form only]
+  0x004d0368   push 0x1c / MSG_ReadBits   +0x04 buttons bits 1..28 (28 bits, XOR [0x78D240] & serverTime)
+  0x004d03b8   mov [ebx+0x14],eax         +0x14 WEAPON (int; 24 bits on the wire, XOR [0x78D230] & serverTime; 0x4d0389 loads from->weapon, 0x4d039d reads 0x18 bits)
+  0x004d03f4   mov [ebx+0x18],edx         +0x18 offHandIndex (int; 24 bits on the wire, stored as 16-bit)  [0x4d03bb..0x4d03f4]
+  0x004d0405   mov [ebx+0x23],al          +0x23 schar killstreak-location x (only when buttons & 0x10000, 0x4d03ea)
+  0x004d0414   mov [ebx+0x24],al          +0x24 schar killstreak-location y
+  0x004d0426   mov [ebx+0x25],al          +0x25 schar killstreak-location z
+  0x004d043e.. 0x004d047d                +0x26..+0x2A 5 schar (only when buttons & 0x100000, 0x4d0429)
+  0x004d0486..0x4d0490                    +0x20 word  (11 bits) melee target entnum (only when buttons & 4)
+  0x004d04c6   mov [ebx+0x1e],ax          +0x1E int16 (16 bits, only when buttons & 0x8000000 = changezoom; pm->cmd word -> ps+0x4E8 at 0x42c137)
+  0x004d04d9   push 3 / MSG_ReadBits, cmp eax,5   full-form trailer = 5 (short form trailer = 7 at 0x4d00bb, normal = 2 at 0x4d01e1)
+  +0x1F, +0x21, +0x22 (byte), +0x2B: never on the wire (copied from `from`; from = 0x4CFC60 init = zero except below)
+  forms are selected by the key bits: client 0x44034a (normal: keybit^1, keybit) / 0x4403bb (full: keybit^1 twice) -> server 0x4d00b9 (jnz 0x4d00d1 = normal/short) / 0x4d00ed (jnz 0x4d0215 = full).
+  client writer (MSG_WriteDeltaUsercmdKey iw5mp.exe 0x440200, from CL_WritePacket loop 0x420c90, cl.cmds[] stride 0x2C at 0x10638a4):
+    0x004404d8  mov eax,[edi+0x14]        to->weapon  ; 0x004404e0 cmp [ebp+0x14],eax ; 0x004404f8 push 0x18 (24 bits)
+    0x00440506  mov eax,[edi+0x18]        to->offhand ; 0x00440526 push 0x18
+client cmd build (CL_CreateNewCommands -> 0x5B0240, cmd in ESI):
+  0x005b0245  mov [esi+0x14],eax          cmd.weapon   = [0x10637E8] (cl.weaponSelect copy)
+  0x005b0251  mov [esi+0x18],ecx          cmd.offhand  = [0x10637EC] - 0x10
+  0x005b0284  mov [esi],eax               cmd.serverTime = [0x10636FC]
+  0x005b02bd  mov [ecx],edx               cmd.angles[i] = (ushort)(viewangle*shortscale - x)  (3x, 0x5b0291 loop)
+  0x005b02d1  or [esi+4],eax              cmd.buttons |= [0x1063890]
+server seeding (SV_UserMove 0x4E7940, 0x4CFC60(gclient, from)):
+  0x004cfc87  mov [esi+0x14],eax          from.weapon  = ps[0x370]      (ps = gclient, playerState at gclient+0)
+  0x004cfc90  mov [esi+0x18],ecx          from.offhand = ps[0x364]
+  0x004cfc9d  mov [esi+0x20],dx           from.melee   = ps[0x4E4] (word)
+  0x004e7a47  call 0x42e530(gclient, to.weapon)   -> 0x004e7a5d mov [edi-4],eax : INVALID weapon replaced by ps[0x370]
+  0x004e7a68  call 0x42e530(gclient, to.offhand)  -> 0x004e7a7e mov [edi],ecx   : replaced by ps[0x364]
+  (0x42E530 = "valid weapon index": != 0, < 0x42D8D0()+1, and 0x415D00(ps,w) -> slot lookup 0x415CC0(w) >= 0; dvar [0x1A35B7C] bypasses)
+stock bot (SV_BotUsercmd 0x4EC5F0; cmd = frame+4, frame = S0-0x2C):
+  0x004ec643  mov [esp+0x2c],ecx          cmd+0x14 = [gclient+0x370] (ps.weapon)   <-- "the bot's current weapon", NOT a request
+  0x004ec647  mov [esp+0x18],edx          cmd+0x00 = svs.time - 200
+  0x004ec68c  or [esp+8],1                cmd+0x04 buttons
+  0x004ec734  mov [esp+0xc],eax           cmd+0x08 angles[0]   0x004ec73f cmd+0x0C angles[1]
+  0x004ec708  mov byte [esp+0x20],al      cmd+0x1C forward    0x004ec72b cmd+0x1D right
+  (everything else stays 0 from the memset 0x4EC60A: offhand, upmove/zoom, melee, killstreak bytes)
+pmove: pm->ps = gclient (0x476064), pm->cmd = *ucmd (0x47606a, 11 dwords), pm->oldcmd = gclient+0x3368 (0x476073..0x476085) -> pm->cmd.weapon = [pm+0x18]
+
+====================================================================================================
+2. +actionslot 4 -> weapon change (the human path)
+====================================================================================================
+client (iw5mp.exe):
+  command pool 0x8AF1E0 (array of name pointers): idx 19 = 0x7F41B4 "+actionslot 3" (0x8AF22C), idx 20 = 0x80491C "-actionslot 3",
+     idx 21 = 0x820500 "+actionslot 4" (0x8AF234; `izz` misses it, it is not in .rdata), idx 22 = 0x8047A8 "-actionslot 4", idx 23 = "+actionslot 5"
+     dispatcher 0x535540: dec ebp ; jmp [0x535FDC+(idx-1)*4]  (0x535580..0x535592)
+  handler idx 21 = 0x535807: push 3 ; push esi(localClientNum) ; call 0x5033B0     (= CG_ActionSlotUse(lcn, slot 3))
+  "-actionslot 4" = idx 22 -> 0x535817: push 3 ; push esi ; call 0x49D920
+  CG_ActionSlotUse 0x5033B0: 0x5033dd mov eax,[edi*4+0x8ff618] (actionSlotType[slot]) ; type 1 = weapon -> 0x50341b:
+     esi = actionSlotParam[slot] ([edi*4+0x8ff634], weapon index) ; 0x5034dd call 0x54FD20(lcn, weapon, def[2])
+  0x54FD20: 0x54fde4 mov [0x975738],ecx   cg.weaponSelect = weapon  (0x54fe0f mov [0x97573c],edi offhand)
+  CL copies: 0x4FFD40 `mov [0x10601e0],ecx` (= [0x975738]) ; cmd writer reads [0x10637E8] (copy chunk 0x4E9610 <- [0x10601D4], 0x5B3AC0 ->)
+     [NOT PINNED: the instruction that moves 0x975738/0x10601E0 into 0x10601D4/0x10637E8 - likely a register-relative cl write; the standalone
+      setter 0x542550 (writes 0x10637E8/EC/F0) has no e8/e9 refs and no 4-byte pointer, i.e. dead code in this build]
+  network: MSG_WriteDeltaUsercmdKey 0x440200 writes to->weapon (24 bits) whenever to->weapon != from->weapon (0x4402d0..0x4402d6 -> full path)
+server:
+  SV_ExecuteClientMessage clc_move -> SV_UserMove 0x4E7940 (call 0x4E7F2F) -> 0x4D0060 read -> 0x4E7A3E..0x4E7A5D validate -> cl->cmds[] ring
+  (0x4E7CF1/0x4E7D2C) -> SV_CalcPings-like drain 0x4E77C0 -> ClientThink 0x476460 -> ClientThink_player 0x475DC0 -> Pmove 0x421540
+  weapon update chain: 0x42C0F1 call PM_Weapon 0x42AC50 ; BEFORE it 0x42C0EA call PM_CheckWeaponSwitch 0x427FF0:
+     0x427ff9  mov eax,[edi+8] ; shr eax,0x16        cmd.buttons bit 0x400000 (toggle-ads latch)
+     0x428021  mov eax,[esi+0x24c]                    ps.weaponstate
+     0x42802b..0x428060  states 0xD,0xE,0xF,0x10..0x15,0x1D,0x1E -> return (no switch while reloading/melee/...)
+     0x4280d7  test dl,8                            pm_flags & 8 -> putaway (0x426FA0 pm,0,1) and return
+     0x428102  test byte [esi+0x374],0x80           weapFlags & 0x80 -> return
+     0x428131  test dword [esi+0xf8],0x200000       -> return
+     0x428163  mov eax,[esi+0x370]   ps.weapon        0x428169 mov ecx,[edi+0x18]  cmd.weapon
+     0x42816c  cmp eax,ecx ; jnz 0x428174              different (or ads bit while same weapon)
+     0x428180  test cl,cl ; jz return                 cmd.weapon == 0 -> nothing
+     0x428188  push ecx ; push esi ; call 0x42e530   valid index & slot ; jnz 0x428253
+     0x428271  call 0x426FA0(pm, cmd.weapon, ...)     PM_BeginWeaponChange: 0x426fb5 0x415D00(ps,w) ; 0x427111 ps.weaponstate(0x24C) = 3 (+1 if flag), 0x42711f alt state 0x268
+  same frame, state dispatcher 0x42BBF0 (called 0x42C19A -> 0x42BE80 -> 0x42BEE6; key = [ps+0x24C+28*idx]-1, idx 0 = normal weapon):
+     jump table 0x42BDFC: key 3,4,5 -> 0x42BCB1 (idx 0 only, 0x42BCB3) -> 0x42BCC1 call 0x4274D0 (commit)
+     keys 1,2 -> 0x42BCD2 -> 0x427890 (force weaponstate 0)
+  commit 0x4274D0:
+     0x4274f0  mov eax,[edi+0x18]                     cmd.weapon
+     0x4274f5  push eax ; push esi ; call 0x415d00   valid slot, else weapon = 0
+     0x427501  test byte [esi+0x374],0x80 ; jnz       weapFlags & 0x80 -> weapon = 0
+     0x42750a  test dword [esi+0xf8],0x200000 ; jnz   -> weapon = 0
+     0x427564  mov eax,[esi+0x370]                    old weapon
+     0x42756c  mov [esi+0x370],ebx                    *** ps.weapon = cmd.weapon ***
+     0x427589  call 0x42d090 ; 0x4276c9 call 0x42ccb0 (first-raise table ps+0x40C) ; raise events 0x16/0xC/0x14/0xB (0x4276e9..0x427729)
+     NO inventory check anywhere in this path (ownership is GSC-enforced through weapon_change).
+  GSC notify: detector 0x489960(ent), called per frame per client with sess.sessionState==0 (0x48A0C0..0x48A0EC):
+     0x489976  mov ecx,[esi+0x370]  ; slot search ps[0x274+i*4] (0x489985..0x4899a6) -> alt flag bl = slotInfo[1]
+     0x4899e0  cmp [esi+0x370],[esi+0x3720] (last notified weapon) ; 0x4899ee cmp bl,[esi+0x3724]
+     0x489a36  call 0x42d500(weapon,0,namebuf,0x400) ; 0x489a43 Scr_AddString ; 0x489a48 "weapon_change" id [0x1B222C4]
+     0x489a53  call 0x4a6820 (Scr_Notify ent, "weapon_change", 1) ; 0x489a61 ps[0x3720] = ps[0x370]
+=> the human primitive is: cmd.weapon (+0x14, int) = the weapon index to hold, sent EVERY frame (the client keeps weaponSelect). A one-frame
+   request is dropped if PM_CheckWeaponSwitch returns early (reload/melee states 0x42802B..0x428060) and is overwritten by the stock bot
+   seeding (cmd+0x14 = ps.weapon, 0x4EC643) on the next frame when it was issued mid-switch.
+
+====================================================================================================
+3. GSC switchtoweapon on a test client
+====================================================================================================
+  builtin registration: 0x4D6920(id, fn): id 1..0x1C4 -> [0x1BF84E4+id*4] (functions), else [0x1BD8BF8+id*4] (methods); VM CallBuiltin 0x4DFE6B
+  static method table entry at 0x6E66A0: {0x8221, 0x47D3F0, 0}  (neighbours 0x8220 -> 0x47D3A0, 0x8222 -> 0x47D4F0, 0x8223 -> 0x47D5B0)
+  G_SwitchToWeapon 0x47D3F0(self):
+     0x47d3f6  shr ecx,0x10 ; jnz -> 0x4dc680        self must be a plain entity (high word 0)
+     0x47d40d  cmp [esi+0x158],0 ; jz -> 0x4dc680    gentity->client != NULL
+     0x47d425  call 0x4ddb70                        Scr_GetString(0) = weapon name
+     0x47d42b  call 0x4ac730                        G_GetWeaponIndexForName(name) -> index (0 = unknown)
+     0x47d452  lea edx,[esi+0x274] ; 0x47d458 cmp [edx],eax ; 0x47d460 cmp ecx,0xF   search ps[0x274+slot*4], slot < 15 (the inventory)
+     0x47d466  jmp 0x4dc680                        NOT FOUND -> longjmp 0x62f5d8(&vm->frames[[0x1F3BB7C]],-1): thread aborted, ps.weapon untouched
+     0x47d470  mov ebx,[esi+ecx*4+0x274] ; 0x47d47b lea edi,[esi+edx*4+0x2b0]
+     0x47d482  mov [esi+0x370],ebx                  *** ps.weapon = slot weapon ***
+     0x47d488  mov [esi+0x24c],0 ; 0x47d492 mov [esi+0x268],0   weaponstate = READY (both)
+     0x47d4cc  mov [esi+0x390],ecx (alt) ; 0x47d4d2 slotInfo[0] = 1 ; 0x47d4db call 0x4acab0 (log/notify only: 0x5217d0 + 0x4e8b80)
+  => the ONLY condition that leaves ps.weapon unchanged is the inventory-slot miss at 0x47D452..0x47D466 (silent longjmp). Nothing in the
+     handler, in the detector (0x489960) or in pmove is bot-specific (no netchan/sessionState/testclient check).
+     NOT CONFIRMED live: whether the UAV index really is absent from ps[0x274..0x2AC] at call time (the hasweapon() handler was not
+     located, so "hasweapon()==1" cannot be tied to that array statically). The botweapon log line prints this inventory state.
+     The GSC write is also "stateless": it sets weaponstate=0 and does NOT run the raise events; for the stock bot the next cmd is seeded
+     with the new ps.weapon (0x4EC643) so pmove sees cmd.weapon == ps.weapon and never re-switches.
+  name -> index:
+     0x4AC730  int __cdecl G_GetWeaponIndexForName(const char* name)  [name at [esp+4]; strips "alt_" (0x4ac742..0x4ac75c) and "iw5_" (0x4ac782 "iw5"), "none"/fallback via 0x42DC30, else 0x42DB60]
+     0x42DB60  int __cdecl BG_GetWeaponIndexForName(const char* name)  [loop over [0x7B7888+i*4] defs, name via 0x42D500(idx,0,buf,0x400), strcmp 0x521560; cache byte [0x7B7E3C]; returns 0 if not found]
+     0x42D8D0  int __cdecl BG_GetNumWeapons()  ([0x7B7E38]+1)
+
+====================================================================================================
+4. primitive implemented (loader/botcmd.c)
+====================================================================================================
+  op: setarchive("botweapon", slot, "weapon_name")  (function slot, same path as "botmovement"; also accepted on the method slot)
+  field: usercmd+0x14 (int) = G_GetWeaponIndexForName(name) (0x4AC730), written in SvExecUsercmdHook EVERY frame while pending
+  hold: until ps.weapon (gclient+0x370) == index (commit seen), max 100 frames (WEAPON_SELECT_FRAMES; 1 = the one-frame pulse of the spec).
+        Reason: PM_CheckWeaponSwitch returns early in states 0xD..0x15/0x1D/0x1E (0x42802B..0x428060) and drops a request that arrives
+        then; a request issued mid-switch is overwritten by the stock seeding (cmd+0x14 = ps.weapon) on the next frame.
+  guard: index <= 0 (unknown name) -> refused + logged. Inventory state ps[0x274+i*4] is LOGGED only ("[NOT in the ps+0x274 inventory ...]"
+        suffix = the GSC switchtoweapon miss 0x47D466), never enforced: the client path has no ownership check either.
+  cleared by: commit, frame cap, botstop, BotCmd_ClearSlot. Wiring: switching back to the primary also needs a botweapon call.
+
+====================================================================================================
+5. not confirmed / caveats
+====================================================================================================
+  - live reason for the GSC switchtoweapon failure on a bot (slot contents at call time); hasweapon() handler not located
+  - the instruction that links cg.weaponSelect [0x975738] (0x54FDE4) to the cmd writer's [0x10637E8] (0x5B0245): the copy chunks
+    0x4FFD40 (-> [0x10601E0]) / 0x4E9610 / 0x5B3AC0 do not connect the two, and the setter 0x542550 is dead code in this build
+  - `/r` in rizin 0.9.1 misses rel32 calls (0x4E7CD1 -> SV_ExecUsercmd not listed); `izz` misses strings outside .rdata ("+actionslot 4")
+  - side observation for the owner: 0x4DE3A0 is Scr_AddString (used with weapon names at 0x489A43 / 0x47C0F7), botcmd.c labels it Scr_AddIntFn

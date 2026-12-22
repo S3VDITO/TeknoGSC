@@ -47,15 +47,81 @@ typedef struct {
     int forward, right;
     int remotePitch, remoteYaw;
     int meleeTarget, meleeDist;
+    char weapon[64];    // setarchive("botweapon", slot, name): weapon to hold, resolved to an index in the SV_ExecUsercmd hook
+    volatile LONG weaponPending;
+    int weaponIdx;      // 0 = not resolved yet, <0 = not found, >0 = weapon index
+    int weaponFrames;   // frames the request has been written into the cmd for (hold, see WEAPON SELECT)
 } BotCmd;
 static BotCmd g_cmd[MAX_BOTS];
 static LONG g_logCalls = 0;
 
+// --- WEAPON SELECT (rizin, tools/rizin_weaponselect.log) --------------------------------------------
+// The engine switches weapons from the USERCMD, not from GSC. Per-frame weapon update 0x42C0xx: PM_CheckWeaponSwitch 0x427FF0
+//   0x428163  mov eax,[esi+0x370]   ps.weapon
+//   0x428169  mov ecx,[edi+0x18]   pm->cmd.weapon (= cmd+0x14, pm->cmd is at pm+4)
+//   0x42816c  cmp eax,ecx ; jnz    different -> (0x428180 cmd.weapon != 0) -> (0x428188 call 0x42E530: valid index + slot)
+//   0x428271  call 0x426FA0        PM_BeginWeaponChange: weaponstate (+0x24C) = 3/4 (0x427111), putaway event
+// and, the SAME frame, the state dispatcher 0x42BBF0 (states 3,4,5 -> 0x42BCC1) runs the commit 0x4274D0:
+//   0x42756C  mov [esi+0x370],ebx  ps.weapon = cmd.weapon (ebx = pm->cmd.weapon, 0x4274F0/0x427516), then the raise events.
+// GSC gets "weapon_change" from the detector 0x489960 (ps.weapon != ps+0x3720 -> 0x489A53 Scr_Notify) - no bot-specific gate there.
+// A human client writes cmd+0x14 = its weaponSelect EVERY frame (iw5mp.exe 0x5B0245; +actionslot 4 -> 0x5033B0 -> 0x54FDE4), and
+// that is what a bot must copy: begin and commit run in the same frame, but PM_CheckWeaponSwitch RETURNS EARLY in reload/melee/
+// states 0xD..0x15,0x1D,0x1E (0x42802B..0x428060) and drops a request that arrives then, and a request issued mid-switch is
+// overwritten by the stock seeding (cmd+0x14 = ps.weapon) next frame. So the request is HELD (cmd+0x14 = index every frame) until
+// ps.weapon == index, max WEAPON_SELECT_FRAMES; WEAPON_SELECT_FRAMES 1 turns it back into the one-frame pulse it was specified as.
+// Why not GSC switchtoweapon (0x47D3F0): it writes ps.weapon directly (0x47D482) but only if the weapon is in the inventory
+// ps[0x274+slot*4] (0x47D452..0x47D463) - otherwise 0x47D466 longjmps the script thread (0x4DC680) and nothing changes. The
+// client path has NO such check (only the index/slot validity 0x42E530), so botweapon only LOGS the inventory state (it is the
+// diagnostic for that GSC miss) and proceeds like a client would; the GSC weapon_change handler owns the take-away logic.
+// Wiring: switching BACK to the primary after the killstreak must also go through setarchive("botweapon", slot, "<primary>").
+#define UC_WEAPON               0x14     // int weapon (24 bits on the wire: server 0x4D0389..0x4D03B8, client 0x4404D8..0x4404FE)
+#define PS_WEAPON               0x0370   // gclient (= playerState, pm->ps) + 0x370: current weapon (0x4CFC87, 0x42756C, 0x489976)
+#define PS_WEAPON_SLOTS         0x0274   // gclient + 0x274: int[15] weapon index per slot = the inventory (0x47D452, 0x489985)
+#define PS_WEAPON_SLOT_COUNT    15
+#define GENTITY_CLIENT          0x158    // gentity + 0x158 = gclient (ClientThink 0x47647E/0x476484)
+#define WEAPON_SELECT_FRAMES    100      // give up after 100 frames (2 s at sv_fps 50)
+// 0x4AC730 int __cdecl G_GetWeaponIndexForName(const char* name): the lookup the GSC builtin itself uses (0x47D42B). Handles the
+// "alt_" / "iw5_" prefixes, "none" -> 0, unknown -> 0 (the plain loop is 0x42DB60). cdecl, name at [esp+4], returns the weapon index.
+typedef int (__cdecl *GetWeaponIndexForNameFn)(const char* name);
+#define G_GetWeaponIndexForName ((GetWeaponIndexForNameFn)0x4AC730)
+static int ResolveWeaponIndex(const char* name)
+{
+    if (!name || !name[0] || IsBadStringPtrA(name, 64) || IsBadCodePtr((FARPROC)G_GetWeaponIndexForName)) return -1;
+    __try { return G_GetWeaponIndexForName(name); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("botcmd: G_GetWeaponIndexForName(\"%s\") faulted", name); return -1; }
+}
+// same condition the GSC builtin applies (0x47D452..0x47D463): the weapon sits in one of the 15 inventory slots. Informational
+// only here (logged), the engine's own client path never checks it.
+static int BotOwnsWeapon(BYTE* gc, int idx)
+{
+    if (!gc || IsBadReadPtr(gc, PS_WEAPON_SLOTS + PS_WEAPON_SLOT_COUNT * 4)) return 0;
+    int* slots = (int*)(gc + PS_WEAPON_SLOTS);
+    for (int i = 0; i < PS_WEAPON_SLOT_COUNT; i++) if (slots[i] == idx) return 1;
+    return 0;
+}
+static BYTE* BotClient(int num)
+{
+    BYTE* ge = (BYTE*)G_ENTITIES + (size_t)num * ENT_STRIDE;
+    if (IsBadReadPtr(ge + GENTITY_CLIENT, 4)) return NULL;
+    BYTE* gc = *(BYTE**)(ge + GENTITY_CLIENT);
+    return (gc && !IsBadReadPtr(gc, 0x400)) ? gc : NULL;
+}
+static void RequestWeapon(BotCmd* c, int slot, const char* name)
+{
+    if (!name) { Log("botcmd: botweapon slot %d: the weapon name must be a string", slot); return; }
+    lstrcpynA(c->weapon, name, sizeof(c->weapon));
+    c->weaponIdx = 0; c->weaponFrames = 0; c->weaponPending = 1; c->active = 1;
+}
+
 // --- IW5 usercmd button masks, every one CONFIRMED statically in iw5mp_server.exe 1.4.382 (rizin) ---
 // The 44-byte usercmd_t as the engine consumes it (pmove_t has it embedded at pm+4, SV_ExecUsercmd copies
-// it to client+0x20E94 and 0x476460 -> 0x4E9030 to gclient+0x333C):
-//   +0x00 serverTime   +0x04 buttons   +0x08/+0x0C/+0x10 angles   +0x14 weapon (stock bot cmd: [botstate+0x370])
-//   +0x1C forwardmove  +0x1D rightmove  +0x1E upmove
+// it to client+0x20E94 and 0x476460 -> 0x4E9030 to gclient+0x333C). Full wire layout in tools/rizin_weaponselect.log:
+//   +0x00 serverTime   +0x04 buttons   +0x08/+0x0C/+0x10 angles (ints, 16-bit deltas on the wire)
+//   +0x14 int weapon   (what the client wants to hold; stock bot cmd: [gclient+0x370] = ps.weapon, 0x4EC643)
+//   +0x18 int offHandIndex (0x4D03BB..0x4D03F4 / 0x440506)
+//   +0x1C forwardmove  +0x1D rightmove  (signed chars)   +0x1E int16 (zoom word, read only when buttons&0x8000000: 0x4D04B5..0x4D04C6 / 0x42C130 - never read as an upmove byte)
+//   +0x20 word melee target (buttons&4: 0x4D0486)  +0x23/+0x24/+0x25 killstreak location xyz (buttons&0x10000: 0x4D03F9..0x4D0426)
+//   +0x26..+0x2A 5 bytes (buttons&0x100000: 0x4D0432..0x4D047D)
 // buttons = cmd+0x04, not cmd+0x08 as the old note here claimed:
 //   SV_ExecUsercmd 0x4E7765  mov eax,[ebx]; sub eax,svs.time; cmp eax,0x4E20  -> [cmd+0] is serverTime
 //   SV_BotUsercmd 0x4EC76B   lea eax,[esp+4] hands the cmd to SV_ExecUsercmd; esp there is S0-4 (pinned by
@@ -320,8 +386,8 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         BYTE* u = (BYTE*)cmd;
         int buttons = c->buttons;
         // Write ONLY the fields the scripts need, never memset the cmd: cmd+0x14 carries the weapon
-        // the stock code copied from [botstate+0x370] (0x4EC643); zeroing it (f317653 did) made the
-        // engine switch to weapon 0 - the real cause of "gun gone 1.25 s after spawn" (bug #9).
+        // the stock code copied from ps.weapon (0x4EC643); zeroing it (f317653 did) made the
+        // engine commit weapon 0 (0x4274F5 -> 0x42756C) - the real cause of "gun gone 1.25 s after spawn" (bug #9).
         // Sprint is NOT auto-applied with W: the engine sprints only on cmd->buttons & 0x2 (0x41B38C),
         // which only the script's "+sprint" sets. The old "0x8000 while a human holds W" note was
         // 0x8000 = the tactical-grenade button (0x42BA80), nothing to do with movement.
@@ -332,6 +398,41 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         int rgt = (c->right > 40) ? 127 : (c->right < -40 ? -127 : 0);
         *(char*)(u + 0x1C) = (char)fwd;
         *(char*)(u + 0x1D) = (char)rgt;
+        // weapon select (see WEAPON SELECT above): cmd+0x14 = the wanted index instead of the stock copy of ps.weapon.
+        // Held every frame until the engine has committed it (ps.weapon == index): PM_CheckWeaponSwitch (0x427FF0) drops requests
+        // that arrive in reload/melee states, and the stock seeding would overwrite cmd+0x14 again next frame.
+        if (c->weaponPending)
+        {
+            BYTE* gc = BotClient(num);
+            int cur = gc ? *(int*)(gc + PS_WEAPON) : -1;   // ps.weapon (-1 = gclient not readable, only the frame cap applies)
+            int idx = c->weaponIdx;
+            if (idx == 0) idx = c->weaponIdx = ResolveWeaponIndex(c->weapon);   // once; <0 = unknown weapon name
+            if (idx <= 0)
+            {
+                Log("botcmd: weapon select slot %d -> %s refused: weapon name not found (0x4AC730)", num, c->weapon);
+                c->weaponPending = 0;
+            }
+            else if (c->weaponFrames > 0 && cur == idx)
+            {
+                c->weaponPending = 0;   // committed: ps.weapon is the requested weapon now, the stock seeding takes over
+            }
+            else if (++c->weaponFrames > WEAPON_SELECT_FRAMES)
+            {
+                Log("botcmd: weapon select slot %d -> %s (idx %d) gave up after %d frames (ps.weapon %d)", num, c->weapon, idx, c->weaponFrames - 1, cur);
+                c->weaponPending = 0;
+            }
+            else
+            {
+                *(int*)(u + UC_WEAPON) = idx;
+                if (c->weaponFrames == 1)
+                {
+                    // the inventory state is logged, not enforced: it tells whether the GSC switchtoweapon miss (0x47D466) is what
+                    // blocked this bot, while the switch still happens exactly as it would for a client
+                    Log("botcmd: weapon select slot %d -> %s (idx %d)%s", num, c->weapon, idx,
+                        BotOwnsWeapon(gc, idx) ? "" : " [NOT in the ps+0x274 inventory: GSC switchtoweapon longjmps here (0x47D466)]");
+                }
+            }
+        }
     }
     ((SvExecUsercmdFn)g_execStub)(client, cmd);
 }
@@ -497,7 +598,8 @@ static void __cdecl GscBotDispatch(void)
     // the client slot explicitly through the function slot instead:
     //   setarchive( "botmovement", slot, forward, right )   setarchive( "botangles", slot, pitch, yaw, roll )
     //   setarchive( "botaction",   slot, "+attack" )         setarchive( "botstop",   slot )
-    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop") ) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
+    //   setarchive( "botweapon",   slot, "killstreak_uav_mp" )   -> cmd+0x14 = weapon index, held until the engine switched (WEAPON SELECT)
+    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop") || !_stricmp(op, "botweapon") ) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
     {
         int sn = Scr_GetInt(1);
         if (sn >= 0 && sn < MAX_BOTS)
@@ -506,9 +608,10 @@ static void __cdecl GscBotDispatch(void)
             if (!_stricmp(op, "botmovement") && np >= 4) { c->forward = Scr_GetInt(2); c->right = Scr_GetInt(3); }
             else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
             else if (!_stricmp(op, "botaction") && np >= 3) ApplyAction(c, Scr_GetString(2));
+            else if (!_stricmp(op, "botweapon")) RequestWeapon(c, sn, (np >= 3 && SCR_GET_TYPE(2) == 2) ? Scr_GetString(2) : NULL);   /* 2 = string */
             else if (!_stricmp(op, "botstop"))
             {
-                c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0;
+                c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0;
                 // the mover keeps consuming the STORED cmd (pers.oldcmd) after we stop steering:
                 // clear the movement buttons we put there or the bot walks on forever
                 BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
@@ -525,11 +628,12 @@ static void __cdecl GscBotDispatch(void)
     BotCmd* c = &g_cmd[n];
 
     if (!_stricmp(op, "botaction") && np >= 2) { ApplyAction(c, Scr_GetString(1)); c->active = 1; }
-    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; }
+    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
     else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_GetFloat(1); c->yaw = (int)Scr_GetFloat(2); c->roll = (int)Scr_GetFloat(3); }
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }
     else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(1); c->meleeDist = Scr_GetInt(2); }
+    else if (!_stricmp(op, "botweapon")) RequestWeapon(c, n, (np >= 2 && SCR_GET_TYPE(1) == 2) ? Scr_GetString(1) : NULL);   /* 2 = string */
     else if (!_stricmp(op, "botisclientvisible")) { Scr_AddInt(1); }
     else if (!_stricmp(op, "printconsole") && np >= 2) { Log("gsc: %s", Scr_GetString(1)); }
     else if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); }
