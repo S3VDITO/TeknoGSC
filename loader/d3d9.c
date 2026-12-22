@@ -69,6 +69,7 @@ static HMODULE g_realD3d9 = NULL;
 
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
+    LogStartWriter();   // the async log writer: started here, never from DllMain (see hook_core.h LogRaw)
     for (int i = 0; i < 600; i++)   // up to ~60s after process start
     {
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
@@ -184,7 +185,7 @@ static void EarlyInstall(void)
     // an earlier map is answered with its bare header) - diagnosis only, see "map rotation" in hook_core.h.
     { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_ROT_FIX", v, sizeof(v) - 1); if (nv > 0 && nv < sizeof(v)) { v[nv] = 0; g_rotFix = atoi(v) != 0; } }
     // hang watchdog: a map load that stops making progress gets every thread's EIP written to the log
-    { HANDLE ht = CreateThread(NULL, 0, HangWatchThread, NULL, 0, NULL); if (ht) CloseHandle(ht); }
+    { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_HANGWATCH", v, sizeof(v) - 1); if (!(nv > 0 && nv < sizeof(v) && v[0] == '0')) { HANDLE ht = CreateThread(NULL, 0, HangWatchThread, NULL, 0, NULL); if (ht) CloseHandle(ht); } else Log("hang watchdog OFF (GSC_HANGWATCH=0)"); }
     Log("rotation: re-delivery of built scripts on a map change %s; hang watchdog started", g_rotFix ? "ON" : "OFF (GSC_ROT_FIX=0)");
     // (diagnostic detours on SV_ClientBegin/SV_ClientEnterWorld removed - they altered the
     // engine's frame path and crashed real clients): why bot slots never activate
@@ -220,6 +221,6 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID r)
         if (_stricmp(leaf, "iw5mp_server.exe") == 0)
             EarlyInstall();
     }
-    if (reason == DLL_PROCESS_DETACH && g_log != INVALID_HANDLE_VALUE) { CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
+    if (reason == DLL_PROCESS_DETACH && g_log != INVALID_HANDLE_VALUE) { LogFlush(); CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
     return TRUE;
 }

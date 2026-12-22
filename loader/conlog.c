@@ -11,6 +11,21 @@
 typedef void (__cdecl *ComPrintCoreFn)(int level, const char* text);
 static volatile LONG g_on = 0;
 
+// 1 for a line of the periodic status table and other empty console filler
+static int LogNoiseLine(const char* s)
+{
+    // trim
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return 1;
+    // "0   ", "1   " (row number of the table), "0.0.0.0:0", "num score ping name ...", "--- ----- ---- ..."
+    static const char* exact[] = { "num score ping name xuid hwid address", "--- ----- ---- --------------- ---------------- -------------------------------- ----------------------", "0.0.0.0:0", "map: mp_dome | gametype: war | player count: 10" };
+    for (int i = 0; i < 4; i++) if (!strcmp(s, exact[i])) return 1;
+    if (s[0] >= '0' && s[0] <= '9' && (s[1] == 0 || s[1] == ' ')) return 1;                 // "0".."9" row numbers
+    if (!strncmp(s, "0.0.0.0:", 8)) return 1;                                                 // bot addresses
+    if (!strncmp(s, "map: ", 5) && strstr(s, "player count")) return 1;                     // GameLogger's periodic map line
+    return 0;
+}
+
 // exact signature of the replaced call: cdecl (level, text); the caller cleans the stack
 static void __cdecl ComPrintCoreLog(int level, const char* text)
 {
@@ -19,6 +34,11 @@ static void __cdecl ComPrintCoreLog(int level, const char* text)
         char buf[320]; size_t n = strlen(text); if (n > 300) n = 300;
         memcpy(buf, text, n); buf[n] = 0;
         for (size_t k = 0; k < n; k++) if (buf[k] == '\n' || buf[k] == '\r') buf[k] = ' ';
+        // The InfinityScript GameLogger plugin dumps the player table ("status": num score ping name xuid
+        // hwid address, 10 rows of "0 0 999 bot1 - 0.0.0.0:0") every ~30 s; the rows carry nothing and were
+        // ~1100 of the last 2000 log lines. Keep the header-less table out of the log (the BOTS lines name
+        // every bot anyway); everything else is mirrored as before.
+        if (LogNoiseLine(buf)) { ((ComPrintCoreFn)COM_PRINT_CORE)(level, text); return; }
         Log("con[%d]: %s", level, buf);
         if (strstr(text, "Server Shutdown"))
         {

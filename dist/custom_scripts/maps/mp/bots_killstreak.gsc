@@ -233,7 +233,7 @@ bots_ks_init()
 	setdvarifuninitialized( "bots_play_take_carepackages", "1" );     // BW: bots go for care packages
 	// NOT BW
 	setdvarifuninitialized( "bots_play_remote", "1" );               // 0 = the remote streaks are used but not steered / gunned
-	setdvarifuninitialized( "bots_ks_debug", "1" );                  // one printconsole line per killstreak EVENT
+	setdvarifuninitialized( "bots_ks_debug", "0" );                  // one printconsole line per killstreak EVENT
 	setdvarifuninitialized( "bots_ks_streaks", "uav,predator_missile,helicopter" );   // the 3 class slots, comma separated (BW's low-rank triple)
 	setdvarifuninitialized( "bots_ks_type", "assault" );             // assault | support (specialist is written as assault)
 	setdvarifuninitialized( "bots_ks_gunner_steer", "1" );           // 1 = steer the gunner view from the gun (NOT BW), 0 = BW

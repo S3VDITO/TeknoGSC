@@ -92,7 +92,81 @@ static int   g_preloadCount = 0;
 // case (strings/ints/hex) via a tiny formatter; %s of a possibly-bad pointer is guarded.
 static CRITICAL_SECTION g_logLock; static LONG g_logLockInit = 0;
 static void LogLockInit(void) { if (InterlockedCompareExchange(&g_logLockInit, 1, 0) == 0) { InitializeCriticalSectionAndSpinCount(&g_logLock, 4000); g_logLockInit = 2; } else { while (g_logLockInit != 2) Sleep(0); } }
-static void LogRaw(const char* s, int n) { if (g_log == INVALID_HANDLE_VALUE) return; DWORD written; SetFilePointer(g_log, 0, NULL, FILE_END); WriteFile(g_log, s, n, &written, NULL); }
+// ---- asynchronous log writer ---------------------------------------------------------------------------
+// LogRaw() used to WriteFile synchronynchronously ON THE CALLING THREAD - i.e. the game thread: with 10
+// bots and the engine's console mirrored into gsc_hook.log (conlog.c) that was ~50 WriteFile calls a
+// second on the game thread, plus bursts of a few hundred lines (a `status` dump = 7 lines x 10 players)
+// - felt as "подлагивает" in game (session 2026-12-22 13:46). Now: a lock-free ring (one writer at a
+// time, the formatting lock above already serialises callers), a low-priority thread does the WriteFile;
+// LogRaw never blocks. On process exit (DLL_PROCESS_DETACH / ExitProcess hooks) LogFlush() drains.
+#define LOGBUF_SIZE (4 << 20)
+static BYTE*  g_logBuf = NULL; static volatile LONG g_logHead = 0, g_logTail = 0; static volatile LONG g_logWriter = 0, g_logDropped = 0;
+static HANDLE g_logEvent = NULL;
+static DWORD WINAPI LogWriterThread(LPVOID p)
+{
+    (void)p; SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;)
+    {
+        LONG head = g_logHead, tail = g_logTail;
+        if (tail == head) { WaitForSingleObject(g_logEvent, 50); continue; }
+        // write the valid region only: [tail, head), one or two chunks; advance by what was really written.
+        // (The first async build retried a chunk forever on a partial WriteFile and the log froze at fetch #285.)
+        LONG n = (tail < head) ? (head - tail) : (LOGBUF_SIZE - tail);
+        DWORD written = 0;
+        BOOL ok = (g_log != INVALID_HANDLE_VALUE) && WriteFile(g_log, g_logBuf + tail, n, &written, NULL);   // FILE_APPEND_DATA: appends, no seek
+        if (!ok || written == 0) { Sleep(20); continue; }   // disk busy / handle gone: try again, never lose data
+        InterlockedExchange(&g_logTail, (tail + (LONG)written) % LOGBUF_SIZE);
+        if (written < (DWORD)n) Sleep(0);                    // partial: the rest right away
+    }
+    return 0;
+}
+static void LogStartWriter(void)
+{
+    if (g_log == INVALID_HANDLE_VALUE) return;
+    if (InterlockedCompareExchange(&g_logWriter, 1, 0) == 0)
+    {
+        g_logEvent = CreateEventA(NULL, FALSE, FALSE, NULL);   // auto-reset: one wake-up per signal
+        HANDLE h = CreateThread(NULL, 0, LogWriterThread, NULL, 0, NULL);
+        if (h) CloseHandle(h); else InterlockedExchange(&g_logWriter, 2);
+    }
+}
+static void LogFlush(void)
+{
+    // called from the exit paths: drain what the writer has not written yet (synchronous, we are leaving)
+    if (!g_logBuf) return;
+    for (int spin = 0; spin < 200 && g_logTail != g_logHead; spin++) Sleep(5);
+    LONG head = g_logHead, tail = g_logTail;
+    if (tail != head && g_log != INVALID_HANDLE_VALUE)
+    {
+        DWORD written = 0;
+        if (tail < head) WriteFile(g_log, g_logBuf + tail, head - tail, &written, NULL);
+        else { WriteFile(g_log, g_logBuf + tail, LOGBUF_SIZE - tail, &written, NULL); WriteFile(g_log, g_logBuf, head, &written, NULL); }
+        g_logTail = head;
+    }
+}
+static void LogRawSync(const char* s, int n) { if (g_log == INVALID_HANDLE_VALUE) return; DWORD written; SetFilePointer(g_log, 0, NULL, FILE_END); WriteFile(g_log, s, n, &written, NULL); }
+static void LogRaw(const char* s, int n)
+{
+    if (g_log == INVALID_HANDLE_VALUE) return;
+    // DEFAULT synchronous: the async writer (opt-in: GSC_LOGLINE_ASYNC=1) hung the map load at fetch #285
+    // (log frozen, minidump written, process alive but dead - 2026-12-22 14:0x, not yet understood: the
+    // writer thread + the exception handler / hang watchdog interact). The real lag fix is elsewhere:
+    // the status-table noise is filtered (conlog.c) and the per-decision debug lines are off by default.
+    if (GetEnvironmentVariableA("GSC_LOGLINE_ASYNC", NULL, 0) <= 0) { LogRawSync(s, n); return; }
+    if (!g_logBuf) { g_logBuf = (BYTE*)VirtualAlloc(NULL, LOGBUF_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); if (!g_logBuf) { DWORD w; WriteFile(g_log, s, n, &w, NULL); return; } }
+    // The writer thread is started by LogStartWriter() AFTER DllMain (from d3d9.c HookTeknoThread): the very
+    // first Log() calls happen inside DllMain (DLL_PROCESS_ATTACH), and CreateThread from there - with the
+    // static CRT's thread start routine needing the loader lock - killed the process with exit 0 right after
+    // "Scripts initialized" (smoke lag-fix / test B). Until the writer exists, lines are buffered.
+    if (g_logWriter == 2) { return; }   // writer failed to start: drop (never block the game thread)
+    LONG head = g_logHead; LONG tail = g_logTail;
+    LONG free = (tail - head - 1 + LOGBUF_SIZE) % LOGBUF_SIZE;
+    if ((LONG)n > free) { InterlockedIncrement(&g_logDropped); return; }   // the writer is behind: drop, never block the game thread
+    LONG first = (head + n <= LOGBUF_SIZE) ? n : (LOGBUF_SIZE - head);
+    memcpy(g_logBuf + head, s, first); if (n > first) memcpy(g_logBuf, s + first, n - first);
+    InterlockedExchange(&g_logHead, (head + n) % LOGBUF_SIZE);
+    if (g_logEvent) SetEvent(g_logEvent);
+}
 void ConPrint(const char* fmt, ...);   // conlog.c: print into the server console
 // hang-watchdog state (the thread itself is defined further down): every log line is progress too, and the
 // engine's own "Server started - map" line ends the map load the watchdog watches over. DEFINED in d3d9.c:
@@ -118,8 +192,15 @@ static void Log(const char* fmt, ...)
     }
     else
     {
-        // busy (another thread is formatting, or we are on an exception/exit path): copy fmt raw
+        // busy (another thread is formatting, or we are on an exception/exit path): copy fmt raw - and
+        // write it SYNCHRONOUSLY: the ring in LogRaw is single-writer (the formatting lock serialises its
+        // callers); a second writer here raced g_logHead and corrupted the ring (map load died at fetch #285
+        // with exit 0, session 2026-12-22 14:0x)
         while (n < (int)sizeof(buf) - 3 && fmt[n]) { buf[n] = fmt[n]; n++; }
+        buf[n++] = '\r'; buf[n++] = '\n';
+        LogRawSync(buf, n);
+        g_progressTick = GetTickCount();
+        return;
     }
     buf[n++] = '\r'; buf[n++] = '\n';
     LogRaw(buf, n);

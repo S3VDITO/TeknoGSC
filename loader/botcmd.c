@@ -571,7 +571,7 @@ static void __cdecl GscBotDispatch(void)
     // Input ops are the proof that botmovement/botangles reach the dll: log the first 40 of each
     // regardless of the generic 400-call budget (printconsole from the GSC scripts eats that).
     static LONG s_inLogs = 0;
-    if (g_logCalls < 400) { g_logCalls++; Log("botcmd: op='%s' np=%d", op, np); }
+    if (g_logCalls < 60) { g_logCalls++; Log("botcmd: op='%s' np=%d", op, np); }   // 60, not 400: the budget was eaten by botmovement within a second
     else if (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction"))
     { if (InterlockedIncrement(&s_inLogs) <= 40) Log("botcmd: INPUT op='%s' np=%d self=%d", op, np, SelfNum()); }
     if (!_stricmp(op, "printconsole") && np >= 2)
