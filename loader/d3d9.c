@@ -17,6 +17,9 @@
 char g_curMap[64] = "";   // the map script the engine fetched last (maps/mp/<map>), set in hook_core.h HookFindAsset
 
 HANDLE g_log = INVALID_HANDLE_VALUE;   // single definition shared by both TUs
+// hang-watchdog / map-load state (shared by every TU that logs - see hook_core.h)
+volatile LONG g_progress = 0; volatile LONG g_loadActive = 0; volatile DWORD g_progressTick = 0;
+LONG g_mapLoads = 0; int g_hitArmed = 0; DWORD g_hitArmLen = 0;
 
 extern int InstallAddTestClientHook(void);
 extern void InstallMemDiag(void);
@@ -177,6 +180,12 @@ static void EarlyInstall(void)
     InstallExitLog();
     if (GetEnvironmentVariableA("GSC_HOOK_DUMP", NULL, 0) > 0) { InstallStockDump(); }
     InstallMemDiag();   // TEMP: catch the bad memcpy
+    // GSC_ROT_FIX=0 in the environment puts HookFindAsset back on its pre-rotation behaviour (a script built on
+    // an earlier map is answered with its bare header) - diagnosis only, see "map rotation" in hook_core.h.
+    { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_ROT_FIX", v, sizeof(v) - 1); if (nv > 0 && nv < sizeof(v)) { v[nv] = 0; g_rotFix = atoi(v) != 0; } }
+    // hang watchdog: a map load that stops making progress gets every thread's EIP written to the log
+    { HANDLE ht = CreateThread(NULL, 0, HangWatchThread, NULL, 0, NULL); if (ht) CloseHandle(ht); }
+    Log("rotation: re-delivery of built scripts on a map change %s; hang watchdog started", g_rotFix ? "ON" : "OFF (GSC_ROT_FIX=0)");
     // (diagnostic detours on SV_ClientBegin/SV_ClientEnterWorld removed - they altered the
     // engine's frame path and crashed real clients): why bot slots never activate
     // TeknoMW3S.dll loads after us; poll for it briefly and hook GI_AddTestClient.
