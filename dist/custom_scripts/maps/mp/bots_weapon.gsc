@@ -1081,11 +1081,15 @@ bots_weapon_change_to_loaded( curweap )
 	self endon( "death" );
 	self endon( "disconnect" );
 
-	weap = self bots_weapon_pick_loaded( self getweaponslistprimaries(), curweap, 0 );
+	// NOT BW: getweaponslistprimaries / getweaponslistall are Plutonium builtins (not on this engine), and the
+	// GSC switchtoweapon aborts the calling thread when the weapon is not in ps+0x274 (rizin, botcmd.c
+	// "WEAPON SELECT"). Pick from the class loadout we wrote, switch through the dll primitive.
+	lo = level.bots_loadouts[ self getentitynumber() % level.bots_loadouts.size ];
+	weap = self bots_weapon_pick_loaded( [ lo[ 0 ] + "_mp" ], curweap, 0 );
 
 	if ( weap == "" )
 	{
-		weap = self bots_weapon_pick_loaded( self getweaponslistall(), curweap, 1 );
+		weap = self bots_weapon_pick_loaded( [ lo[ 1 ] + "_mp" ], curweap, 1 );
 	}
 
 	if ( weap == "" )
@@ -1093,7 +1097,7 @@ bots_weapon_change_to_loaded( curweap )
 		return;
 	}
 
-	self switchtoweapon( weap );
+	setarchive( "botweapon", self getentitynumber(), weap );
 	setarchive( "printconsole", "BOTS: switch " + self.name + " " + curweap + " -> " + weap );
 }
 

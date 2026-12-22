@@ -553,6 +553,12 @@ bots_ks_spawn()
 
 	self thread bots_ks_think();                    // BW bot_killstreak_think: the use loop
 	self thread bots_ks_watch_remote();             // BW watchUsingRemote: the steer / gun threads
+	// TEMP ksdbg2: control - does switchtoweapon work for an ORDINARY weapon on a bot? (slot 3 only, once per life)
+	if ( !isdefined( level.bots_ks_pistol_done ) && getdvarint( "bots_ks_debug" ) >= 2 && isdefined( level.bots_loadouts ) )
+	{
+		level.bots_ks_pistol_done = 1;
+		self thread bots_ks_dbg_pistol();
+	}
 	self thread bots_ks_use_remote_turret_watch();  // BW bot_watch_use_remote_turret
 
 	if ( getdvarint( "bots_play_take_carepackages" ) )
@@ -884,7 +890,34 @@ bots_ks_aim_time()
 	return 0.3;
 }
 
-// BW changeToWeapon( weap ): hasweapon -> switchtoweapon -> up to 5 s for the engine's "weapon_change"
+// Weapon switch for a bot. NOT the GSC switchtoweapon: that builtin (0x47D3F0) looks the name up in the
+// 15-slot inventory ps+0x274 and on a miss longjmps = ABORTS THE CALLING THREAD (rizin, see
+// loader/botcmd.c "WEAPON SELECT") - every killstreak use of a bot died right there, and so did the
+// sidearm control. The dll primitive writes the request into usercmd+0x14 the way +actionslot 4 /
+// the client's weapon select does, and the engine performs the switch (weapon_change notified).
+bots_ks_switch( weap )
+{
+	if ( !isdefined( weap ) || weap == "" || weap == "none" )
+	{
+		return 0;
+	}
+
+	setarchive( "botweapon", self getentitynumber(), weap );
+
+	for ( i = 0; i < 20; i++ )
+	{
+		wait 0.05;
+
+		if ( self getcurrentweapon() == weap )
+		{
+			return 1;
+		}
+	}
+
+	return ( self getcurrentweapon() == weap );
+}
+
+// BW changeToWeapon( weap ): switch, then up to 1 s for the engine's "weapon_change"
 bots_ks_change_weapon( weap )
 {
 	self endon( "death" );
@@ -908,15 +941,7 @@ bots_ks_change_weapon( weap )
 		self maps\mp\_utility::_setactionslot( 4, "weapon", weap );
 	}
 
-	self switchtoweapon( weap );
-
-	if ( self getcurrentweapon() == weap )
-	{
-		return 1;
-	}
-
-	self bots_ks_wait_any_timeout( 5, "weapon_change", undefined, undefined );
-	return ( self getcurrentweapon() == weap );
+	return self bots_ks_switch( weap );
 }
 
 // BW bw_waittill_any_return: the first of up to three events on self. The caller dies on "death" unless it is one of them.
@@ -1544,6 +1569,7 @@ bots_ks_use_place( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
 
@@ -1578,6 +1604,7 @@ bots_ks_use_predator( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 	self.bots_ks_rocket_before = bots_ks_rocket_keys();   // NOT BW: the missile registry before the launch (bots_ks_find_rocket)
 
@@ -1630,6 +1657,7 @@ bots_ks_use_ride( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 
 	if ( self bots_ks_change_weapon( ksweap ) )
@@ -1663,6 +1691,7 @@ bots_ks_use_deployable( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
 
@@ -1753,6 +1782,7 @@ bots_ks_use_airdrop( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
 
@@ -1785,6 +1815,51 @@ bots_ks_use_airdrop( streak, ksweap )
 // BW: everything else - the stock's own busy rules (nuke inbound, a uav / counter uav / emp already running for the
 // team, the airspace for the helicopters), a location + direction for littlebird_flock / stealth_airstrike /
 // precision_airstrike, stop, changeToWeapon, 1 s, "confirm_location" (1 s frozen), stop
+// Select the streak slot through the stock code path. A human selects with the action-slot keys
+// (shufflekillstreaksup/down -> giveselectedkillstreakitem) or gets the highest-cost available one at
+// spawn (giveownedkillstreakitem); both set self.killstreakindexweapon and give the streak weapon.
+// A bot never presses those keys, so killstreakindexweapon stayed undefined and the stock
+// killstreakusewaiter skipped every weapon_change ("if (!isdefined(self.killstreakindexweapon)) continue").
+bots_ks_select_slot( streak )
+{
+	if ( !isdefined( self.pers ) || !isdefined( self.pers[ "killstreaks" ] ) )
+	{
+		return;
+	}
+
+	// the slot that holds this streak
+	slot = -1;
+	for ( i = 0; i < 4 && i < self.pers[ "killstreaks" ].size; i++ )
+	{
+		if ( isdefined( self.pers[ "killstreaks" ][ i ] ) && isdefined( self.pers[ "killstreaks" ][ i ].streakname ) && self.pers[ "killstreaks" ][ i ].streakname == streak )
+		{
+			slot = i;
+		}
+	}
+
+	self bots_ks_log( "select-want " + streak + " slot=" + slot + " idx=" + ( isdefined( self.killstreakindexweapon ) ? self.killstreakindexweapon : "?" ) + " names=" + ( isdefined( self.pers[ "killstreaks" ][ 0 ] ) && isdefined( self.pers[ "killstreaks" ][ 0 ].streakname ) ? self.pers[ "killstreaks" ][ 0 ].streakname : "-" ) + "," + ( isdefined( self.pers[ "killstreaks" ][ 1 ] ) && isdefined( self.pers[ "killstreaks" ][ 1 ].streakname ) ? self.pers[ "killstreaks" ][ 1 ].streakname : "-" ) + "," + ( isdefined( self.pers[ "killstreaks" ][ 2 ] ) && isdefined( self.pers[ "killstreaks" ][ 2 ].streakname ) ? self.pers[ "killstreaks" ][ 2 ].streakname : "-" ) + " avail0=" + ( isdefined( self.pers[ "killstreaks" ][ 0 ] ) && isdefined( self.pers[ "killstreaks" ][ 0 ].available ) ? self.pers[ "killstreaks" ][ 0 ].available : "?" ) );
+
+	if ( slot < 0 )
+	{
+		return;
+	}
+
+	if ( isdefined( self.killstreakindexweapon ) && self.killstreakindexweapon == slot )
+	{
+		return;   // already selected
+	}
+
+	// shuffle (stock shufflekillstreaksup) until the wanted slot is selected; it gives the item each step
+	tries = 0;
+	while ( ( !isdefined( self.killstreakindexweapon ) || self.killstreakindexweapon != slot ) && tries < 6 )
+	{
+		tries++;
+		self maps\mp\killstreaks\_killstreaks::shufflekillstreaksup();
+	}
+
+	self bots_ks_log( "select " + streak + " slot=" + slot + " idx=" + ( isdefined( self.killstreakindexweapon ) ? self.killstreakindexweapon : "?" ) + " tries=" + tries );
+}
+
 bots_ks_use_simple( streak, ksweap )
 {
 	base = self bots_ks_base();
@@ -1879,6 +1954,7 @@ bots_ks_use_simple( streak, ksweap )
 
 	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
+	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 
 	// TEMP ksdbg: the uav is the control (a plain streak, no ride gates) - its first 3 calls only
@@ -2746,12 +2822,12 @@ bots_ks_gunner( kind )
 		{
 			if ( curweap != "ac130_105mm_mp" && curweap != "ac130_40mm_mp" && curweap != "ac130_25mm_mp" )
 			{
-				self switchtoweapon( info.weapon );
+				self bots_ks_switch( info.weapon );
 			}
 		}
 		else if ( curweap != info.weapon )
 		{
-			self switchtoweapon( info.weapon );
+			self bots_ks_switch( info.weapon );
 		}
 
 		eye = self bots_ks_gunner_eye( kind );
@@ -2822,11 +2898,11 @@ bots_ks_ac130_cycle()
 
 	while ( isdefined( level.ac130player ) && level.ac130player == self )
 	{
-		self switchtoweapon( "ac130_105mm_mp" );
+		self bots_ks_switch( "ac130_105mm_mp" );
 		wait 1 + randomint( 2 );
-		self switchtoweapon( "ac130_40mm_mp" );
+		self bots_ks_switch( "ac130_40mm_mp" );
 		wait 2 + randomint( 2 );
-		self switchtoweapon( "ac130_25mm_mp" );
+		self bots_ks_switch( "ac130_25mm_mp" );
 		wait 3 + randomint( 2 );
 	}
 }
@@ -2846,7 +2922,7 @@ bots_ks_remote_uav()
 	{
 		if ( self getcurrentweapon() != "uav_remote_mp" )
 		{
-			self switchtoweapon( "uav_remote_mp" );
+			self bots_ks_switch( "uav_remote_mp" );
 		}
 
 		if ( isdefined( self.lockedtarget ) )
@@ -3312,4 +3388,40 @@ bots_ks_wait_stop_move()
 	{
 		wait 0.25;
 	}
+}
+
+// TEMP ksdbg2: switch to the sidearm (a normal inventory weapon) and report what the engine did
+bots_ks_dbg_pistol()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	wait 6;
+	box = spawnstruct();
+	self thread bots_ks_dbg_ev( box, "weapon_change", gettime(), "pistol" );
+	self thread bots_ks_dbg_ev( box, "weapon_switch_started", gettime(), "pistol" );
+	// what the engine thinks the bot's streaks are (one read at a time, every value guarded)
+	self bots_ks_log( "dbg pd cls0 a0=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 0 ) + " a1=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 1 ) + " a2=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 2 ) + " perks5=" + self getplayerdata( "customClasses", 0, "perks", 5 ) );
+	ks = "pers:";
+	if ( isdefined( self.pers ) )
+	{
+		ks = ks + "ks=" + ( isdefined( self.pers[ "killstreaks" ] ) ? self.pers[ "killstreaks" ].size : "undef" ) + " ";
+	}
+	self bots_ks_log( "dbg " + ks + "curclass=" + ( isdefined( self.class ) ? self.class : "?" ) + " idx=" + ( isdefined( self.killstreakindexweapon ) ? self.killstreakindexweapon : "?" ) );
+	before = self getcurrentweapon();
+	pistol = "";
+	for ( i = 0; i < level.bots_loadouts.size; i++ )
+	{
+		w = level.bots_loadouts[ i ][ 1 ] + "_mp";
+		if ( w != before && self hasweapon( w ) )
+		{
+			pistol = w;
+		}
+	}
+	self bots_ks_log( "dbg pistol before=" + before + " pick=" + pistol + " has=" + ( pistol != "" ? self hasweapon( pistol ) : 0 ) );
+	self bots_ks_switch( pistol );
+	wait 0.2;
+	self bots_ks_log( "dbg pistol before=" + before + " want=" + pistol + " cur=" + self getcurrentweapon() + " has=" + self hasweapon( pistol ) );
+	wait 1;
+	self bots_ks_log( "dbg pistol +1s cur=" + self getcurrentweapon() );
+	box notify( "die" );
 }
