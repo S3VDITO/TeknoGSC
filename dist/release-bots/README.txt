@@ -1,4 +1,4 @@
-TeknoGSC v0.5.0 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
+TeknoGSC v0.5.1 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
 =====================================================================
 
 WHAT THIS IS
@@ -12,8 +12,8 @@ WHAT THIS IS
     * grenades                       cooked frag at the last seen position, blind throws from grenade
                                      waypoints, throw-back; bots_grenade_flee 1 = run from a live grenade
     * chat                           quickmessages on kill / death / grenade / stuck (bots_main_chat)
-    * killstreaks                    earned like a player's (uav / predator / helicopter by default, bots_ks_streaks);
-                                     UAVs are called; the predator launch is not yet remote-controlled (see below)
+    * killstreaks                    earned like a player's (uav / predator / helicopter by default, bots_ks_streaks):
+                                     UAVs flown, the predator missile remote-steered and detonated, helicopters called
     * waypoints for 36 stock + DLC maps (the loader writes a per-map selector script itself)
     * map rotation                   bots survive a map change: the loader re-delivers the scripts, the pump
                                      re-arms every bot slot for the next map (verified dome -> alpha -> dome)
@@ -50,10 +50,8 @@ VERIFIED LIVE (tools/bots_smoke.ps1, 3-8 minute runs, 0 GSC errors each)
   and defused, HQs get capped, grenades fly, UAVs are called, they talk.
 
 KNOWN ISSUES (honest - details in docs/BOTS_BUGLOG.md in the repo)
-  * Killstreak USE: UAVs are earned and called; the predator is earned and called, but on this stock
-    engine switchtoweapon(<streak weapon>) does not switch a test client, so the stock use chain never
-    hands the bot the missile / gunner remote (a human uses the actionslot-4 weapon select). The port is
-    complete in bots_killstreak.gsc and activates as soon as the dll feeds that weapon select.
+  * AC130 / chopper gunner / osprey / airdrop crates / deployables are ported but were not earned in a test
+    run (the default streak triple is uav, predator, helicopter - set bots_ks_streaks to try them).
   * Killcam and the waypoint editor are not ported.
   * ~1 in 5 starts dies at "Starting Server" with eip=00593D33 - an engine bug (null UI dvar),
     happens with the stock d3d9.dll too. Start again.
