@@ -65,3 +65,30 @@ pick targets, shoot and kill each other, a human on the server is never targeted
 * `Log()` on the game thread is a freeze; keep the hot path silent.
 * Every "it does not work" needs `spawns > 0` in the SAME log slice - an empty slice read as a failure three times this session.
 * `gsc_hook.log` is append-only: slice from the last `Server started - map`.
+
+## Session 2026-12-22 (autonomous, rizin + tools/bots_smoke.ps1)
+
+### Fixed
+20. **"Internal script stack overflow" at every map load (bug B).** `Scr_AddUndefined` was 0x4DE300 = `Scr_AddEntity(entNum)` called WITHOUT its argument: it read the return address as an entity id, bumped a refcount at garbage memory and pushed a type-1 value nothing released - 8 bytes leaked per printconsole. It is **0x4DE2B0** (0x4DE2D0 is the `call Sys_Error` INSIDE its overflow branch).
+21. **Our +attack never fired - the button mask went into the view angles.** The ExecUsercmd hook wrote to cmd+0x08 (angles); buttons are **cmd+0x04** (SV_ExecUsercmd 0x4E7765, Pmove 0x421540 `and [ebx+8],0x1300` with cmd at pm+4). Every earlier "fired" line was the STOCK generator.
+22. **The stock SV_BotUsercmd generator** (testClients_doAttack/doReload/doMove default 1, 0x4EC66E..) injected random attack/reload/crouch/move into every bot cmd: 367 reload_start in 3 min. Forced off via Dvar_SetBool 0x51E470, re-asserted every pump pass.
+23. **bot->bot visibility**: `bullettracepassed(eye, head, false, TARGET)` never passed; BW uses `sighttracepassed(eye, head, false, undefined)` (1619). With it bots acquire targets.
+24. **A 1-frame +attack tap raced the engine's 50 ms sample.** Held 3 frames now (bots_aim_press_fire).
+25. **Map-reload detection fired every poll frame** (epoch bumped unconditionally in BotCmd_Reassert): the pump pushed its spawn clock 8 s ahead forever and never spawned a bot. Bumps only on a real slot re-assert now.
+26. **Masks round 2** (rizin, tools/rizin_masks2.log): reload 0x10 (not 0x20 = usereload), jump 0x400 (not 0x100 = prone), melee 0x4 (not 0x400), use 0x8, crouch 0x200 held, prone 0x100 held, holdbreath 0x2000. With these: dom flags change hands, sd planting/defuse, hq capping.
+27. **Waypoints for every map without building all 36 files.** The engine fixes up all far calls of a script at load and the loader fetches every target: a 36-way dispatcher = 36 wps scripts = 8338 spawnstructs = "exceeded maximum number of child1 script variables" / MT_AllocIndex (12 or 24 present worked). A far call into a dispatcher SCRIPT that far-called the wps file also died at the next far call. Now: the loader WRITES the virtual script maps/mp/bots_wp_cur.gsc for the running map (WriteWaypointSelector, hook_core.h; sources: "mapname" dvar_t, last maps/mp/mp_* fetched, the playlist main/default.dspl - the map script itself is fetched AFTER our scripts) and bots.gsc makes exactly one far call into it. **A stale custom_scripts/.cache made the loader build every wps file: clear it when the include graph changes.**
+
+### Live now (tools/bots_smoke.ps1, 4-minute runs on mp_dome)
+war: 51 fired / 21 deaths / bots with 3-4 kills, grenades thrown (BW frag at the last seen position, from grenade waypoints), chat lines.
+dom: flag counts change all game (0-0 1-0 1-1 1-2 2-1 0-3 ...). sd: get bomb -> escort -> plant -> defuse -> guard. koth: hq cap / defend / guard.
+mp_alpha (229 nodes) and mp_dome (209) through the same dispatcher; one wps file fetched per map.
+
+### Still open
+A. **Map CHANGE crashes the server on the SECOND map load** (smoke p14-rot2, 1-minute timelimit): after "Starting Server on map mp_alpha" the engine re-fetches _tweakables (served), _tekno_entry (fixup skipped), then the loader dies silently at the re-fetch of maps/mp/bots (log ends at "botcmd: re-asserted slot 1", no Sys_Error, no minidump). The loader's second-load path for an already-built script (g_built[] lookup + HotCompile of a cached source) is the suspect; never exercised before because bots never survived a map change. Until fixed: run one map per server process (the stock launcher loop restarts the server per map anyway with Start-Dedicated-Server.bat, which relaunches on exit).
+C. "Connect due to ..." when a human joins during the bot burst: unproven, no code change (bots never pass SV_DirectConnect's dup check).
+D. Server browser shows 0/14: TeknoMW3S.dll counter, untouched.
+E. 1 in 5 starts dies at "Starting Server" eip=00593D33 (engine, stock too): the smoke script restarts once.
+F. Waypoint QUALITY per map is upstream data, unverified on any map but dome/alpha.
+G. Humans: bots target them now (bots_play_against_humans 1); NOT verified live with a human client.
+H. Killstreaks (predator / AC130 / osprey steering) and killcam: not ported.
+I. games_mp.log is not written on this Tekno build (logfile 2 set) - KPIs come from gsc_hook.log.

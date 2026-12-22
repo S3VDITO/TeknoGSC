@@ -2,6 +2,17 @@
 
 ## Release builds
 
+* `v0.5.0` **BOTS - Bot Warfare ported** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.5.0.zip`): the dev dll +
+  the Bot Warfare port (aim/skill, weapons, objectives, grenades, chat) + waypoints for 36 maps through
+  the loader-written selector + `main\<gt>_default.dsr` for dom / sd / koth / sab / ctf + the once-launcher.
+  Live on mp_dome / mp_alpha / mp_hardhat / mp_seatown / mp_village / mp_underground / mp_carbon in
+  war / dm / dom / sd / koth: bots join 5v5, pick classes with a frag and a smoke, patrol the map's own
+  waypoints, acquire targets (BW sight trace), fire with BW's skill presets, reload, knife, throw frags at
+  the last seen position, capture / defend flags (dom flag counts change all game), get the bomb, escort,
+  plant, defuse, cap HQs, and chat. Known limits: a map CHANGE inside one server process crashes the
+  loader on the second map load (bug A, see BOTS_BUGLOG) - run one map per process; killstreaks and
+  killcam are not ported; humans are targeted (bots_play_against_humans 1) but no human client test yet.
+
 * `v0.4.0` **BOTS preview** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.4.0.zip`): the dev dll +
   `bots.gsc` / `bots_nav.gsc` / `mp_dome\wps_dome.gsc` + `main\TDM_default.dsr` (5 armed default
   classes) + the once-launcher + a README with the honest known-issues list. Everything the bot

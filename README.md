@@ -103,7 +103,8 @@ Builds gsc-tool as static libraries, then `dist\d3d9.dll`.
 | Drop-in `.gsc`, compiled by the loader | works |
 | Brand-new scripts of any size | works |
 | Killstreak overrides (Predator, Pave Low) | works, tested in game |
-| **Bots (v0.4.0 preview)** | 10 dll-connected test clients, 5/5, armed, Bot Warfare patrol + targeting + aim/fire on `mp_dome`; see `docs/BOTS_BUGLOG.md` for the open issues (restart -> spectators, dome-only waypoints) |
+| **Bots (v0.5.0 - Bot Warfare ported)** | 10 dll-connected test clients (`bots_add` dvar), 5/5, classes with a frag and a smoke, Bot Warfare **aim + 7 skill presets** (`bots_skill`), **weapon handling** (fire discipline, reload, ADS, knife, sprint), **objectives** (dom capture/defend, sd get bomb/escort/plant/defuse/guard, hq cap/defend, camp/follow), **grenades** (cooked frag at the last seen position, grenade waypoints, throw-back), **chat** (`bots_main_chat`), **waypoints for 36 maps** (the loader writes a per-map selector script). Live in war / dm / dom / sd / koth on dome, alpha, hardhat, seatown, village, underground, carbon. Bots target humans (`bots_play_against_humans`). Open: a map change inside one process crashes the loader (run one map per process), killstreaks / killcam not ported - `docs/BOTS_BUGLOG.md` |
+| Bot Warfare credit | The bot logic is a port of [ineedbots' Bot Warfare for IW5](https://github.com/ineedbots/iw5_bot_warfare) (INeedGames / ineedbots, "feel free to use code ... give credit where credit is due"). Waypoint data is theirs (`tools/import_waypoints.py` regenerates it). |
 
 Dedicated server only. Do not put `d3d9.dll` into the game client. Back up your game folder before installing.
 
