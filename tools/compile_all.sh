@@ -23,6 +23,7 @@ for d in examples/bots/mp_*; do n=$(basename "$d"); for f in "$d"/wps_*.gsc; do 
 [ $fail = 0 ] && cc examples/bots/bots_wp.gsc maps/mp/bots_wp
 [ $fail = 0 ] && cc examples/bots/bots_grenade.gsc maps/mp/bots_grenade
 [ $fail = 0 ] && cc examples/bots/bots_chat.gsc maps/mp/bots_chat
+[ $fail = 0 ] && cc examples/bots/bots_killstreak.gsc maps/mp/bots_killstreak
 # bots.gsc far-calls maps/mp/bots_wp_cur (a virtual script the loader writes per map, hook_core.h
 # WriteWaypointSelector). For the CLI compile a static stand-in with the mp_dome selector is used.
 printf '// compile stand-in for the loader-generated selector (tools/compile_all.sh)\nload()\n{\n\tmaps\\mp\\mp_dome\\wps_dome::load_waypoints();\n}\n' > examples/bots/_bots_wp_cur.gsc
@@ -40,6 +41,6 @@ rm -rf "$W"; [ "${2:-}" = "--keep" ] || rm -rf compiled disassembled
 if [ $fail != 0 ]; then echo "COMPILE FAILED"; exit 1; fi
 echo "all GSC compiled clean"
 if [ "${1:-}" = "--dist" ]; then
-  for m in bots bots_nav bots_aim bots_weapon bots_objective bots_wp bots_grenade bots_chat; do cp "examples/bots/$m.gsc" "dist/custom_scripts/maps/mp/$m.gsc"; done
+  for m in bots bots_nav bots_aim bots_weapon bots_objective bots_wp bots_grenade bots_chat bots_killstreak; do cp "examples/bots/$m.gsc" "dist/custom_scripts/maps/mp/$m.gsc"; done
   echo "copied to dist/custom_scripts/maps/mp"
 fi
