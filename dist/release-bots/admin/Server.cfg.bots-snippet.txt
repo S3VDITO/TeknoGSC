@@ -23,3 +23,14 @@ seta bots_play_nade 1
 seta bots_grenade_flee 1
 // 0 lifecycle events only / 1 patrol / 2 targets / 3 diagnostics - gsc_hook.log volume!
 seta bots_debug 0
+
+// ---- custom Infected (the mode ships in this package: main\infect_default.dsr, playlist "mp_dome,infect_default,1") ----
+// every rule is a dvar; defaults in brackets. "none" for a gun turns that part off.
+seta scr_infect_custom_initial "2"          // starting infected, converted by the draft (stock 1)
+seta scr_infect_custom_survivorhp "100"     // survivor max health
+seta scr_infect_custom_zombiespeed "1.5"    // infected speed multiplier (stock 1.0)
+seta scr_infect_custom_drafttime "8"        // seconds before the first draft
+seta scr_infect_custom_zombiegun "iw5_p99"  // the infected's pistol - emptied, a prop ("none" = bare hands)
+seta scr_infect_custom_zombieattach "none"  // its attachment
+seta scr_infect_custom_roguegun "ac130_105mm_mp"  // the last survivor is armed with this ("none" = off)
+seta scr_infect_custom_rogueammo "2"        // rounds for it

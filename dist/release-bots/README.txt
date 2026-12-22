@@ -1,4 +1,4 @@
-TeknoGSC v0.5.3 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
+TeknoGSC v0.6.0 - BOTS + a custom INFECTED gametype for TeknoMW3 dedicated
 =====================================================================
 
 WHAT THIS IS
@@ -23,7 +23,7 @@ INSTALL (dedicated server only - never put this d3d9.dll into the game client)
   1. Back up your game folder.
   2. Copy d3d9.dll               next to iw5mp_server.exe (overwrite)
   3. Copy custom_scripts\         into the game folder (keep custom_scripts\stock\ as it is)
-  4. Copy main\*.dsr              into main\  (TDM / dom / sd / koth / sab / ctf rulesets with 5 armed
+  4. Copy main\*.dsr              into main\  (TDM / dom / sd / koth / sab / ctf / FFA rulesets with 5 armed
                                    default classes; a playlist entry "mp_dome,dom_default,1" picks one)
   5. In admin\Server.cfg:  seta sv_maxclients 14   (10 bots + room for people)
                                    seta bots_add 10       (bot count, 0..maxclients-2) - BOTS ARE OFF UNTIL YOU SET
@@ -55,6 +55,42 @@ VERIFIED LIVE (tools/bots_smoke.ps1, 3-8 minute runs, 0 GSC errors each)
   Bots kill each other (3-5 kills per bot per life), flags change hands all game, bombs get planted
   and defused, HQs get capped, grenades fly, UAVs are called, they talk.
 
+CUSTOM INFECTED (new in v0.6.0) - the stock Infected rewritten as a GSC gametype
+  The stock gametype script (maps/mp/gametypes/infect) is replaced by a 152-byte bridge that delegates
+  every stock entry point to maps/mp/infect_custom.gsc - the real gametype, no size limit. To run it:
+    * main\infect_default.dsr is shipped; pick the mode in main\default.dspl, e.g. "mp_dome,infect_default,1"
+    * every rule is a dvar in admin\Server.cfg (defaults in brackets):
+        scr_infect_custom_initial      starting infected, converted by the draft      (2; stock 1)
+        scr_infect_custom_survivorhp   survivor max health                           (100)
+        scr_infect_custom_zombiespeed  infected speed multiplier                     (1.5; stock 1.0)
+        scr_infect_custom_drafttime    seconds before the first draft               (8)
+        scr_infect_custom_zombiegun    the infected's pistol, emptied - a prop       (iw5_p99; "none" = bare hands)
+        scr_infect_custom_zombieattach its attachment                                ("none")
+        scr_infect_custom_roguegun     the last survivor is armed with this           (ac130_105mm_mp; "none" = off)
+        scr_infect_custom_rogueammo    rounds for it                                 (2)
+  What the bots do in this mode (hard-wired, it is the mode's shape):
+    * the infected never shoot - the knife is their weapon, and it KILLS (the victim goes into the
+      command: usercmd+0x20); survivors shoot (they do not knife point-blank)
+    * bots are never moved between teams mid-round (no balancing in infect)
+    * zombies run 1.5x, carry an empty pistol + a throwing knife
+  Verified live (mp_dome, 10 bots): chain conversions - an infected knifes a survivor, the converted
+  bot knifes the next one; 0 script errors over 6+ minute runs.
+
+CHANGES in v0.6.0
+  * The custom Infected gametype (see above): bridge override + infect_custom.gsc, 8 dvars.
+  * Bots in Infected: the knife kills (before: 205 swings, 0 kills - the victim was only shoved back;
+    IW5 takes the knife target from usercmd+0x20 and the stock bot path zeroes it). Survivors shoot
+    instead of knifing point-blank (before: 13 knife swings against 3 shots per survivor).
+  * The infected never fire whatever they hold; the zombie pistol's clip and reserve are emptied.
+  * No team balancing in infect - a switch there is a death + zombie respawn mid-round.
+  * In-game lag: play-time logging cut from ~34 to ~5 lines/s. Every Log() is a synchronous disk write
+    on the game thread, and the loader logged every script fetch, every far call and every bot command.
+    Diagnostics are now opt-in: set TEKNO_GSC_TRACE=1 (or TEKNO_BOT_TRACE=1) in the server's environment.
+  * Bot dispatcher: every string argument is type-checked before it is read (a non-string raised a VM
+    type error and left the interpreter cursor corrupt - the 0xc0000005 at iw5mp_server+0xDECA6 that
+    the Windows Application log shows for the "silent" server deaths).
+  * Infected speed 1.5x through the stock's movespeedscaler path (re-asserted: the stock resets it).
+
 CHANGES in v0.5.3
   * Map change by score / time limit: the endless kick/connect loop after the change is gone - the bots
     rejoin the next map and fight (verified: dome -> alpha -> dome -> alpha, 0 kicks). bots_manage counts
@@ -67,6 +103,14 @@ CHANGES in v0.5.3
     GSC_LOGLINE_ASYNC=1, it could hang a map load in tests - not understood yet).
 
 KNOWN ISSUES (honest - the full list is in the repository README, "Known limits")
+  * Infected: the infected do not throw their throwing knife (the grenade brain only throws with no
+    target in view; a zombie always has one). They knife.
+  * The "silent" server death (0xc0000005 at +0xDECA6) is fixed on a hypothesis: the type-checked
+    dispatcher reads match the crash site, and runs went from 2-4 minutes to 6+ minutes - but it has
+    not been reproduced and eliminated on purpose. If a server dies with nothing in gsc_hook.log,
+    check the Windows Application log for that offset.
+  * The AC-130 105 mm given to the last survivor was verified being fired by a bot; how it handles in
+    a human's hands (it is the gunship gun, no AC-130 camera) has not been play-tested.
   * AC130 / chopper gunner / osprey / airdrop crates / deployables are ported but were not earned in a test
     run (the default streak triple is uav, predator, helicopter - set bots_ks_streaks to try them).
   * Killcam and the waypoint editor are not ported.

@@ -210,7 +210,7 @@ Builds gsc-tool as static libraries, then `dist\d3d9.dll`. `loader\build.bat rel
 | Killstreak overrides (Predator, Pave Low) | works, tested in game |
 | **Bots — Bot Warfare ported** | connect / navigate / aim / weapons / objectives / grenades / killstreaks / chat / map rotation / browser visibility all live; war / dm / dom / sd / koth / sab / ctf on every stock and DLC map, 8-minute stress runs with 0 script errors |
 
-Current release: **v0.5.3** — see [Releases](https://github.com/S3VDITO/TeknoGSC/releases). Releases live on GitHub only; nothing versioned is stored in this repository.
+Current release: **v0.6.0** — see [Releases](https://github.com/S3VDITO/TeknoGSC/releases). Releases live on GitHub only; nothing versioned is stored in this repository.
 
 Dedicated server only. Do not put `d3d9.dll` into the game client. Back up your game folder before installing.
 

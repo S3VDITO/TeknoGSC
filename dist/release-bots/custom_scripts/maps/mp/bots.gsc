@@ -87,6 +87,10 @@ bots_init()
 
 	level thread bots_on_connected();
 	level thread bots_balance();
+	if ( level.gametype == "infect" )
+	{
+		level thread bots_infect_init();
+	}
 	level thread bots_manage();
 
 	// Bot Warfare subsystems (ported, one file each; wiring exactly as their header blocks specify)
@@ -143,6 +147,14 @@ bots_balance()
 		if ( !getdvarint( "bots_balance" ) || getdvar( "bots_team" ) == "allies" || getdvar( "bots_team" ) == "axis" )
 		{
 			continue;   // fixed teams or balancing switched off
+		}
+
+		// INFECT: the team IS the round state (allies = survivors, axis = infected). A balance switch
+		// is a death + zombie respawn mid-round, and it undoes the gametype's own conversions
+		// (seen live: "balance bot1 -> axis", seconds later "bot1 -> allies"). Never balance here.
+		if ( level.gametype == "infect" )
+		{
+			continue;
 		}
 
 		allies = bots_count( "allies" );
@@ -248,7 +260,8 @@ bots_manage()
 		over = 0;
 
 		// a fixed team: move bots that autoassigned elsewhere (one per pass: a switch respawns them)
-		if ( team == "allies" || team == "axis" )
+		// INFECT: converted bots live on axis by design - the gametype owns the teams there, never "fix" them
+		if ( ( team == "allies" || team == "axis" ) && ( !isdefined( level.bots_infect_no_teamfix ) || !level.bots_infect_no_teamfix ) )
 		{
 			for ( i = 0; i < level.players.size; i++ )
 			{
@@ -507,8 +520,16 @@ bots_input()
 
 	for ( ;; )
 	{
-		self waittill( "spawned_player" );
+		// round-start spawns (infect and the other round gametypes) happen WITHOUT the
+		// spawned_player notify: the engine spawns the client directly, so a spawned_player
+		// wait never fires and the bot stands forever. Poll: alive = in the world.
+		while ( !isalive( self ) )
+			wait 0.5;
+
 		self thread bots_think();
+
+		// one think per life; this thread ends the wait when this life ends
+		self waittill( "death" );
 	}
 }
 
@@ -1183,4 +1204,229 @@ bots_random_node()
 	}
 
 	return -1;
+}
+
+
+// ================================================================================================
+//  INFECT. The GAMETYPE lives in maps/mp/infect_custom.gsc (the bridge override
+//  custom_scripts/maps/mp/gametypes/infect.gsc -> a new script, no size limit): loadouts,
+//  starting infected, survivor HP, the final-rogue howitzer. This file keeps the BOT side only:
+//    - bots_infect_brain: infected bots chase the nearest survivor
+//    - bots_infect_extra / bots_infect_hp: STOCK-GAMETYPE FALLBACK, they run only when the
+//      bridge is not live (level.infect_custom_active unset) - otherwise two owners would
+//      double-convert
+//    - bots_aim_can_fire: the infected never shoot (the knife is their weapon)
+//    - bots_balance: never moves a bot between teams in infect (the team IS the round state)
+//  Started from bots_init when g_gametype is infect.
+//  (The old "a small custom script overflowed its variable pool" note is history: the full-size
+//  infect_custom.gsc ran clean for minutes live; the real crashes of that time were bots.gsc
+//  edits - see git 7682fd2..7142e91.)
+// ================================================================================================
+bots_infect_init()
+{
+	if ( !isdefined( level.infect_teamscores ) )
+	{
+		level.infect_teamscores = [];
+		level.infect_teamscores["axis"] = 0;
+		level.infect_teamscores["allies"] = 0;
+	}
+
+	// bots.gsc: never drag converted bots back to allies - the gametype owns the teams
+	level.bots_infect_no_teamfix = 1;
+	level.infect_extra_initial = 1;
+
+	level thread bots_infect_brain();
+
+	// GAMETYPE-OWNED while the bridge override is live: infect_custom (maps/mp/infect_custom.gsc)
+	// does the extra starting infected in its own draft and keeps survivor HP. These two are the
+	// stock-gametype fallback only - running both owners double-converted and double-counted.
+	if ( !isdefined( level.infect_custom_active ) )
+	{
+		level thread bots_infect_extra();
+		level thread bots_infect_hp();
+	}
+
+	iprintlnbold( "^1CUSTOM INFECT^7: knife+throwing knife zombies | 2 starting | 150 HP survivors" );
+}
+
+// infected carry nothing but the knife and a throwing knife (overrides the stock loadouts,
+// which the gametype script sets before we run - write order: stock first, these last)
+bots_infect_zombie_loadout( key )
+{
+	level.infect_loadouts[key]["loadoutPrimary"] = "none";
+	level.infect_loadouts[key]["loadoutPrimaryAttachment"] = "none";
+	level.infect_loadouts[key]["loadoutPrimaryAttachment2"] = "none";
+	level.infect_loadouts[key]["loadoutPrimaryBuff"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutPrimaryCamo"] = "none";
+	level.infect_loadouts[key]["loadoutPrimaryReticle"] = "none";
+	level.infect_loadouts[key]["loadoutSecondary"] = "none";
+	level.infect_loadouts[key]["loadoutSecondaryAttachment"] = "none";
+	level.infect_loadouts[key]["loadoutSecondaryAttachment2"] = "none";
+	level.infect_loadouts[key]["loadoutSecondaryBuff"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutSecondaryCamo"] = "none";
+	level.infect_loadouts[key]["loadoutSecondaryReticle"] = "none";
+	level.infect_loadouts[key]["loadoutEquipment"] = "throwingknife_mp";
+	level.infect_loadouts[key]["loadoutOffhand"] = "none";
+	level.infect_loadouts[key]["loadoutPerk1"] = "specialty_longersprint";
+	level.infect_loadouts[key]["loadoutPerk2"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutPerk3"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutDeathstreak"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutJuggernaut"] = 0;
+	level.infect_loadouts[key]["loadoutStreakType"] = "assault";
+	level.infect_loadouts[key]["loadoutKillstreak1"] = "none";
+	level.infect_loadouts[key]["loadoutKillstreak2"] = "none";
+	level.infect_loadouts[key]["loadoutKillstreak3"] = "none";
+}
+
+// INFECT brain: every infected BOT hunts the nearest living survivor. bots_objective has no
+// infect thinker (not a ported gametype), so zombies would otherwise wander the patrol randomly.
+// BW goal API: bots_set_goal pre-empts the patrol leg and bots_walk_patrol walks to it, re-pathing
+// every pass as the survivor moves. Aim/knife attack is handled by bots_target/bots_aim.
+bots_infect_brain()
+{
+	level endon( "game_ended" );
+
+	for (;;)
+	{
+		wait 2.0;
+
+		players = level.players;
+		survivors = [];
+		zombies = [];
+
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+			if ( isdefined( p ) && isalive( p ) && isdefined( p.team ) )
+			{
+				if ( p.team == "allies" )
+					survivors[survivors.size] = p;
+				else if ( p.team == "axis" && p bots_is_bot() )
+					zombies[zombies.size] = p;
+			}
+		}
+
+		if ( survivors.size == 0 || zombies.size == 0 )
+			continue;
+
+		for ( i = 0; i < zombies.size; i++ )
+		{
+			z = zombies[i];
+
+			if ( !isdefined( z.bots_spawned ) )
+				continue;
+
+			best = undefined;
+			bestd = 999999;
+			for ( k = 0; k < survivors.size; k++ )
+			{
+				d = distance( z.origin, survivors[k].origin );
+				if ( d < bestd )
+				{
+					bestd = d;
+					best = survivors[k];
+				}
+			}
+
+			if ( !isdefined( best ) )
+				continue;
+
+			// keep chasing the same target while it stays close; re-goal on target change or drift
+			if ( isdefined( z.inf_chase ) && z.inf_chase == best && distance( z.origin, best.origin ) < 400 )
+				continue;
+
+			z.inf_chase = best;
+			z maps\mp\bots_objective::bots_set_goal( best.origin, 96 );
+			bots_log( 1, "zombie " + bots_name( z ) + " hunts " + bots_name( best ) );
+		}
+	}
+}
+
+// first-spawn fix, per player on connect: spawns during prematch/grace do not raise
+// spawned_player on the player entity, so the per-bot think loop never starts (bots stand).
+// Every connect gets one full spawnplayer respawn after prematch - the same mechanics as the
+// infection conversion - which raises spawned_player and starts everything (walk, aim, fight).
+
+// stock picks exactly ONE initial infected; convert more after the draft, the exact stock
+// conversion sequence (mirrors the tail of choosefirstinfected)
+bots_infect_extra()
+{
+	level endon( "game_ended" );
+	maps\mp\_utility::gameflagwait( "prematch_done" );
+	while ( !isdefined( level.infect_chosefirstinfected ) || !level.infect_chosefirstinfected )
+		wait 0.5;
+	wait 2.0;
+
+	extra = level.infect_extra_initial;
+	while ( extra > 0 )
+	{
+		pool = [];
+		players = level.players;
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+			if ( isdefined( p ) && isalive( p ) && p.team == "allies" && !isdefined( p.isinitialinfected ) )
+				pool[pool.size] = p;
+		}
+		if ( pool.size > 0 )
+		{
+			victim = pool[randomint( pool.size )];
+			bots_infect_convert( victim );
+			extra--;
+			wait 2.0;
+		}
+		else
+			wait 1.0;
+	}
+}
+
+bots_infect_convert( p )
+{
+	p maps\mp\gametypes\_playerlogic::removefromalivecount();
+	p maps\mp\gametypes\_menus::addtoteam( "axis" );
+	p.infect_isbeingchosen = undefined;
+	p.isinitialinfected = 1;
+	level.infect_teamscores["allies"]--;
+	level.infect_teamscores["axis"]++;
+	bots_infect_updateteamscores();
+	p maps\mp\gametypes\_playerlogic::addtoalivecount();
+	p.pers["gamemodeLoadout"] = level.infect_loadouts["axis_initial"];
+	spot = spawn( "script_model", p.origin );
+	spot.angles = p.angles;
+	spot.playerspawnpos = p.origin;
+	spot.notti = 1;
+	p.setspawnpoint = spot;
+	p notify( "faux_spawn" );
+	p.faux_spawn_stance = p getstance();
+	p thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
+	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
+	iprintlnbold( "^1" + p.name + "^7 is infected!" );
+}
+
+bots_infect_updateteamscores()
+{
+	game["teamScores"]["axis"] = level.infect_teamscores["axis"];
+	setteamscore( "axis", level.infect_teamscores["axis"] );
+	game["teamScores"]["allies"] = level.infect_teamscores["allies"];
+	setteamscore( "allies", level.infect_teamscores["allies"] );
+}
+
+// survivors: juggernaut light - 150 HP
+bots_infect_hp()
+{
+	level endon( "game_ended" );
+	for (;;)
+	{
+		wait 1;
+		players = level.players;
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+			if ( isdefined( p ) && isalive( p ) && p.team == "allies" && p.maxhealth < 150 )
+			{
+				p.maxhealth = 150;
+				p.health = 150;
+			}
+		}
+	}
 }

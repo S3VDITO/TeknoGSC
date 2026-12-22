@@ -847,10 +847,41 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	nadeAimOffset = self bots_aim_nade_offset( curweap, dist );
 
+	// MELEE-ONLY BOTS (Infected zombies: knife + throwing knife, or a pistol with an empty clip).
+	// can_fire() is false for them by design (curweap "none" or 0 rounds), but they must still
+	// track the target and KNIFE it. Until this block the function returned right at the gate,
+	// so a zombie never even looked at its victim - it stood still and did nothing (live: 10
+	// knife-only bots, 0 knife attempts). Same decision as the stock one below (cone + distance
+	// + reaction time), just taken before the fire gate.
 	if ( !self bots_aim_can_fire( curweap ) )
 	{
-		self.bots_aim_diag = 1;   // no gun / empty clip
+		if ( !self.bots_aim_knifing_after && obj.trace_time > skill.reaction_time && dist < BOTS_AIM_KNIFE_DIST2 && getdvarint( "bots_play_knife" ) )
+		{
+			// no line of sight at knife range: nothing to swing at
+			if ( !no_trace_time )
+			{
+				face = target gettagorigin( bone );
+				face += aimoffset;
+				cone = self bots_aim_conedot( face, eyePos, angles );
+
+				if ( cone > BOTS_AIM_KNIFE_DOT )
+				{
+					self bots_aim_clear_after();
+					self.bots_engaged = true;
+					self thread bots_aim_knife( target );
+					return 0;
+				}
+
+				// in range but not facing yet: turn towards it so the next tick can swing
+				self.bots_engaged = true;
+				self.bots_aim_diag = 4;   // melee-only: turning onto the target
+				self thread bots_aim_lookat( face, aimspeed );
+				return 0;
+			}
+		}
+
 		self bots_aim_ads_hold( 0 );   // cannot shoot: BW walk_loop keeps walking - the view stays with the walk
+		self.bots_aim_diag = 1;   // no gun / empty clip
 		return 0;
 	}
 
@@ -886,7 +917,12 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 	conedot = self bots_aim_conedot( aimpos, eyePos, angles );
 
 	// BW: knife it when the view is on it, it is closer than the knife distance and we have reacted to it
-	if ( !self.bots_aim_knifing_after && conedot > BOTS_AIM_KNIFE_DOT && dist < BOTS_AIM_KNIFE_DIST2 && obj.trace_time > skill.reaction_time && getdvarint( "bots_play_knife" ) )
+	// INFECT: for a SURVIVOR this must not fire - the infected sprint (specialty_longersprint) and
+	// are inside 128 units all the time, so the survivors spent the round knifing instead of
+	// shooting (live: 8 survivors, 13 and 16 knife swings against 1 and 3 shots; "survivors have
+	// no guns, knives only"). A shotgun point-blank beats a knife. Only the infected knife here
+	// (their own gate is can_fire == false, see above); survivors keep shooting.
+	if ( !self bots_infect_survivor() && !self.bots_aim_knifing_after && conedot > BOTS_AIM_KNIFE_DOT && dist < BOTS_AIM_KNIFE_DIST2 && obj.trace_time > skill.reaction_time && getdvarint( "bots_play_knife" ) )
 	{
 		self bots_aim_clear_after();
 		self.bots_engaged = true;
@@ -1379,6 +1415,18 @@ bots_aim_is_sniper( weap )
 }
 
 // BW canFire()
+// INFECT roles. One place answers "who is this bot in the mode": a survivor (allies) or one of
+// the infected (axis). Outside infect nobody is either, so every infect rule below is inert.
+bots_infect_survivor()
+{
+	return ( level.gametype == "infect" && isdefined( self.team ) && self.team == "allies" );
+}
+
+bots_infect_zombie()
+{
+	return ( level.gametype == "infect" && isdefined( self.team ) && self.team == "axis" );
+}
+
 bots_aim_can_fire( curweap )
 {
 	if ( curweap == "none" )
@@ -1387,6 +1435,16 @@ bots_aim_can_fire( curweap )
 	}
 
 	if ( curweap == "riotshield_mp" )
+	{
+		return false;
+	}
+
+	// INFECT: the infected NEVER shoot - the knife is their weapon. Whatever the loadout puts in
+	// their hands (a pistol with no ammo by default), a zeroed clip is not enough on its own:
+	// the engine refills a secondary's reserve and the bot reloaded and fired anyway (live:
+	// "clip=0 stock=0" then "reload" then "fired"). With this gate false the melee branch in
+	// bots_aim_think_target() knifes the victim instead.
+	if ( self bots_infect_zombie() )
 	{
 		return false;
 	}
@@ -1818,6 +1876,12 @@ bots_aim_knife( target )
 	self.bots_aim_knifing_after = true;
 	setarchive( "printconsole", "BOTS: knife " + self.name + " -> " + target.name );
 
+	// THE VICTIM GOES INTO THE COMMAND. IW5 takes the knife's target from usercmd+0x20 (11-bit
+	// entnum, read only while the melee button is down); a "+melee" without it is a shove, not a
+	// stab - live: 205 zombie swings, 0 kills, the victim merely knocked back. The dll writes the
+	// target only while +melee is held, so name it one frame BEFORE the press. Function slot
+	// (setarchive), like every other bot op: the method path never reaches the dispatcher.
+	setarchive( "botmeleeparams", slot, target getentitynumber(), int( distance( target.origin, self.origin ) ) );
 	setarchive( "botaction", slot, "+melee" );
 	wait 0.05;
 	setarchive( "botaction", slot, "-melee" );
