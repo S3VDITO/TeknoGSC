@@ -1,0 +1,25 @@
+// Append to admin\Server.cfg (or merge). Every line is optional - without them bots are OFF (bots_add 0).
+// TeknoGSC bots (Bot Warfare port) - see dist\release-bots\README.txt
+////////////////////////////////////////////////////////////////////////////////////////////////////
+// How many bots to keep connected (0..sv_maxclients-2). 0 = no bots (the default). Change it at any
+// time from the console / RCON: raising adds one bot per second, lowering kicks the surplus.
+seta bots_add 10   // 0 = no bots
+// auto | allies | axis - the team(s) the bots join (auto = the engine's autoassign + balancing)
+seta bots_team auto
+// 1 = keep the two bot teams within one bot of each other
+seta bots_balance 1
+// seconds a new bot waits before joining a team
+seta bots_join_delay 3
+// 0 easy / 1 normal / 2 hard / 10 random per bot / 11..17 Bot Warfare's own 1..7
+seta bots_skill 1
+// 1 = bots shoot at human players too (0 = bot-vs-bot only)
+seta bots_play_against_humans 1
+// uav,predator_missile,helicopter (any three killstreakTable names), assault or support
+seta bots_ks_streaks "uav,predator_missile,helicopter"
+seta bots_ks_type assault
+// chat, grenades + fleeing from live grenades
+seta bots_main_chat 1
+seta bots_play_nade 1
+seta bots_grenade_flee 1
+// 0 lifecycle events only / 1 patrol / 2 targets / 3 diagnostics - gsc_hook.log volume!
+seta bots_debug 0

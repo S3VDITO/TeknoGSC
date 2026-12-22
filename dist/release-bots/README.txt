@@ -1,4 +1,4 @@
-TeknoGSC v0.5.1 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
+TeknoGSC v0.5.2 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
 =====================================================================
 
 WHAT THIS IS
@@ -26,9 +26,15 @@ INSTALL (dedicated server only - never put this d3d9.dll into the game client)
   4. Copy main\*.dsr              into main\  (TDM / dom / sd / koth / sab / ctf rulesets with 5 armed
                                    default classes; a playlist entry "mp_dome,dom_default,1" picks one)
   5. In admin\Server.cfg:  seta sv_maxclients 14   (10 bots + room for people)
-                                   seta bots_add 10       (bot count, 0..maxclients-2)
+                                   seta bots_add 10       (bot count, 0..maxclients-2) - BOTS ARE OFF UNTIL YOU SET
+                                                          THIS (the dll default is 0); admin\Server.cfg.bots-snippet.txt
+                                                          has every dvar with a comment (team, balance, skill, streaks...)
   6. Start with Start-Dedicated-Server-Once.bat
 
+SERVER CONFIG (admin\Server.cfg, re-readable at any time from the console / RCON)
+  bots_add N                 how many bots to keep connected; 0 = none (default). Raise -> one connect per
+                             second, lower -> the surplus is kicked. Never takes the last 2 slots.
+  bots_team auto|allies|axis team menu response (auto = autoassign + balancing); bots_balance 1 = 5v5
 DVARs (admin\Server.cfg, all optional)
   bots_add 10                 number of bots          bots_skill 1            0 easy / 1 normal / 2 hard / 10 random
   bots_play_against_humans 1  0 = bots never target a human
