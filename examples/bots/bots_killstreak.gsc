@@ -1247,6 +1247,14 @@ bots_ks_can_use()
 		return 0;
 	}
 
+	// NOT BW: on this stock engine switchtoweapon(<streak weapon>) does not switch for a test client
+	// (smoke ksdbg3: has=1, cur stays the primary, weapon_change never notified, the slot is not consumed),
+	// so a use that did not take would repeat every think tick. One attempt per streak per 10 s.
+	if ( isdefined( self.bots_ks_last_try ) && gettime() - self.bots_ks_last_try < 10000 )
+	{
+		return 0;
+	}
+
 	if ( isdefined( level.gameended ) && level.gameended )
 	{
 		return 0;
@@ -1534,6 +1542,7 @@ bots_ks_use_place( streak, ksweap )
 		return;
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
@@ -1567,11 +1576,14 @@ bots_ks_use_predator( streak, ksweap )
 		return;
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
 	self.bots_ks_rocket_before = bots_ks_rocket_keys();   // NOT BW: the missile registry before the launch (bots_ks_find_rocket)
 
-	if ( !self bots_ks_change_weapon( ksweap ) )
+	ok = self bots_ks_change_weapon( ksweap );
+
+	if ( !ok )
 	{
 		self.bots_ks_rocket_before = undefined;
 		self bots_ks_stop_moving( 0 );
@@ -1616,6 +1628,7 @@ bots_ks_use_ride( streak, ksweap )
 		directionyaw = randomint( 360 );
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
 
@@ -1648,6 +1661,7 @@ bots_ks_use_deployable( streak, ksweap )
 		return;
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
@@ -1737,6 +1751,7 @@ bots_ks_use_airdrop( streak, ksweap )
 		return;
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
 	self bots_ks_set_aim( pos );
@@ -1862,8 +1877,24 @@ bots_ks_use_simple( streak, ksweap )
 		directionyaw = randomint( 360 );
 	}
 
+	self.bots_ks_last_try = gettime();
 	self bots_ks_log( "call " + streak );
 	self bots_ks_stop_moving( 1 );
+
+	// TEMP ksdbg: the uav is the control (a plain streak, no ride gates) - its first 3 calls only
+	if ( streak == "uav" )
+	{
+		if ( !isdefined( level.bots_ks_dbg_n_uav ) )
+		{
+			level.bots_ks_dbg_n_uav = 0;
+		}
+
+		if ( level.bots_ks_dbg_n_uav < 3 )
+		{
+			level.bots_ks_dbg_n_uav++;
+			self bots_ks_dbg( streak, ksweap, self.killstreakindexweapon );
+		}
+	}
 
 	if ( self bots_ks_change_weapon( ksweap ) )
 	{
@@ -1878,6 +1909,170 @@ bots_ks_use_simple( streak, ksweap )
 	}
 
 	self bots_ks_stop_moving( 0 );
+}
+
+// ----------------------------------------------------------------------------------------------
+//  TEMPORARY ksdbg PROBE (diagnostics for the predator use; deleted or shrunk once the cause is known).
+//  One synchronous dbg0 line BEFORE the weapon switch, then threads: the engine notifies weapon_change /
+//  weapon_switch_started and the stock's using_remote / stopped_using_remote with their ms offset from the
+//  switch; the gates of the stock killstreakusepressed() one frame after weapon_change( ksweap ) (the moment
+//  the stock killstreakusewaiter runs it); usingremote transitions (50 ms poll, a line per CHANGE only);
+//  fixed samples at +0.2 / 1 / 2 / 4 / 6 s.
+// ----------------------------------------------------------------------------------------------
+
+bots_ks_dbg( streak, ksweap, slot )
+{
+	avail = "?";
+
+	if ( isdefined( self.pers ) && isdefined( self.pers[ "killstreaks" ] ) && isdefined( self.pers[ "killstreaks" ][ slot ] ) && isdefined( self.pers[ "killstreaks" ][ slot ].available ) )
+	{
+		avail = self.pers[ "killstreaks" ][ slot ].available;
+	}
+
+	// isitemunlocked / common_scripts\utility::isweaponenabled() (a method, called without self here) took the
+	// process down right after 'call uav' (smoke ksdbg2: EXIT TerminateProcess(self) code=1) - left out.
+	self bots_ks_log( "dbg0 " + streak + " w=" + ksweap + " cur=" + self getcurrentweapon() + " has=" + self hasweapon( ksweap ) + " ground=" + ( self isonground() ) + " idx=" + self.killstreakindexweapon + " avail=" + avail );
+	self thread bots_ks_dbg_probe( streak, ksweap, slot, gettime() );
+}
+
+bots_ks_dbg_probe( streak, ksweap, slot, t0 )
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	self endon( "spawned_player" );
+
+	box = spawnstruct();
+	self thread bots_ks_dbg_ev( box, "weapon_change", t0, ksweap );
+	self thread bots_ks_dbg_ev( box, "weapon_switch_started", t0, ksweap );
+	self thread bots_ks_dbg_ev( box, "using_remote", t0, ksweap );
+	self thread bots_ks_dbg_ev( box, "stopped_using_remote", t0, ksweap );
+	self thread bots_ks_dbg_remote( box, t0 );
+
+	wait 0.2;
+	self bots_ks_log( "dbg +200ms cur=" + self getcurrentweapon() + " ground=" + ( self isonground() ) );
+	wait 0.8;
+	self bots_ks_log( "dbg +1s cur=" + self getcurrentweapon() + " remote=" + isdefined( self.usingremote ) + " avail=" + self bots_ks_dbg_avail( slot ) + " rockets=" + bots_ks_dbg_rockets() );
+	wait 1;
+	self bots_ks_log( "dbg +2s cur=" + self getcurrentweapon() + " remote=" + isdefined( self.usingremote ) + " avail=" + self bots_ks_dbg_avail( slot ) + " rockets=" + bots_ks_dbg_rockets() );
+	wait 2;
+	self bots_ks_log( "dbg +4s cur=" + self getcurrentweapon() + " remote=" + isdefined( self.usingremote ) + " avail=" + self bots_ks_dbg_avail( slot ) + " rockets=" + bots_ks_dbg_rockets() );
+	wait 2;
+	self bots_ks_log( "dbg +6s cur=" + self getcurrentweapon() + " remote=" + isdefined( self.usingremote ) + " avail=" + self bots_ks_dbg_avail( slot ) + " rockets=" + bots_ks_dbg_rockets() );
+	box notify( "die" );
+}
+
+bots_ks_dbg_ev( box, ev, t0, ksweap )
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	self endon( "spawned_player" );
+	box endon( "die" );
+
+	for ( ;; )
+	{
+		self waittill( ev, w );
+
+		if ( !isdefined( w ) )
+		{
+			w = "-";
+		}
+
+		self bots_ks_log( "dbg ev +" + ( gettime() - t0 ) + "ms " + ev + " " + w );
+
+		if ( ev == "weapon_change" && w == ksweap )
+		{
+			// the stock killstreakusewaiter: waittillframeend, then killstreakusepressed() reads its gates
+			waittillframeend;
+			self bots_ks_dbg_gates( t0 );
+		}
+	}
+}
+
+bots_ks_dbg_gates( t0 )
+{
+	emp = 0;
+
+	if ( level.teambased && isdefined( level.teamemped ) && isdefined( self.team ) && isdefined( level.teamemped[ self.team ] ) )
+	{
+		emp = level.teamemped[ self.team ];
+	}
+
+	last = 0;
+
+	if ( isdefined( self.laststand ) && self.laststand )
+	{
+		last = 1;
+	}
+
+	nuked = 0;
+
+	if ( isdefined( self.nuked ) && self.nuked )
+	{
+		nuked = 1;
+	}
+
+	self bots_ks_log( "dbg gates +" + ( gettime() - t0 ) + "ms alive=" + isalive( self ) + " ground=" + ( self isonground() ) + " turret=" + ( self isusingturret() ) + " remote=" + isdefined( self.usingremote ) + " sel=" + isdefined( self.selectinglocation ) + " last=" + last + " emp=" + emp + " nuked=" + nuked + " civ=" + isdefined( level.civilianjetflyby ) + " ladder=" + ( self isonladder() ) + " mantle=" + ( self ismantling() ) + " changing=" + isdefined( self.changingweapon ) + " cur=" + self getcurrentweapon() + " idx=" + self.killstreakindexweapon );
+}
+
+bots_ks_dbg_remote( box, t0 )
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	self endon( "spawned_player" );
+	box endon( "die" );
+
+	last = -1;
+
+	for ( ;; )
+	{
+		cur = isdefined( self.usingremote );
+
+		if ( cur != last )
+		{
+			last = cur;
+			name = "";
+
+			if ( cur )
+			{
+				name = " " + self.usingremote;
+			}
+
+			self bots_ks_log( "dbg remote +" + ( gettime() - t0 ) + "ms " + cur + name );
+		}
+
+		wait 0.05;
+	}
+}
+
+bots_ks_dbg_avail( slot )
+{
+	if ( isdefined( self.pers ) && isdefined( self.pers[ "killstreaks" ] ) && isdefined( self.pers[ "killstreaks" ][ slot ] ) && isdefined( self.pers[ "killstreaks" ][ slot ].available ) )
+	{
+		return self.pers[ "killstreaks" ][ slot ].available;
+	}
+
+	return "?";
+}
+
+bots_ks_dbg_rockets()
+{
+	if ( !isdefined( level.rockets ) )
+	{
+		return "undef";
+	}
+
+	keys = getarraykeys( level.rockets );
+	n = 0;
+
+	for ( i = 0; i < keys.size; i++ )
+	{
+		if ( isdefined( level.rockets[ keys[ i ] ] ) )
+		{
+			n++;
+		}
+	}
+
+	return "" + n + "/" + keys.size;
 }
 
 // ----------------------------------------------------------------------------------------------
