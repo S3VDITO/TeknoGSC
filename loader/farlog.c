@@ -20,8 +20,10 @@ static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
     // Cheap ring of the last 8 (script, func, codeptr) so the failing one is the last logged.
     static LONG last[8][3]; static LONG idx = 0;
     last[idx & 7][0] = scriptObj; last[idx & 7][1] = nameId; last[idx & 7][2] = (LONG)codeptr; idx++;
-    if ((ULONG_PTR)codeptr >= 0x22C80000 && (ULONG_PTR)codeptr < 0x23000000)
-        Log("farfn(OURS): scriptId=%d funcId=%d codeptr=0x%p", scriptObj, nameId, codeptr);
+    // The per-call Log() is gone: this hook runs on EVERY far call (every maps\mp\x::y() in GSC,
+    // hundreds of times a frame with 10 bots) and Log() is a synchronous WriteFile on the game
+    // thread - it was the single biggest source of in-game lag. The ring stays: it costs nothing
+    // and a Com_Error dump still names the last 8 far calls.
     return ((int (__cdecl *)(int, int, void*))g_stub)(scriptObj, nameId, codeptr);
 }
 

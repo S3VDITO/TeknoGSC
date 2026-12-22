@@ -180,6 +180,18 @@ static void NoteProgress(void) { InterlockedIncrement(&g_progress); g_progressTi
 static void Log(const char* fmt, ...)
 {
     if (g_log == INVALID_HANDLE_VALUE) return;
+    // PLAY vs TRACE. Log() is a synchronous WriteFile on the calling (game) thread; the loader's
+    // diagnostics (every script fetch, every far call, every bot dispatcher call) added up to
+    // hundreds of writes a second with 10 bots - the in-game lag a player reported. The prefixes
+    // below are the diagnostic lines; they are written only with TEKNO_GSC_TRACE=1 in the server's
+    // environment. Everything else - [GSC] load lines, "gsc: BOTS:" lifecycle, errors, crashes -
+    // is always written.
+    static int s_trace = -1;
+    if (s_trace < 0) s_trace = GetEnvironmentVariableA("TEKNO_GSC_TRACE", NULL, 0) > 0;
+    if (!s_trace && fmt && ( !strncmp(fmt, "fetch", 5) || !strncmp(fmt, "hotload:", 8) || !strncmp(fmt, "template header", 15)
+         || !strncmp(fmt, "farfn", 5) || !strncmp(fmt, "scriptid:", 9) || !strncmp(fmt, "ready:", 6) || !strncmp(fmt, "readraw:", 8)
+         || !strncmp(fmt, "waypoints:", 10) || !strncmp(fmt, "botcmd: INPUT", 13) || !strncmp(fmt, "botcmd: DISPATCH", 16) || !strncmp(fmt, "botcmd: op=", 11) ) )
+        return;
     LogLockInit();
     char buf[640]; int n = 0;
     if (TryEnterCriticalSection(&g_logLock))

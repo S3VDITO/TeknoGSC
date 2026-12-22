@@ -96,14 +96,15 @@ custom_scripts/maps/mp/gametypes/infect.gsc   <- 152-byte bridge: every stock en
 custom_scripts/maps/mp/infect_custom.gsc      <- the actual gametype, your rules, no limit
 ```
 
-Our live server runs exactly this: **zombies with an empty pistol + throwing knife (they knife, never shoot), 2 starting infected, 150 HP survivors, and the last survivor is armed with an AC-130 105 mm howitzer** — playable together with the bots (they join the mode natively). The stock decompiled sources this is built from: [S3VDITO/iw5-scripts](https://github.com/S3VDITO/iw5-scripts) (our fork of the full IW5 script dump — every gametype and system script, decompiled by gsc-tool).
+Our live server runs exactly this: **zombies with an empty pistol + throwing knife (they knife, never shoot) running 1.5x speed, 2 starting infected, 100 HP survivors, and the last survivor is armed with an AC-130 105 mm howitzer** — playable together with the bots (they join the mode natively). The stock decompiled sources this is built from: [S3VDITO/iw5-scripts](https://github.com/S3VDITO/iw5-scripts) (our fork of the full IW5 script dump — every gametype and system script, decompiled by gsc-tool).
 
 Every rule is a dvar in `admin/Server.cfg` — no rebuild:
 
 | dvar | what | default | stock |
 |---|---|---|---|
 | `scr_infect_custom_initial` | starting infected (the draft converts this many) | 2 | 1 |
-| `scr_infect_custom_survivorhp` | survivor max health | 150 | 100 |
+| `scr_infect_custom_survivorhp` | survivor max health | 100 | 100 |
+| `scr_infect_custom_zombiespeed` | infected speed multiplier | 1.5 | 1.0 |
 | `scr_infect_custom_drafttime` | seconds before the first draft | 8 | 8 |
 | `scr_infect_custom_zombiegun` | the zombie's pistol (secondary slot, emptied) | `iw5_p99` | `iw5_fmg9` |
 | `scr_infect_custom_zombieattach` | its attachment | `none` | — |

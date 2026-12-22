@@ -37,6 +37,13 @@ typedef void* (__cdecl *Scr_GetEntityFn)(int param);       // returns gentity_t*
 #define Scr_GetEntity(p) ((Scr_GetEntityFn)0x4A6750)(p)
 #define SCR_GET_TYPE(p) ((int (__cdecl *)(int))0x4DE060)(p)
 // GSC ints (type 6) and floats (type 5) alike - the script passes plain literals to botangles
+// TYPE-SAFE string read. Scr_GetString on a non-string raises a VM type error -> longjmp -> the
+// VM cursor is left corrupted -> AV on the next opcode fetch at 0x4DECA6 ("movzx eax, byte [esi]"),
+// which is the 0xc0000005 the Windows Application log recorded for every "silent" server death
+// tonight (00:31:56 on a human player's round, 00:16:31, 00:00:09). GSC builds log lines as
+// "text" + expr and a single undefined/entity in expr yields a non-string value. Every string
+// argument of the dispatcher goes through this: type 2 = string, anything else reads as NULL.
+static const char* Scr_Str(int p) { return SCR_GET_TYPE(p) == 2 ? ((Scr_GetStringFn)0x4DDB70)(p) : NULL; }
 static float Scr_Num(int p) { int t = SCR_GET_TYPE(p); if (t == 5) return ((Scr_GetFloatFn)0x4DD930)(p); if (t == 6) return (float)((Scr_GetIntFn)0x4DD7B0)(p); return 0.0f; }
 
 typedef struct {
@@ -567,13 +574,18 @@ static void __cdecl GscBotDispatch(void)
     }
     const char* op = Scr_GetString(0);
     // first method/function calls ever: logged unconditionally, so a dead slot is visible immediately
-    { static LONG s_first = 0; LONG k = InterlockedIncrement(&s_first); if (k <= 3) Log("botcmd: DISPATCH#%ld op='%s' np=%d self=%d", k, op, np, SelfNum()); }
+    // per-call tracing is OPT-IN (TEKNO_BOT_TRACE=1): every Log() is a synchronous WriteFile on
+    // the game thread under g_lock, and at 10 bots x 20 Hz the dispatcher logging alone was
+    // hundreds of disk writes a second - the in-game lag a player reported. Play gets errors and
+    // lifecycle lines only.
+    static int s_trace = -1; if (s_trace < 0) s_trace = GetEnvironmentVariableA("TEKNO_BOT_TRACE", NULL, 0) > 0;
+    if (s_trace) { static LONG s_first = 0; LONG k = InterlockedIncrement(&s_first); if (k <= 3) Log("botcmd: DISPATCH#%ld op='%s' np=%d self=%d", k, op, np, SelfNum()); }
     // Input ops are the proof that botmovement/botangles reach the dll: log the first 40 of each
     // regardless of the generic 400-call budget (printconsole from the GSC scripts eats that).
     static LONG s_inLogs = 0;
-    if (g_logCalls < 60) { g_logCalls++; Log("botcmd: op='%s' np=%d", op, np); }   // 60, not 400: the budget was eaten by botmovement within a second
+    if (s_trace && g_logCalls < 60) { g_logCalls++; Log("botcmd: op='%s' np=%d", op, np); }   // 60, not 400: the budget was eaten by botmovement within a second
     else if (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction"))
-    { if (InterlockedIncrement(&s_inLogs) <= 40) Log("botcmd: INPUT op='%s' np=%d self=%d", op, np, SelfNum()); }
+    { if (s_trace && InterlockedIncrement(&s_inLogs) <= 40) Log("botcmd: INPUT op='%s' np=%d self=%d", op, np, SelfNum()); }
     if (!_stricmp(op, "printconsole") && np >= 2)
     {
         // the message must be a string; "text" + int in GSC yields a non-string value and
@@ -607,7 +619,7 @@ static void __cdecl GscBotDispatch(void)
             BotCmd* c = &g_cmd[sn]; c->active = 1;
             if (!_stricmp(op, "botmovement") && np >= 4) { c->forward = Scr_GetInt(2); c->right = Scr_GetInt(3); }
             else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
-            else if (!_stricmp(op, "botaction") && np >= 3) ApplyAction(c, Scr_GetString(2));
+            else if (!_stricmp(op, "botaction") && np >= 3) { const char* a = Scr_Str(2); if (a) ApplyAction(c, a); }
             else if (!_stricmp(op, "botweapon")) RequestWeapon(c, sn, (np >= 3 && SCR_GET_TYPE(2) == 2) ? Scr_GetString(2) : NULL);   /* 2 = string */
             else if (!_stricmp(op, "botstop"))
             {
@@ -617,7 +629,7 @@ static void __cdecl GscBotDispatch(void)
                 BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
                 if (gc) { }   // (buttons live in the cmd we rebuild every frame; botstop flips active=0)
             }
-            { static LONG s_fn = 0; if (InterlockedIncrement(&s_fn) <= 12) Log("botcmd: INPUT(fn) op='%s' slot=%d fwd=%d yaw=%d", op, sn, c->forward, c->yaw); }
+            { static LONG s_fn = 0; if (s_trace && InterlockedIncrement(&s_fn) <= 12) Log("botcmd: INPUT(fn) op='%s' slot=%d fwd=%d yaw=%d", op, sn, c->forward, c->yaw); }
         }
         Scr_AddUndefined(); return;
     }
@@ -635,15 +647,15 @@ static void __cdecl GscBotDispatch(void)
     // of -344 bytes" (-339 on war), server dead, on the 10th bot every time. Track whether a
     // path pushed a value; push undefined when none did.
     int pushed = 0;
-    if (!_stricmp(op, "botaction") && np >= 2) { ApplyAction(c, Scr_GetString(1)); c->active = 1; }
+    if (!_stricmp(op, "botaction") && np >= 2) { const char* a = Scr_Str(1); if (a) ApplyAction(c, a); c->active = 1; }
     else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
-    else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_GetFloat(1); c->yaw = (int)Scr_GetFloat(2); c->roll = (int)Scr_GetFloat(3); }
+    else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_Num(1); c->yaw = (int)Scr_Num(2); c->roll = (int)Scr_Num(3); }
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }
     else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(1); c->meleeDist = Scr_GetInt(2); }
     else if (!_stricmp(op, "botweapon")) RequestWeapon(c, n, (np >= 2 && SCR_GET_TYPE(1) == 2) ? Scr_GetString(1) : NULL);   /* 2 = string */
     else if (!_stricmp(op, "botisclientvisible")) { Scr_AddInt(1); pushed = 1; }
-    else if (!_stricmp(op, "printconsole") && np >= 2) { Log("gsc: %s", Scr_GetString(1)); }
+    else if (!_stricmp(op, "printconsole") && np >= 2) { const char* m = Scr_Str(1); if (m) Log("gsc: %s", m); }
     else if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); pushed = 1; }
     else if (!_stricmp(op, "fileread")) { Scr_AddUndefined(); pushed = 1; }
     if (!pushed) Scr_AddUndefined();

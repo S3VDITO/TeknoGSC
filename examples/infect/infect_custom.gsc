@@ -8,7 +8,8 @@
 //
 // Customs (all behind dvars, set them in admin/Server.cfg, defaults = the proven live state):
 //   scr_infect_custom_initial    starting infected count        (default 2, stock: 1)
-//   scr_infect_custom_survivorhp survivor max health            (default 150, stock: 100)
+//   scr_infect_custom_survivorhp survivor max health            (default 100)
+//   scr_infect_custom_zombiespeed infected speed multiplier        (default 1.5, stock 1.0)
 //   scr_infect_custom_drafttime  seconds before the first draft (default 8,  stock: 8)
 // Zombie loadout is knife + throwing knife (stock: FMG9), set natively in
 // infc_setspecialloadouts - no timing race with the draft anymore.
@@ -58,14 +59,50 @@ infc_cfg_survivorhp()
 	var_0 = getdvar( "scr_infect_custom_survivorhp" );
 
 	if ( var_0 == "" )
-		return 150;
+		return 100;
 
 	var_1 = int( var_0 );
 
 	if ( var_1 < 1 )
-		return 150;
+		return 100;
 
 	return var_1;
+}
+
+// CUSTOM: the infected run 1.5x. Applied through the stock's own path: self.movespeedscaler
+// (what maps\mp\gametypes\_weapons::updatemovespeedscale multiplies into setmovespeedscale).
+// The stock resets the scaler to 1 on connect, on spawn and at the end of a stagger
+// (_playerlogic 467/996, _damage 1702), so it is set after every infected spawn and re-asserted
+// by a 1 s loop (same shape as infc_hp_loop). scr_infect_custom_zombiespeed = the multiplier.
+infc_cfg_zombiespeed()
+{
+	var_0 = getdvarfloat( "scr_infect_custom_zombiespeed" );
+
+	if ( var_0 <= 0 )
+		return 1.5;
+
+	return var_0;
+}
+
+infc_zombie_speed()
+{
+	self endon( "disconnect" );
+
+	for ( var_0 = 0; var_0 < 40; var_0++ )
+	{
+		wait 0.05;
+
+		// let the engine finish its own spawn bookkeeping (it sets movespeedscaler = 1 there)
+		if ( var_0 < 6 )
+			continue;
+
+		if ( !isdefined( self.team ) || self.team != "axis" )
+			return;
+
+		self.movespeedscaler = infc_cfg_zombiespeed();
+		maps\mp\gametypes\_weapons::updatemovespeedscale();
+		return;
+	}
 }
 
 infc_cfg_drafttime()
@@ -370,6 +407,7 @@ infc_choosefirstinfected()
 	var_0.faux_spawn_stance = var_0 getstance();
 	var_0 thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
 	var_0 thread infc_empty_zombie_clip();
+	var_0 thread infc_zombie_speed();
 	thread maps\mp\_utility::teamplayercardsplash( "callout_first_mercenary", var_0 );
 	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
 
@@ -524,6 +562,7 @@ infc_convert( var_0 )
 	var_0.faux_spawn_stance = var_0 getstance();
 	var_0 thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
 	var_0 thread infc_empty_zombie_clip();
+	var_0 thread infc_zombie_speed();
 	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
 	iprintlnbold( "^1" + var_0.name + "^7 is infected!" );
 
@@ -583,6 +622,7 @@ infc_setinitialtonormalinfected()
 	self.faux_spawn_stance = self getstance();
 	thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
 	self thread infc_empty_zombie_clip();
+	self thread infc_zombie_speed();
 }
 
 infc_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 )
@@ -731,7 +771,7 @@ infc_updateteamscores()
 // custom layer
 // ================================================================================================
 
-// survivors: juggernaut light - the configured HP (default 150), belt-and-suspenders: set at
+// survivors: the configured HP (default 100 = stock), belt-and-suspenders: set at spawn and
 // spawn (infc_onspawnplayer) and kept topped by this 1 s loop, because the engine's spawn
 // internals may run after the callback (the same reason bots.gsc's loop existed)
 infc_hp_loop()
@@ -752,6 +792,19 @@ infc_hp_loop()
 			{
 				var_1.maxhealth = var_0;
 				var_1.health = var_0;
+			}
+
+			// the infected's speed, re-asserted: the stock resets movespeedscaler to 1 on spawn,
+			// connect and at the end of a stagger
+			if ( isdefined( var_1 ) && isalive( var_1 ) && isdefined( var_1.team ) && var_1.team == "axis" )
+			{
+				var_2 = infc_cfg_zombiespeed();
+
+				if ( var_1.movespeedscaler != var_2 )
+				{
+					var_1.movespeedscaler = var_2;
+					var_1 maps\mp\gametypes\_weapons::updatemovespeedscale();
+				}
 			}
 		}
 	}
