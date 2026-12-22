@@ -1,43 +1,53 @@
-TeknoGSC v0.4.0 - BOTS preview (10 Bot Warfare-style bots on TeknoMW3 dedicated)
-==============================================================================
+TeknoGSC v0.5.0 - BOTS: Bot Warfare ported to TeknoMW3 dedicated
+=====================================================================
 
 WHAT THIS IS
-  10 test clients that the dll connects itself (no InfinityScript plugin, no Bot Warfare files),
-  joined 5 vs 5 by one GSC script, armed, walking the mp_dome waypoint graph (Bot Warfare's A*),
-  picking targets, aiming and shooting each other. A human on the server is NOT targeted (dev mode).
-  This is a PREVIEW: see KNOWN ISSUES before you run it anywhere serious.
+  10 test clients that the dll connects itself (no InfinityScript plugin), joined 5 vs 5, with real
+  classes (primary, pistol, perks, a frag and a smoke), driven by a port of ineedbots' Bot Warfare
+  for IW5 (https://github.com/ineedbots/iw5_bot_warfare - INeedGames / ineedbots, used with credit):
+    * aim + 7 skill presets          bots_skill 0 easy / 1 normal / 2 hard / 10 random / 11..17 BW 1..7
+    * weapon handling                fire discipline, reload, ADS, knife, sprint, semi-auto taps
+    * objectives                     dom (cap / defend), sd (get bomb, escort, plant, defuse, guard),
+                                     hq / koth (cap / defend), camp / follow on every gametype
+    * grenades                       cooked frag at the last seen position, blind throws from grenade
+                                     waypoints, throw-back; bots_grenade_flee 1 = run from a live grenade
+    * chat                           quickmessages on kill / death / grenade / stuck (bots_main_chat)
+    * waypoints for 36 stock + DLC maps (the loader writes a per-map selector script itself)
+  Bots fight bots AND humans (bots_play_against_humans 1).
 
 INSTALL (dedicated server only - never put this d3d9.dll into the game client)
   1. Back up your game folder.
-  2. Copy d3d9.dll              next to iw5mp_server.exe (overwrite)
-  3. Copy custom_scripts\        into the game folder (keep custom_scripts\stock\ as it is)
-  4. Copy main\TDM_default.dsr   into main\   (5 armed default classes; without it the bots
-                                              spawn with empty hands)
+  2. Copy d3d9.dll               next to iw5mp_server.exe (overwrite)
+  3. Copy custom_scripts\         into the game folder (keep custom_scripts\stock\ as it is)
+  4. Copy main\*.dsr              into main\  (TDM / dom / sd / koth / sab / ctf rulesets with 5 armed
+                                   default classes; a playlist entry "mp_dome,dom_default,1" picks one)
   5. In admin\Server.cfg:  seta sv_maxclients 14   (10 bots + room for people)
-  6. Start with Start-Dedicated-Server-Once.bat  (the stock bat's "goto SV" loop relaunches the
-     server on every exit and floods instances)
+                                   seta bots_add 10       (bot count, 0..maxclients-2)
+  6. Start with Start-Dedicated-Server-Once.bat
 
-  The console / gsc_hook.log shows, per bot:  [GSC] loaded maps/mp/bots ...  then
-     BOTS: join bot1 (team autoassign) / (custom2) ...  BOTS: spawn bot1 team=allies class=custom2
-     BOTS: target bot3 -> bot7 ...  BOTS: DEATH bot7 ...
+DVARs (admin\Server.cfg, all optional)
+  bots_add 10                 number of bots          bots_skill 1            0 easy / 1 normal / 2 hard / 10 random
+  bots_play_against_humans 1  0 = bots never target a human
+  bots_main_chat 1            chat                    bots_grenade_flee 1    run from live grenades
+  bots_debug 0                0 lifecycle / 1 patrol / 2 targets / 3 diagnostics (gsc_hook.log volume!)
 
-WHAT WORKS (verified live, war on mp_dome, with a human on the server)
-  * 10 bots connect, join 5/5, get real classes (m4 / ak47 / scar / mp5 / m16 + pistol + perks)
-  * patrol node by node (Bot Warfare graph, A*, stuck + mantle handling)
-  * target selection (FOV cone, line of sight, reaction time, memory), smooth aim, fire -> bots die
-  * killable, visible on the minimap; 0 GSC errors; gsc_hook.log rotates at 64 MB
+LOG (gsc_hook.log):  BOTS: waypoints mp_dome 209 nodes ... BOTS: spawn bot1 ... BOTS: fired bot3 #1 ...
+  BOTS: dom flags allies-axis 1-2 ... BOTS: obj bot4 sd planting _b ... BOTS: chat bot2 ...
 
-KNOWN ISSUES (honest list - details in docs/BOTS_BUGLOG.md in the repo)
-  * After a map_restart / map change the bots sit in Spectators and do not rejoin. Restart the
-    server for now.
-  * Only mp_dome has waypoints (Bot Warfare ships wps_<map>.gsc per map - copy the ones you need
-    into custom_scripts\maps\mp\<map>\ and add a load line in bots.gsc).
-  * A human joining during the first ~15 s (while the bots connect) may be kicked once with a
-    "connect" error - join again. Under investigation (no drop was captured yet).
-  * The server browser may not count the bots (0/14). Under investigation.
+VERIFIED LIVE (tools/bots_smoke.ps1, 3-4 minute runs, 0 GSC errors each)
+  war  mp_dome / mp_alpha / mp_hardhat      dom  mp_dome / mp_seatown     dm  mp_village
+  sd   mp_underground                        koth mp_carbon
+  Bots kill each other (3-4 kills per bot per 4 min), flags change hands all game, bombs get planted
+  and defused, HQs get capped, grenades fly, they talk.
+
+KNOWN ISSUES (honest - details in docs/BOTS_BUGLOG.md in the repo)
+  * A map CHANGE inside one server process crashes the loader on the second map load. Run ONE map
+    per process (a playlist with several entries will do that at the timelimit): restart the server.
+  * Killstreaks (predator / AC130 / osprey steering), killcam and the waypoint editor are not ported.
   * ~1 in 5 starts dies at "Starting Server" with eip=00593D33 - an engine bug (null UI dvar),
     happens with the stock d3d9.dll too. Start again.
-  * Bots do not shoot at a human on purpose (dev mode), do not use grenades, killstreaks or
-    objectives. The ported Bot Warfare modules for those exist in the repo but are not wired in.
-
-License: GPL-3.0 (in-process compiler: xensik's gsc-tool, GPL-3.0).
+  * A human joining during the first ~15 s (while the bots connect) may be kicked once - join again.
+  * The server browser may not count the bots (0/14).
+  * Waypoint quality per map is upstream Bot Warfare data, unverified in game on most maps.
+  * If you edit the include graph of the scripts, delete custom_scripts\.cache\ (a stale cache made
+    the loader build every waypoint file at once - "exceeded maximum number of child1 script variables").
