@@ -443,6 +443,67 @@ infc_empty_zombie_clip()
 	}
 }
 
+// CUSTOM: "last rogue" reward - the last survivor is handed the AC-130 105 mm howitzer for the
+// rest of the round. Deliberately NOT the stock killstreak flow (_ac130.gsc links the player to
+// the plane, thermal vision, a timer menu and four threads) - just the gun in hand. It is
+// precached on every map by _killstreaks::init -> _ac130::init, so handing it out is safe.
+// scr_infect_custom_roguegun   weapon name (default ac130_105mm_mp, "none" = off)
+// scr_infect_custom_rogueammo rounds (default 2 - a last stand, not unlimited; stock gives 9999)
+// The gun is taken away in infc_onplayerkilled when the holder is converted: a zombie must not
+// walk around with a howitzer.
+infc_cfg_roguegun()
+{
+	var_0 = getdvar( "scr_infect_custom_roguegun" );
+
+	if ( var_0 == "" )
+		return "ac130_105mm_mp";
+
+	return var_0;
+}
+
+infc_cfg_rogueammo()
+{
+	var_0 = getdvarint( "scr_infect_custom_rogueammo" );
+
+	if ( var_0 <= 0 )
+		return 2;
+
+	return var_0;
+}
+
+infc_last_rogue_reward()
+{
+	self endon( "disconnect" );
+	self endon( "death" );
+
+	var_0 = infc_cfg_roguegun();
+
+	if ( var_0 == "none" )
+		return;
+
+	if ( isdefined( self.infc_rogue_gun ) )
+		return;   // already armed (a reconnecting last survivor)
+
+	self.infc_rogue_gun = var_0;
+	self maps\mp\_utility::_giveweapon( var_0 );
+	self setweaponammoclip( var_0, infc_cfg_rogueammo() );
+	self setweaponammostock( var_0, 0 );   // the rounds are the limit: no reserve
+	self switchtoweapon( var_0 );
+	iprintlnbold( "^1" + self.name + " ^7is the FINAL ROGUE - armed with the 105 mm!" );
+	setarchive( "printconsole", "INFECT: final rogue " + self.name + " gun=" + var_0 + " clip=" + ( self getweaponammoclip( var_0 ) ) );
+}
+
+infc_take_rogue_gun()
+{
+	if ( !isdefined( self.infc_rogue_gun ) )
+		return;
+
+	var_0 = self.infc_rogue_gun;
+	self.infc_rogue_gun = undefined;
+	self takeweapon( var_0 );
+	setarchive( "printconsole", "INFECT: final rogue gun taken from " + self.name );
+}
+
 infc_convert( var_0 )
 {
 	var_0 maps\mp\gametypes\_playerlogic::removefromalivecount();
@@ -465,6 +526,31 @@ infc_convert( var_0 )
 	var_0 thread infc_empty_zombie_clip();
 	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
 	iprintlnbold( "^1" + var_0.name + "^7 is infected!" );
+
+	// CUSTOM: the stock only arms the final rogue in onplayerkilled, so a draft that leaves ONE
+	// survivor (scr_infect_custom_initial = players - 1) never armed him. Check here too.
+	infc_arm_final_rogue();
+}
+
+// The last living survivor gets the 105 mm (see infc_last_rogue_reward). Called from every
+// path that lowers the survivor count; safe to call when the count is not 1 yet.
+infc_arm_final_rogue( var_9 )
+{
+	// optional delay: onplayerkilled runs while the victim is still being moved to axis
+	if ( isdefined( var_9 ) && var_9 > 0 )
+		wait var_9;
+
+	if ( level.infect_teamscores["allies"] != 1 )
+		return;
+
+	foreach ( var_0 in level.players )
+	{
+		if ( isdefined( var_0 ) && var_0.team == "allies" && isalive( var_0 ) )
+		{
+			var_0 thread infc_last_rogue_reward();
+			return;
+		}
+	}
 }
 
 infc_setinitialtonormalinfected()
@@ -504,6 +590,7 @@ infc_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var
 	if ( isdefined( var_1 ) && isplayer( var_1 ) && var_1 != self && self.team == "allies" && self.team != var_1.team )
 	{
 		self.addtoteam = "axis";
+		self infc_take_rogue_gun();   // CUSTOM: the howitzer dies with the survivor's life, not with the round
 		level.infect_teamscores["allies"]--;
 		level.infect_teamscores["axis"]++;
 		infc_updateteamscores();
@@ -539,7 +626,8 @@ infc_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var
 
 			foreach ( var_11 in level.players )
 			{
-				if ( var_11.team == "allies" && var_11 != self )
+				// isalive: a dead-but-not-respawned ally must not receive the reward
+				if ( var_11.team == "allies" && var_11 != self && isalive( var_11 ) )
 				{
 					var_11 thread maps\mp\gametypes\_rank::xpeventpopup( &"SPLASHES_FINAL_ROGUE" );
 					maps\mp\gametypes\_gamescore::giveplayerscore( "final_rogue", var_11, undefined, 1 );
@@ -548,6 +636,8 @@ infc_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var
 					break;
 				}
 			}
+
+			thread infc_arm_final_rogue( 0.2 );   // CUSTOM: the 105 mm for the last one standing (next frame: the killer's gun is still hot here)
 		}
 		else if ( level.infect_teamscores["allies"] == 0 )
 		{
