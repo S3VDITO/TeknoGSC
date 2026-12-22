@@ -1876,6 +1876,12 @@ bots_aim_knife( target )
 	self.bots_aim_knifing_after = true;
 	setarchive( "printconsole", "BOTS: knife " + self.name + " -> " + target.name );
 
+	// THE VICTIM GOES INTO THE COMMAND. IW5 takes the knife's target from usercmd+0x20 (11-bit
+	// entnum, read only while the melee button is down); a "+melee" without it is a shove, not a
+	// stab - live: 205 zombie swings, 0 kills, the victim merely knocked back. The dll writes the
+	// target only while +melee is held, so name it one frame BEFORE the press. Function slot
+	// (setarchive), like every other bot op: the method path never reaches the dispatcher.
+	setarchive( "botmeleeparams", slot, target getentitynumber(), int( distance( target.origin, self.origin ) ) );
 	setarchive( "botaction", slot, "+melee" );
 	wait 0.05;
 	setarchive( "botaction", slot, "-melee" );

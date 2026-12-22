@@ -399,6 +399,15 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         // which only the script's "+sprint" sets. The old "0x8000 while a human holds W" note was
         // 0x8000 = the tactical-grenade button (0x42BA80), nothing to do with movement.
         *(int*)(u + UC_BUTTONS) |= buttons;
+        // MELEE TARGET. IW5 reads the knife's victim from cmd+0x20 (11-bit entnum, only when
+        // buttons & 4 = BTN_MELEE: 0x4D0486; the client fills it from ps+0x4E4), and the stock
+        // SV_BotUsercmd memsets it to 0 (0x4EC60A). A +melee with target 0 is a shove, not a stab:
+        // live, 205 zombie knife swings and not one kill - the victim was pushed back and the zombie
+        // shot. c->meleeTarget is set by setarchive("botmeleeparams", slot, entnum, dist) a frame
+        // before "+melee"; it is written only while the melee bit is down, so a stale value can
+        // never leak into a normal frame.
+        if ((buttons & BTN_MELEE) && c->meleeTarget > 0)
+            *(unsigned short*)(u + 0x20) = (unsigned short)(c->meleeTarget & 0x7FF);
         // pulse verbs (jump / crouch toggle) live for exactly this one pass
         if (c->pulse) { c->buttons &= ~c->pulse; c->pulse = 0; }
         int fwd = (c->forward > 40) ? 127 : (c->forward < -40 ? -127 : 0);
@@ -611,7 +620,7 @@ static void __cdecl GscBotDispatch(void)
     //   setarchive( "botmovement", slot, forward, right )   setarchive( "botangles", slot, pitch, yaw, roll )
     //   setarchive( "botaction",   slot, "+attack" )         setarchive( "botstop",   slot )
     //   setarchive( "botweapon",   slot, "killstreak_uav_mp" )   -> cmd+0x14 = weapon index, held until the engine switched (WEAPON SELECT)
-    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop") || !_stricmp(op, "botweapon") ) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
+    if ( (!_stricmp(op, "botmovement") || !_stricmp(op, "botangles") || !_stricmp(op, "botaction") || !_stricmp(op, "botstop") || !_stricmp(op, "botweapon") || !_stricmp(op, "botmeleeparams") ) && np >= 2 && SCR_GET_TYPE(1) == 6 )   /* 6 = int (the slot number) */
     {
         int sn = Scr_GetInt(1);
         if (sn >= 0 && sn < MAX_BOTS)
@@ -621,9 +630,10 @@ static void __cdecl GscBotDispatch(void)
             else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
             else if (!_stricmp(op, "botaction") && np >= 3) { const char* a = Scr_Str(2); if (a) ApplyAction(c, a); }
             else if (!_stricmp(op, "botweapon")) RequestWeapon(c, sn, (np >= 3 && SCR_GET_TYPE(2) == 2) ? Scr_GetString(2) : NULL);   /* 2 = string */
+            else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(2); c->meleeDist = Scr_GetInt(3); }
             else if (!_stricmp(op, "botstop"))
             {
-                c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0;
+                c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; c->meleeTarget = 0; c->meleeDist = 0;
                 // the mover keeps consuming the STORED cmd (pers.oldcmd) after we stop steering:
                 // clear the movement buttons we put there or the bot walks on forever
                 BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
@@ -648,7 +658,7 @@ static void __cdecl GscBotDispatch(void)
     // path pushed a value; push undefined when none did.
     int pushed = 0;
     if (!_stricmp(op, "botaction") && np >= 2) { const char* a = Scr_Str(1); if (a) ApplyAction(c, a); c->active = 1; }
-    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; }
+    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; c->meleeTarget = 0; c->meleeDist = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
     else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_Num(1); c->yaw = (int)Scr_Num(2); c->roll = (int)Scr_Num(3); }
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }

@@ -8,7 +8,8 @@
 //
 // Customs (all behind dvars, set them in admin/Server.cfg, defaults = the proven live state):
 //   scr_infect_custom_initial    starting infected count        (default 2, stock: 1)
-//   scr_infect_custom_survivorhp survivor max health            (default 150, stock: 100)
+//   scr_infect_custom_survivorhp survivor max health            (default 100)
+//   scr_infect_custom_zombiespeed infected speed multiplier        (default 1.5, stock 1.0)
 //   scr_infect_custom_drafttime  seconds before the first draft (default 8,  stock: 8)
 // Zombie loadout is knife + throwing knife (stock: FMG9), set natively in
 // infc_setspecialloadouts - no timing race with the draft anymore.
@@ -770,7 +771,7 @@ infc_updateteamscores()
 // custom layer
 // ================================================================================================
 
-// survivors: juggernaut light - the configured HP (default 150), belt-and-suspenders: set at
+// survivors: the configured HP (default 100 = stock), belt-and-suspenders: set at spawn and
 // spawn (infc_onspawnplayer) and kept topped by this 1 s loop, because the engine's spawn
 // internals may run after the callback (the same reason bots.gsc's loop existed)
 infc_hp_loop()
