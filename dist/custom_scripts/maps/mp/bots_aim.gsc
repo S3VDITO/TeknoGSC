@@ -847,10 +847,41 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	nadeAimOffset = self bots_aim_nade_offset( curweap, dist );
 
+	// MELEE-ONLY BOTS (Infected zombies: knife + throwing knife, or a pistol with an empty clip).
+	// can_fire() is false for them by design (curweap "none" or 0 rounds), but they must still
+	// track the target and KNIFE it. Until this block the function returned right at the gate,
+	// so a zombie never even looked at its victim - it stood still and did nothing (live: 10
+	// knife-only bots, 0 knife attempts). Same decision as the stock one below (cone + distance
+	// + reaction time), just taken before the fire gate.
 	if ( !self bots_aim_can_fire( curweap ) )
 	{
-		self.bots_aim_diag = 1;   // no gun / empty clip
+		if ( !self.bots_aim_knifing_after && obj.trace_time > skill.reaction_time && dist < BOTS_AIM_KNIFE_DIST2 && getdvarint( "bots_play_knife" ) )
+		{
+			// no line of sight at knife range: nothing to swing at
+			if ( !no_trace_time )
+			{
+				face = target gettagorigin( bone );
+				face += aimoffset;
+				cone = self bots_aim_conedot( face, eyePos, angles );
+
+				if ( cone > BOTS_AIM_KNIFE_DOT )
+				{
+					self bots_aim_clear_after();
+					self.bots_engaged = true;
+					self thread bots_aim_knife( target );
+					return 0;
+				}
+
+				// in range but not facing yet: turn towards it so the next tick can swing
+				self.bots_engaged = true;
+				self.bots_aim_diag = 4;   // melee-only: turning onto the target
+				self thread bots_aim_lookat( face, aimspeed );
+				return 0;
+			}
+		}
+
 		self bots_aim_ads_hold( 0 );   // cannot shoot: BW walk_loop keeps walking - the view stays with the walk
+		self.bots_aim_diag = 1;   // no gun / empty clip
 		return 0;
 	}
 
