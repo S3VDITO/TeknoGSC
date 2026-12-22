@@ -12,6 +12,7 @@ param(
     [string]$ServerCfg = "Server.cfg",
     [string]$Extra = "",     # extra +set pairs, e.g. -Extra "bots_play_reload 0 bots_debug 0"
     [string]$Dspl = "",       # a one-line playlist for this run, e.g. -Dspl "mp_alpha,TDM_default,1" (default.dspl is backed up and restored)
+    [int]$Bots = 10,           # bots_add for this run (the shipped default is 0 = bots off)
     [switch]$NoDeploy
 )
 
@@ -59,6 +60,7 @@ $args = @("-no_integrity", "+set", "dedicated", "2", "+set", "net_ip", "localhos
           "+set", "sv_config", $ServerCfg)
 if ($Gametype -ne "") { $args += @("+set", "g_gametype", $Gametype) }
 if ($Map -ne "")       { $args += @("+set", "sv_mapname", $Map) }
+$args += @("+set", "bots_add", "$Bots")
 if ($Extra -ne "")     { $args += (@("+set") * 0); $toks = $Extra -split '\s+'; for ($i = 0; $i -lt $toks.Length; $i += 2) { if ($i + 1 -lt $toks.Length) { $args += @("+set", $toks[$i], $toks[$i + 1]) } } }
 $args += "+start_map_rotate"
 

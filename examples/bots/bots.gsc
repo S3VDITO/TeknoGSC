@@ -42,6 +42,18 @@ bots_init()
 	// log gate: 0 = lifecycle events only (join/spawn/death/balance), 1 = + patrol (reached/replan),
 	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
 	// write from 10 bots every 50 ms froze the server).
+	// ---- server config (admin\Server.cfg) -----------------------------------------------------------------
+	// seta bots_add 10            how many bots to keep connected (0 = none: the dll pump adds nothing by
+	//                             itself, raising it adds one bot per second, lowering it kicks the surplus)
+	// seta bots_team auto         auto | allies | axis   (auto = the engine's team autoassign)
+	// seta bots_balance 1         keep the two teams within one bot of each other (BW teamBots)
+	// seta bots_join_delay 3      seconds a new bot waits before joining a team
+	setdvarifuninitialized( "bots_add", "0" );
+	setdvarifuninitialized( "bots_team", "auto" );
+	setdvarifuninitialized( "bots_balance", "1" );
+	setdvarifuninitialized( "bots_join_delay", "3" );
+	level.bots_join_team = getdvar( "bots_team" );
+
 	setdvarifuninitialized( "bots_debug", "0" );
 	// a new map: tell the pump to drop the bot slots of the previous map so they reconnect (BOTS_BUGLOG A)
 	setarchive( "botreclaim" );
@@ -75,6 +87,7 @@ bots_init()
 
 	level thread bots_on_connected();
 	level thread bots_balance();
+	level thread bots_manage();
 
 	// Bot Warfare subsystems (ported, one file each; wiring exactly as their header blocks specify)
 	maps\mp\bots_aim::bots_aim_init();
@@ -127,6 +140,11 @@ bots_balance()
 			continue;
 		}
 
+		if ( !getdvarint( "bots_balance" ) || getdvar( "bots_team" ) == "allies" || getdvar( "bots_team" ) == "axis" )
+		{
+			continue;   // fixed teams or balancing switched off
+		}
+
 		allies = bots_count( "allies" );
 		axis = bots_count( "axis" );
 
@@ -137,6 +155,62 @@ bots_balance()
 		else if ( axis - allies > 1 )
 		{
 			bots_switch( bots_pick( "axis" ), "allies" );
+		}
+	}
+}
+
+// Bot Warfare addBots_loop / manage: the dvar bots_add is the number of bots the server wants. The dll
+// pump connects up to it; this side kicks the surplus (kick(entnum) is the engine's own), re-reads
+// bots_team every pass and moves a bot that ended up on the wrong team (bots_team allies/axis only).
+bots_manage()
+{
+	level endon( "game_ended" );
+
+	for ( ;; )
+	{
+		wait 2;
+		want = getdvarint( "bots_add" );
+		team = getdvar( "bots_team" );
+		level.bots_join_team = team;
+
+		if ( want < 0 )
+		{
+			want = 0;
+		}
+
+		bots = [];
+
+		for ( i = 0; i < level.players.size; i++ )
+		{
+			player = level.players[ i ];
+
+			if ( player bots_is_bot() && isdefined( player.bots_spawned ) )
+			{
+				bots[ bots.size ] = player;
+			}
+		}
+
+		// surplus: the newest bots go first (the last ones in level.players)
+		for ( i = bots.size - 1; i >= want; i-- )
+		{
+			bot = bots[ i ];
+			bots_log( 0, "kick " + bots_name( bot ) + " (bots_add " + want + ")" );
+			kick( bot getentitynumber() );
+		}
+
+		// a fixed team: move bots that autoassigned elsewhere (one per pass: a switch respawns them)
+		if ( team == "allies" || team == "axis" )
+		{
+			for ( i = 0; i < level.players.size; i++ )
+			{
+				player = level.players[ i ];
+
+				if ( player bots_is_bot() && isdefined( player.bots_spawned ) && isdefined( player.team ) && player.team != team )
+				{
+					bots_switch( player, team );
+					break;
+				}
+			}
 		}
 	}
 }
@@ -281,11 +355,21 @@ bots_join()
 	self.bots_joined = true;
 	wait getdvarfloat( "bots_join_delay" );
 
-	// not on a combat team yet -> pick one
+	// not on a combat team yet -> pick one (bots_team: auto = the engine's autoassign, or a fixed side)
 	if ( !isdefined( self.team ) || ( self.team != "axis" && self.team != "allies" ) )
 	{
-		self notify( "menuresponse", "team_marinesopfor", "autoassign" );
-		setarchive( "printconsole", "BOTS: join " + bots_name( self ) + " (team autoassign)" );
+		team = ( isdefined( level.bots_join_team ) ? level.bots_join_team : "auto" );
+
+		// the stock team menu's response values: "autoassign" | "allies" | "axis" (NOT "auto")
+		if ( team != "allies" && team != "axis" )
+		{
+			team = "autoassign";
+		}
+
+		level.bots_join_team = team;
+
+		self notify( "menuresponse", "team_marinesopfor", team );
+		setarchive( "printconsole", "BOTS: join " + bots_name( self ) + " (team " + team + ")" );
 		wait 1;
 	}
 

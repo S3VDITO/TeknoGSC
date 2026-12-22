@@ -88,9 +88,13 @@ typedef int (__cdecl* DvarGetIntFn)(const char* name);
 // default 10, re-read on every pump pass, never the last 2 slots (humans). The loader's own dvar
 // precedent (gsc_cache, hook_core.h ReadCacheMode) parses Server.cfg because the loader had no engine
 // dvar access; here the engine lookup is available, so the dvar is read where it actually lives.
+// bots_add (admin\Server.cfg: set bots_add 10, or the console / RCON): how many bots to keep connected.
+// DEFAULT 0 = bots are OFF until the server config asks for them (it used to be 10 unconditionally).
+// Re-read every pump pass: raise it to add bots (one connect per second), lower it and the script side
+// (bots.gsc bots_manage) kicks the surplus. Never the last 2 slots (humans).
 static int BotTargetCount(int maxc)
 {
-    int n = 10;
+    int n = 0;
     if (DvarFindVar(BOTS_ADD_DVAR)) n = ((DvarGetIntFn)0x51D370)(BOTS_ADD_DVAR);
     if (n < 0) n = 0;
     int cap = maxc - 2; if (cap < 0) cap = 0;
@@ -297,7 +301,7 @@ static void DoManualConnect(int slot)
 // Auto test clients: the dll itself connects the bots once the server is running frames (svs.time
 // advancing past prematch start), one per second. No GSC involvement. The count is the engine dvar
 // "bots_add" (default AUTO_BOTS, see BotTargetCount).
-#define AUTO_BOTS        10   // default of dvar bots_add
+#define AUTO_BOTS        0    // default of dvar bots_add (0 = off until Server.cfg sets it)
 #define AUTO_START_TIME  15000    // svs.time ms: ~15s of running frames (past prematch start)
 #define AUTO_SPACING     1000     // ms between connects
 static int  g_autoSpawned = 0;
