@@ -973,7 +973,12 @@ static void __cdecl ReadRawFileHook(void* rawfile, void* dst, int len)
     {
         int n = (int)blen < len ? (int)blen : len;
         memcpy(dst, blob, n);
-        if (n < len) memset((BYTE*)dst + n, 0, len - n);
+        // A bridge override is far SHORTER than the stock stack map (infect: 876 into 8040). The
+        // engine reads len2+1 bytes for this script and other stock scripts index into the stock
+        // layout; zeroing the tail left them on invalid descriptors and the VM created an array
+        // with a bogus count ~15 s after the first bot walked ("MT_AllocIndex: failed allocation
+        // of -344 bytes"). g_origReadRaw has just streamed the STOCK map into dst: keep it there.
+        if (n < len) Log("override tail: %d stock bytes kept past our %d", len - n, n);
         HeapFree(g_heap, 0, blob);
         InterlockedIncrement(&g_served);
         Log("override delivered stack: %lu bytes into a %d-byte read (served=%ld)", blen, len, g_served);

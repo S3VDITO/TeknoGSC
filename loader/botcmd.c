@@ -558,7 +558,7 @@ static void __cdecl GscBotDispatch(void)
     // raises a VM type error (Scr_GetString -> longjmp -> corrupted VM -> AV on the next opcode
     // fetch, crash at 0x4DECA6). Only take calls whose first argument really is a string; every
     // other call is the stock setrank, which Tekno stubbed to a bare 'ret' anyway.
-    if (np < 1) return;
+    if (np < 1) { Scr_AddUndefined(); return; }
     {
         // VM value types (Ghidra FUN_004dd7b0 / FUN_004dd9a0): 1 = object/entity, 2 = string (returned
         // by builtins), 6 = const/literal string (as pushed by OP_GetString). Ints are type 3.
@@ -627,6 +627,14 @@ static void __cdecl GscBotDispatch(void)
     {
     BotCmd* c = &g_cmd[n];
 
+    // METHOD-BRANCH STACK CONTRACT: every path out of here must leave EXACTLY ONE value on the VM
+    // stack, same as the function branch above. Until 2026-12-22 this branch returned without
+    // pushing anything: the compiler emits OP_DecTop after a method call, so each unpushed call
+    // shifted the VM stack by one slot, and after ~10 bots' worth of setrank() calls the next
+    // OP_CreateArray read a stale float as its element count -> "MT_AllocIndex: failed allocation
+    // of -344 bytes" (-339 on war), server dead, on the 10th bot every time. Track whether a
+    // path pushed a value; push undefined when none did.
+    int pushed = 0;
     if (!_stricmp(op, "botaction") && np >= 2) { ApplyAction(c, Scr_GetString(1)); c->active = 1; }
     else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
@@ -634,12 +642,15 @@ static void __cdecl GscBotDispatch(void)
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }
     else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(1); c->meleeDist = Scr_GetInt(2); }
     else if (!_stricmp(op, "botweapon")) RequestWeapon(c, n, (np >= 2 && SCR_GET_TYPE(1) == 2) ? Scr_GetString(1) : NULL);   /* 2 = string */
-    else if (!_stricmp(op, "botisclientvisible")) { Scr_AddInt(1); }
+    else if (!_stricmp(op, "botisclientvisible")) { Scr_AddInt(1); pushed = 1; }
     else if (!_stricmp(op, "printconsole") && np >= 2) { Log("gsc: %s", Scr_GetString(1)); }
-    else if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); }
-    else if (!_stricmp(op, "fileread")) { Scr_AddUndefined(); }
+    else if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); pushed = 1; }
+    else if (!_stricmp(op, "fileread")) { Scr_AddUndefined(); pushed = 1; }
+    if (!pushed) Scr_AddUndefined();
+    return;
     }
-    // anything else (the engine's own logprint use) falls through: the slot was an empty stub
+    // not a bot slot: still one value for the caller (see above)
+    Scr_AddUndefined();
 }
 
 // Method-call builtins live in the SAME table (ids overlap the function range; the VM distinguishes

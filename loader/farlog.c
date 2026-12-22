@@ -3,6 +3,7 @@
 // param_2 (already canonical), the function name is read from the stack cursor before the call.
 #include <windows.h>
 #include <stdio.h>
+#include <psapi.h>
 #include "hook_core.h"
 
 #define SCR_FARFN 0x4D6800
@@ -109,6 +110,59 @@ static void __cdecl SysErrorHook(const char* fmt, int a1, int a2, int a3)
     // Log the caller and the raw args first: a garbage fmt means Sys_Error was reached with a
     // corrupted stack, and the formatted line alone cannot tell us who did it.
     { DWORD ret = *(DWORD*)_AddressOfReturnAddress(); Log("Sys_Error: caller=%08X fmt=%p a1=%08X a2=%08X a3=%08X", ret, fmt, a1, a2, a3); }
+    // raw stack scan (the crashcatch.c technique - no frame pointers in this build, the EBP
+    // walk printed nothing): every code address on the stack above ESP, innermost first, plus
+    // every DWORD that looks like a string pointer with its text. The MT_AllocIndex caller is
+    // the allocator itself; the frames that matter are the SL_* and GSC-VM returns above it.
+    {
+        DWORD* sp = (DWORD*)_AddressOfReturnAddress();
+        char line[1024]; int n = 0;
+        for (int i = 0; i < 128 && (ULONG_PTR)(sp + i) < 0x001FFFFF; i++)
+        {
+            DWORD v = sp[i];
+            if (v >= 0x00401000 && v < 0x007C0000)
+            {
+                n += _snprintf(line + n, sizeof(line) - n - 1, "%s0x%08X", n ? " " : "", v);
+                if (n > 900) break;
+            }
+        }
+        Log("Sys_Error: stack code addrs (innermost first): %s", line);
+        // the same scan across EVERY loaded module (mono-2.0.dll / InfinityScript.dll / TeknoMW3S.dll
+        // / our d3d9.dll): a stack that never leaves the main image is a GSC-VM problem, a frame in
+        // mono or InfinityScript means a plugin sits in the call chain
+        {
+            HMODULE mods[64]; WORD cnt = 0; char names[64][MAX_PATH];
+            EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), (LPDWORD)&cnt); cnt /= sizeof(HMODULE);
+            char line2[1024]; int m = 0;
+            for (int i = 0; i < 128 && (ULONG_PTR)(sp + i) < 0x001FFFFF; i++)
+            {
+                DWORD v = sp[i]; if (v < 0x10000) continue;
+                for (int k = 0; k < cnt; k++)
+                {
+                    MODULEINFO mi; char nm[MAX_PATH];
+                    if (!GetModuleInformation(GetCurrentProcess(), mods[k], &mi, sizeof(mi))) continue;
+                    if ((LPVOID)v >= mi.lpBaseOfDll && (LPVOID)v < (BYTE*)mi.lpBaseOfDll + mi.SizeOfImage)
+                    {
+                        GetModuleBaseNameA(GetCurrentProcess(), mods[k], nm, MAX_PATH);
+                        // main image and ntdll/kernel32 are noise here: the first is already printed
+                        if (!_stricmp(nm, "iw5mp_server.exe") || !_stricmp(nm, "ntdll.dll") || !_stricmp(nm, "kernel32.dll")) break;
+                        m += _snprintf(line2 + m, sizeof(line2) - m - 1, "%s%s+0x%X", m ? " " : "", nm, (unsigned)(v - (DWORD)mi.lpBaseOfDll));
+                        if (m > 900) break;
+                        break;
+                    }
+                }
+                if (m > 900) break;
+            }
+            Log("Sys_Error: stack frames in OTHER modules: %s", m ? line2 : "(none - the chain is pure engine/GSC)");
+        }
+        for (int i = 0; i < 128 && (ULONG_PTR)(sp + i) < 0x001FFFFF; i++)
+        {
+            DWORD v = sp[i]; const char* p = (const char*)v; char txt[40]; int k = 0;
+            if ((ULONG_PTR)v < 0x10000) continue;
+            __try { for (; k < 36 && p[k] && p[k] >= 0x20 && (unsigned char)p[k] < 0x7F; k++) txt[k] = p[k]; } __except(EXCEPTION_EXECUTE_HANDLER) { k = 0; }
+            if (k >= 3) { txt[k] = 0; Log("Sys_Error:   +0x%03x %08X '%s'", i * 4, v, txt); }
+        }
+    }
     char buf[512];
     __try { _snprintf(buf, sizeof(buf) - 1, fmt ? fmt : "(null)", a1, a2, a3); buf[sizeof(buf)-1] = 0; } __except(EXCEPTION_EXECUTE_HANDLER) { buf[0] = 0; }
     for (char* q = buf; *q; q++) if (*q == '\n' || *q == '\r') *q = ' ';
@@ -129,6 +183,45 @@ void InstallSysErrorLog(void)
     memset(fn + 5, 0x90, PROLOGUE - 5);
     VirtualProtect(fn, PROLOGUE, op, &op);
     Log("farlog: Sys_Error hooked");
+}
+
+// ---- Scr_AllocString (0x4DC7A0)(ptr): the allocation the "-344" Sys_Error dies in. It turns a
+// VM-stack pointer into a size ((ptr - stackBase)/8*5 + 11) and calls MT_AllocString. A NEGATIVE
+// size means the operand was read from below the VM stack base (a shifted stack). Trace every
+// bad call with the current GSC script (g_lastScriptName, set by NameToIdHook) and the last
+// few VM opcodes' caller addresses, so the offending script is NAMED, not guessed.
+typedef void* (__cdecl *AllocStrFn)(void* ptr);
+static BYTE g_asStub[32];
+static LONG g_asLogged = 0;
+static void* __cdecl AllocStrHook(void* ptr)
+{
+    int base = *(int*)0x1F3E3EC;
+    int size = ((int)((LONG_PTR)ptr - base) >> 3) * 5 + 11;
+    if (size < 0 && InterlockedIncrement(&g_asLogged) <= 6)
+    {
+        DWORD ret = *(DWORD*)_AddressOfReturnAddress();
+        extern char g_lastScriptName[128];
+        Log("allocstr: BAD ptr=%p vmstackbase=%08X size=%d caller=%08X (main+0x%X) script='%s'", ptr, base, size, ret, ret - 0x400000, g_lastScriptName);
+        DWORD* sp = (DWORD*)_AddressOfReturnAddress(); char line[512]; int n = 0;
+        for (int i = 0; i < 48; i++) { DWORD v = sp[i]; if (v >= 0x401000 && v < 0x6D8600) { n += _snprintf(line + n, sizeof(line) - n - 1, "%s0x%08X", n ? " " : "", v); if (n > 400) break; } }
+        Log("allocstr:   stack: %s", line);
+    }
+    return ((AllocStrFn)g_asStub)(ptr);
+}
+void InstallAllocStrLog(void)
+{
+    BYTE* fn = (BYTE*)0x4DC7A0;
+    static const int PROLOGUE = 3;   // 53 | 55 | 56
+    memcpy(g_asStub, fn, PROLOGUE);
+    g_asStub[PROLOGUE] = 0xE9;
+    *(LONG*)(g_asStub + PROLOGUE + 1) = (LONG)((LONG_PTR)(fn + PROLOGUE) - (LONG_PTR)(g_asStub + PROLOGUE + 5));
+    DWORD op; VirtualProtect(g_asStub, sizeof(g_asStub), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, PROLOGUE, PAGE_EXECUTE_READWRITE, &op);
+    fn[0] = 0xE9;
+    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)AllocStrHook - (LONG_PTR)(fn + 5));
+    memset(fn + 5, 0x90, PROLOGUE - 5);
+    VirtualProtect(fn, PROLOGUE, op, &op);
+    Log("farlog: Scr_AllocString tracer installed");
 }
 
 // ---- Scr_LoadScript name -> id (FUN_004D8690(name) -> SL id). Log every (name, id) so pack_gsc.py

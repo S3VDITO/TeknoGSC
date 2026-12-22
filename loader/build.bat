@@ -44,7 +44,7 @@ cl /nologo /c /O2 /DWIN32_LEAN_AND_MEAN %NOBOTS% d3d9.c addtestclient.c memdiag.
 set OUTDIR=..\dist
 if /i "%~1"=="release" set OUTDIR=..\dist\release
 if not exist %OUTDIR% mkdir %OUTDIR%
-link /nologo /DLL /DEF:d3d9.def /OUT:%OUTDIR%\d3d9.dll d3d9.obj addtestclient.obj memdiag.obj crashcatch.obj botcmd.obj conlog.obj stockdump.obj farlog.obj fixupfix.obj caselog.obj canonlog.obj stackdump.obj exitlog.obj entryhook.obj objdump.obj hotload.obj "%LIBDIR%\xsk-gsc.lib" "%LIBDIR%\xsk-utils.lib" "%LIBDIR%\zlib.lib" kernel32.lib user32.lib advapi32.lib || exit /b 1
+link /nologo /DLL /DEF:d3d9.def /OUT:%OUTDIR%\d3d9.dll d3d9.obj addtestclient.obj memdiag.obj crashcatch.obj botcmd.obj conlog.obj stockdump.obj farlog.obj fixupfix.obj caselog.obj canonlog.obj stackdump.obj exitlog.obj entryhook.obj objdump.obj hotload.obj "%LIBDIR%\xsk-gsc.lib" "%LIBDIR%\xsk-utils.lib" "%LIBDIR%\zlib.lib" kernel32.lib user32.lib advapi32.lib psapi.lib || exit /b 1
 del *.obj 2>nul
 del %OUTDIR%\d3d9.lib %OUTDIR%\d3d9.exp 2>nul
 echo done: %OUTDIR%\d3d9.dll

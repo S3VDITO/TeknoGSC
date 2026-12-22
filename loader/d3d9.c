@@ -80,9 +80,20 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
         // build (TEKNO_NO_BOTS) is the plain GSC loader and never installs any of it.
         if (m) { int r = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r); InstallBotCmd(); }
         for (int k = 0; k < 50; k++) { Sleep(200); InstallAddTestClientHook(); InstallBotCmd(); }
-        for (int k = 0; k < 600; k++) { Sleep(1000); InstallAddTestClientHook(); if (k == 25) DumpStringListLate(); if (k == 3) DumpBuiltinTable(); }
+        // Keep-alive: the engine rebuilds the builtin table on every FastFile load, so re-assert
+        // our slots for ~10 min after start (the bot pump re-arms them too).
+        // DumpStringListLate / DumpBuiltinTable are one-off reverse-engineering aids for
+        // tools/pack_gsc.py and are OPT-IN (TEKNO_GSC_DUMP=1 in the server's environment):
+        // DumpStringListLate walks ids 1..0x7FFF through 0x4D7990, which REGISTERS a string for
+        // every unknown id -> ~32k index allocations in one go -> the script index pool (65536
+        // slots) overflows -> "MT_AllocIndex: failed allocation of -344 bytes" and the server
+        // dies ~25 s after start on every map, with or without infect (smoke p7 had it as -339).
+        int dump = GetEnvironmentVariableA("TEKNO_GSC_DUMP", NULL, 0) > 0;
+        for (int k = 0; k < 600; k++) { Sleep(1000); InstallAddTestClientHook(); if (dump && k == 25) DumpStringListLate(); if (dump && k == 3) DumpBuiltinTable(); }
 #else
-        for (int k = 0; k < 30; k++) { Sleep(1000); if (k == 25) DumpStringListLate(); if (k == 3) DumpBuiltinTable(); }   // release: only the string/builtin dumps, no bot hooks
+        // release (TEKNO_NO_BOTS): no bot hooks; the dumps are opt-in the same way
+        int dump = GetEnvironmentVariableA("TEKNO_GSC_DUMP", NULL, 0) > 0;
+        for (int k = 0; k < 30; k++) { Sleep(1000); if (dump && k == 25) DumpStringListLate(); if (dump && k == 3) DumpBuiltinTable(); }
 #endif
         break;
         Sleep(100);

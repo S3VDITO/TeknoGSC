@@ -46,7 +46,9 @@ bots_init()
 	// seta bots_add 10            how many bots to keep connected (0 = none: the dll pump adds nothing by
 	//                             itself, raising it adds one bot per second, lowering it kicks the surplus)
 	// seta bots_team auto         auto | allies | axis   (auto = the engine's team autoassign)
-	// seta bots_balance 1         keep the two teams within one bot of each other (BW teamBots)
+	// seta bots_balance 1         keep the two teams within one bot of each other (BW teamBots) - only in
+	//                             modes the gametype policy below allows (never in round modes: a
+	//                             switch there is a death + respawn and breaks the round)
 	// seta bots_join_delay 3      seconds a new bot waits before joining a team
 	setdvarifuninitialized( "bots_add", "0" );
 	setdvarifuninitialized( "bots_team", "auto" );
@@ -86,11 +88,7 @@ bots_init()
 	// (the "N waypoints loaded" line cannot be printed yet: the dispatcher is installed a frame later)
 
 	level thread bots_on_connected();
-	level thread bots_balance();
-	if ( level.gametype == "infect" )
-	{
-		level thread bots_infect_init();
-	}
+	bots_policy_apply();   // per-gametype team policy: balance / teamfix / infect hooks
 	level thread bots_manage();
 
 	// Bot Warfare subsystems (ported, one file each; wiring exactly as their header blocks specify)
@@ -128,9 +126,64 @@ bots_on_connected()
 }
 
 
+// ================================================================================================
+//  GAMETYPE TEAM POLICY
+//  Bots must never be moved between teams by the manager on their own in a mode where the team
+//  IS the game state: every round / asymmetric mode. In infect a switch is a death + zombie
+//  respawn mid-round (and the draft could then double-convert the just-switched bot - that
+//  silently killed the server); in sd/sab a switch respawns a bot into a live round. Symmetric
+//  respawn modes are safe: a switch is just a respawn on the other side. ONE place answers
+//  "may a bot change team here?" and every mover asks it.
+// ================================================================================================
+bots_policy_apply()
+{
+	level.bots_team_switch_ok = 0;
+
+	switch ( level.gametype )
+	{
+		case "dm":          // free for all: no teams at all
+		case "war":
+		case "tdm":
+		case "dom":
+		case "koth":        // hq: respawn modes, a team switch is an ordinary respawn
+		case "gun":
+		case "conf":
+			level.bots_team_switch_ok = 1;
+			break;
+
+		case "infect":
+			// survivors (allies) and infected (axis) ARE the round state: the gametype owns teams.
+			// Bot-side infect support (zombie hunt brain) still runs.
+			level thread bots_infect_init();
+			break;
+
+		default:            // sd, sab, ctf..., anything unknown: treat as a round mode (safest)
+			break;
+	}
+
+	if ( level.bots_team_switch_ok )
+	{
+		level thread bots_balance();
+	}
+	else
+	{
+		bots_log( 0, "team policy: switches OFF for gametype " + level.gametype );
+	}
+}
+
+bots_team_switch_ok()
+{
+	if ( !isdefined( level.bots_team_switch_ok ) )
+	{
+		return 0;
+	}
+
+	return level.bots_team_switch_ok;
+}
+
 // 5 vs 5: autoassign gets it wrong when 10 bots join in one burst (seen 4/6). Every 2 s move ONE bot
 // from the bigger team to the smaller one through the stock menu, exactly like Bot Warfare's
-// teamBots(), until the bot counts differ by at most one.
+// teamBots(), until the bot counts differ by at most one. Only started in modes the policy allows.
 bots_balance()
 {
 	level endon( "game_ended" );
@@ -251,9 +304,9 @@ bots_manage()
 
 		over = 0;
 
-		// a fixed team: move bots that autoassigned elsewhere (one per pass: a switch respawns them)
-		// INFECT: converted bots live on axis by design - the gametype owns the teams there, never "fix" them
-		if ( ( team == "allies" || team == "axis" ) && ( !isdefined( level.bots_infect_no_teamfix ) || !level.bots_infect_no_teamfix ) )
+		// a fixed team (bots_team allies/axis): move bots that autoassigned elsewhere (one per pass: a
+		// switch respawns them). Never in a round mode - the gametype policy owns the teams there.
+		if ( ( team == "allies" || team == "axis" ) && bots_team_switch_ok() )
 		{
 			for ( i = 0; i < level.players.size; i++ )
 			{
@@ -322,6 +375,12 @@ bots_wp_validate_later()
 bots_switch( player, toTeam )
 {
 	if ( !isdefined( player ) )
+	{
+		return;
+	}
+
+	// never move a bot between teams in a round mode, whatever the caller
+	if ( !bots_team_switch_ok() )
 	{
 		return;
 	}
@@ -407,6 +466,24 @@ bots_join()
 	}
 
 	self.bots_joined = true;
+
+	// INFECT has no autoassign and no class choice (infect.gsc: getspawnpoint() puts EVERY
+	// first spawn on allies with pers["class"] = "gamemode"; allowclasschoice() is 0). The only
+	// menu response the stock flow needs from a joiner is the TEAM one - callback_playerconnect()
+	// opens beginteamchoice() and waits for it. Send exactly that ("allies" - survivors), never
+	// "autoassign", never "changeclass": beginclasschoice() then runs bypassclasschoice() itself
+	// and getspawnpoint() hands out the gamemode loadout. Every extra response here raced the
+	// stock spawnclient() on the same player and, on the 10th bot, killed the VM with
+	// "MT_AllocIndex: failed allocation of -344 bytes".
+	if ( level.gametype == "infect" )
+	{
+		wait 0.25;
+		self notify( "menuresponse", "team_marinesopfor", "allies" );
+		setarchive( "printconsole", "BOTS: join " + bots_name( self ) + " (infect: allies, stock gamemode class)" );
+		self thread bots_input();
+		return;
+	}
+
 	wait getdvarfloat( "bots_join_delay" );
 
 	// not on a combat team yet -> pick one (bots_team: auto = the engine's autoassign, or a fixed side)
@@ -793,15 +870,16 @@ bots_think()
 	self.bot_lastnode = -1;
 	self.bot_lastsecond = -1;
 	bots_log( 0, "spawn " + bots_name( self ) + " team=" + bots_name2( self.team ) + " class=" + bots_name2( self.class ) );
+	// BISECT (temporary): subsystem switches so the -344 crash can be pinned to one of them
 	self thread bots_watch_death();
 	self thread bots_watch_enemies();
 	self thread bots_target();
-	self thread maps\mp\bots_aim::bots_aim_spawn();   // Bot Warfare aim + skill (supersedes the old bots_aim())
-	self thread bots_weapon_spawn();          // Bot Warfare weapon handling (reload / stance / fire discipline)
-	self thread maps\mp\bots_objective::bots_objective_spawn();   // Bot Warfare objectives (dom / koth / sd / camp / follow)
-	self thread maps\mp\bots_grenade::bots_grenade_spawn();    // Bot Warfare grenades (frag / smoke, throw-back, flee)
-	self thread maps\mp\bots_chat::bots_chat_spawn();    // Bot Warfare chat (quickmessages on kill / death / grenade ...)
-	self thread maps\mp\bots_killstreak::bots_ks_spawn();    // Bot Warfare killstreaks (use earned streaks, steer predator / gunners, crates)
+	if ( getdvarint( "bisect_aim" ) ) self thread maps\mp\bots_aim::bots_aim_spawn();
+	if ( getdvarint( "bisect_weapon" ) ) self thread bots_weapon_spawn();
+	if ( getdvarint( "bisect_objective" ) ) self thread maps\mp\bots_objective::bots_objective_spawn();
+	if ( getdvarint( "bisect_grenade" ) ) self thread maps\mp\bots_grenade::bots_grenade_spawn();
+	if ( getdvarint( "bisect_chat" ) ) self thread maps\mp\bots_chat::bots_chat_spawn();
+	if ( getdvarint( "bisect_ks" ) ) self thread maps\mp\bots_killstreak::bots_ks_spawn();
 	self thread bots_aim_release();
 
 	wait 0.5;
@@ -1202,15 +1280,25 @@ bots_random_node()
 
 
 // ================================================================================================
-//  INFECT (custom rules on stock Infected). The gametype script itself is a minimal bridge
-//  (custom_scripts/maps/mp/gametypes/infect.gsc -> maps/mp/infect_custom.gsc would be the logic
-//  home, but ALL bot-side infect logic lives here in bots.gsc: this file's variable pools are
-//  proven by war - the same logic in a small custom script overflowed its pool the moment a
-//  player was converted - "exceeded maximum number of parent script variables").
-//  Loadout overrides are applied inside bots_infect_fixspawn at prematch_done: by then the stock
-//  setspecialloadouts() has run (it would overwrite earlier writes) and before the draft's first
-//  conversion (+8 s). Zombies: knife + throwing knife only (curweap "none" -> can_fire false,
-//  the aim's knife decision is weapon-independent: knife at < 128 u with the target in cone).
+//  INFECT. Two layers, and they must not blur:
+//   GAMETYPE rules live in maps/mp/infect_custom.gsc, loaded through the bridge override
+//   custom_scripts/maps/mp/gametypes/infect.gsc: knife+throwingknife zombie loadouts (set
+//   natively in setspecialloadouts), scr_infect_custom_initial starting infected, survivor HP,
+//   draft timer. The bridge sets level.infect_custom_active as its first action.
+//   BOT side lives here and only here:
+//    - bots_infect_brain: infected bots chase the nearest survivor (the melee-chase AI that
+//      makes the weaponless knife loadout work; the knife decision in the aim is weapon-independent)
+//    - spawning needs NO bot code: in infect every player connects, and the stock menu flow
+//      (team_marinesopfor autoassign -> changeclass) spawns them - "spawned_player" fires on the
+//      round start, on a conversion and on a team change, that is the mode, not a bug
+//    - teams: the gametype policy (bots_policy_apply) never lets a bot switch teams in a round
+//      mode, so converted zombies stay on axis and bots_balance is not started at all
+//   The old stock-side hooks (loadout timing hack, extra conversions, HP loop) run ONLY as a
+//   fallback when the bridge is not live (level.infect_custom_active unset).
+//   History: a SMALL custom script running conversions once died with "exceeded maximum number
+//   of parent script variables". infect_custom is a full-size script with the stock variable
+//   profile and ran clean live; if that error ever shows in gsc_hook.log, variant B is to move
+//   the logic back here (drop the gates below).
 // ================================================================================================
 bots_infect_init()
 {
@@ -1221,16 +1309,20 @@ bots_infect_init()
 		level.infect_teamscores["allies"] = 0;
 	}
 
-	// bots.gsc: never drag converted bots back to allies - the gametype owns the teams
-	level.bots_infect_no_teamfix = 1;
-	level.infect_extra_initial = 1;
+	// teams are owned by the gametype policy (bots_team_switch_ok = 0 for infect): converted bots
+	// are never dragged back to allies, and bots_balance is not even started
 
 	level thread bots_infect_brain();
-	level thread bots_infect_fixspawn();
-	level thread bots_infect_extra();
-	level thread bots_infect_hp();
 
-	iprintlnbold( "^1CUSTOM INFECT^7: knife+throwing knife zombies | 2 starting | 150 HP survivors" );
+	// stock-gametype fallback only: with the bridge live these are gametype logic
+	if ( !isdefined( level.infect_custom_active ) )
+	{
+		level thread bots_infect_stock_loadouts();
+		level.infect_extra_initial = 1;
+		level thread bots_infect_extra();
+		level thread bots_infect_hp();
+		iprintlnbold( "^1CUSTOM INFECT^7: knife+throwing knife zombies | 2 starting | 150 HP survivors" );
+	}
 }
 
 bots_infect_zombie_loadout( key )
@@ -1324,46 +1416,20 @@ bots_infect_brain()
 	}
 }
 
-// loadout overrides + the per-connect first-spawn fix. The overrides land at prematch_done +3 s:
-// stock setspecialloadouts() has run by then (it would overwrite earlier writes) and the draft's
-// first conversion happens at +8 s (it uses loadouts["axis_initial"] - already knife+throwingknife).
-bots_infect_fixspawn()
+// STOCK-GAMETYPE FALLBACK ONLY (bridge not live): the stock zombie loadouts are FMG9; patch them
+// to knife + throwingknife once, at prematch_done (after the stock setspecialloadouts ran and
+// before the draft's first conversion). With the bridge live, infect_custom sets them natively.
+bots_infect_stock_loadouts()
 {
 	level endon( "game_ended" );
 	maps\mp\_utility::gameflagwait( "prematch_done" );
+
+	if ( isdefined( level.infect_custom_active ) )
+		return;
+
 	bots_infect_zombie_loadout( "axis" );
 	bots_infect_zombie_loadout( "axis_initial" );
 	bots_log( 0, "infect: zombie loadouts applied (knife + throwingknife)" );
-
-	for (;;)
-	{
-		level waittill( "connected", p );
-		if ( isdefined( p ) )
-			p thread bots_infect_fixspawn_player( p );
-	}
-}
-
-bots_infect_fixspawn_player( p )
-{
-	p endon( "disconnect" );
-	level endon( "game_ended" );
-
-	maps\mp\_utility::gameflagwait( "prematch_done" );
-	wait 3.0;
-
-	if ( isdefined( p.infect_fixedspawn ) || isdefined( p.isinitialinfected ) || !isalive( p ) )
-		return;
-
-	p.infect_fixedspawn = 1;
-	spot = spawn( "script_model", p.origin );
-	spot.angles = p.angles;
-	spot.playerspawnpos = p.origin;
-	spot.notti = 1;
-	p.setspawnpoint = spot;
-	p notify( "faux_spawn" );
-	p.faux_spawn_stance = p getstance();
-	p thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
-	bots_log( 0, "fixed spawn " + bots_name( p ) );
 }
 
 // stock picks exactly ONE initial infected; convert more after the draft, the exact stock

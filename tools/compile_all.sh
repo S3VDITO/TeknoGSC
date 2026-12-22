@@ -24,6 +24,11 @@ for d in examples/bots/mp_*; do n=$(basename "$d"); for f in "$d"/wps_*.gsc; do 
 [ $fail = 0 ] && cc examples/bots/bots_grenade.gsc maps/mp/bots_grenade
 [ $fail = 0 ] && cc examples/bots/bots_chat.gsc maps/mp/bots_chat
 [ $fail = 0 ] && cc examples/bots/bots_killstreak.gsc maps/mp/bots_killstreak
+# infect gametype: the bridge override + the logic script (must both compile clean; the
+# bridge additionally has to fit the stock slot - measured live: stack 8040 / code 5394,
+# the bridge compiles to ~0.5 KB total, so the fit is checked by the loader at map load)
+[ $fail = 0 ] && cc examples/infect/infect.gsc maps/mp/gametypes/infect
+[ $fail = 0 ] && cc examples/infect/infect_custom.gsc maps/mp/infect_custom
 # bots.gsc far-calls maps/mp/bots_wp_cur (a virtual script the loader writes per map, hook_core.h
 # WriteWaypointSelector). For the CLI compile a static stand-in with the mp_dome selector is used.
 printf '// compile stand-in for the loader-generated selector (tools/compile_all.sh)\nload()\n{\n\tmaps\\mp\\mp_dome\\wps_dome::load_waypoints();\n}\n' > examples/bots/_bots_wp_cur.gsc
@@ -42,5 +47,8 @@ if [ $fail != 0 ]; then echo "COMPILE FAILED"; exit 1; fi
 echo "all GSC compiled clean"
 if [ "${1:-}" = "--dist" ]; then
   for m in bots bots_nav bots_aim bots_weapon bots_objective bots_wp bots_grenade bots_chat bots_killstreak; do cp "examples/bots/$m.gsc" "dist/custom_scripts/maps/mp/$m.gsc"; done
-  echo "copied to dist/custom_scripts/maps/mp"
+  mkdir -p dist/custom_scripts/maps/mp/gametypes
+  cp examples/infect/infect.gsc dist/custom_scripts/maps/mp/gametypes/infect.gsc
+  cp examples/infect/infect_custom.gsc dist/custom_scripts/maps/mp/infect_custom.gsc
+  echo "copied to dist/custom_scripts/maps/mp (+ gametypes/infect.gsc, infect_custom.gsc)"
 fi
