@@ -1422,6 +1422,16 @@ bots_aim_can_fire( curweap )
 		return false;
 	}
 
+	// INFECT: the infected NEVER shoot - the knife is their weapon. Whatever the loadout puts in
+	// their hands (a pistol with no ammo by default), a zeroed clip is not enough on its own:
+	// the engine refills a secondary's reserve and the bot reloaded and fired anyway (live:
+	// "clip=0 stock=0" then "reload" then "fired"). With this gate false the melee branch in
+	// bots_aim_think_target() knifes the victim instead.
+	if ( level.gametype == "infect" && isdefined( self.team ) && self.team == "axis" )
+	{
+		return false;
+	}
+
 	return ( self getweaponammoclip( curweap ) > 0 );
 }
 

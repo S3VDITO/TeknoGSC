@@ -83,6 +83,26 @@ infc_cfg_drafttime()
 	return var_1 + 0.0;
 }
 
+infc_cfg_zombiegun()
+{
+	var_0 = getdvar( "scr_infect_custom_zombiegun" );
+
+	if ( var_0 == "" )
+		return "iw5_p99";
+
+	return var_0;
+}
+
+infc_cfg_zombieattach()
+{
+	var_0 = getdvar( "scr_infect_custom_zombieattach" );
+
+	if ( var_0 == "" )
+		return "none";
+
+	return var_0;
+}
+
 // ================================================================================================
 // stock port - entry points (the bridge calls these by name, in the stock order)
 // ================================================================================================
@@ -349,6 +369,7 @@ infc_choosefirstinfected()
 	var_0 notify( "faux_spawn" );
 	var_0.faux_spawn_stance = var_0 getstance();
 	var_0 thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
+	var_0 thread infc_empty_zombie_clip();
 	thread maps\mp\_utility::teamplayercardsplash( "callout_first_mercenary", var_0 );
 	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
 
@@ -377,6 +398,51 @@ infc_choosefirstinfected()
 	}
 }
 
+// CUSTOM: the zombie's pistol is a MELEE prop - no rounds, ever. The loadout is handed by the
+// engine AFTER spawnplayer() returns (onspawnplayer runs too early: a live test showed zombies
+// firing iw5_p99 and the clip block placed there never printing), so every path that respawns a
+// player as infected threads this right after spawnplayer. Poll briefly for giveloadout to land,
+// then zero the clip of whatever gun it is.
+infc_empty_zombie_clip()
+{
+	self endon( "disconnect" );
+
+	// the loadout lands within a frame or two of spawnplayer(): poll for the first gun to appear
+	for ( var_0 = 0; var_0 < 40; var_0++ )
+	{
+		wait 0.05;
+		var_1 = self getweaponslistall();   // stock builtin (_class.gsc:1598): EVERY weapon the player holds
+
+		if ( !isdefined( var_1 ) || var_1.size == 0 )
+			continue;
+
+		// not getcurrentweapon(): the pistol is the SECONDARY and the bot may be holding something
+		// else when this runs (live: 2 of 3 zombies kept firing - the current gun was zeroed, the
+		// pistol in the other slot was not). Zero every firearm; knives carry no clip anyway.
+		foreach ( var_2 in var_1 )
+		{
+			if ( !isdefined( var_2 ) || var_2 == "" || var_2 == "none" )
+				continue;
+
+			if ( issubstr( var_2, "knife" ) || issubstr( var_2, "grenade" ) )
+				continue;
+
+			if ( self getweaponammoclip( var_2 ) > 0 )
+				self setweaponammoclip( var_2, 0 );
+
+			// the RESERVE too - a zeroed clip only makes the bot reload and keep firing (live:
+			// "reload bot10 iw5_p99_mp clip=0" then "fired bot10 #1"). Stock uses this exact call:
+			// maps/mp/gametypes/oic.gsc:185 "self setweaponammostock( var_0, 0 )"
+			if ( self getweaponammostock( var_2 ) > 0 )
+				self setweaponammostock( var_2, 0 );
+
+			setarchive( "printconsole", "INFECT: zombie " + self.name + " gun=" + var_2 + " clip=" + ( self getweaponammoclip( var_2 ) ) + " stock=" + ( self getweaponammostock( var_2 ) ) );
+		}
+
+		return;
+	}
+}
+
 infc_convert( var_0 )
 {
 	var_0 maps\mp\gametypes\_playerlogic::removefromalivecount();
@@ -396,6 +462,7 @@ infc_convert( var_0 )
 	var_0 notify( "faux_spawn" );
 	var_0.faux_spawn_stance = var_0 getstance();
 	var_0 thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
+	var_0 thread infc_empty_zombie_clip();
 	maps\mp\_utility::playsoundonplayers( "mp_enemy_obj_captured" );
 	iprintlnbold( "^1" + var_0.name + "^7 is infected!" );
 }
@@ -429,6 +496,7 @@ infc_setinitialtonormalinfected()
 	self notify( "faux_spawn" );
 	self.faux_spawn_stance = self getstance();
 	thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
+	self thread infc_empty_zombie_clip();
 }
 
 infc_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 )
@@ -614,14 +682,23 @@ infc_banner()
 
 infc_zombie_loadout( var_0 )
 {
+	// CUSTOM: zombies carry a PISTOL WITH NO AMMO + a throwing knife. A gun-less bot ("none") has
+	// no weapon for the AI to reason about and stands still; an empty pistol gives it a real
+	// weapon entity (curweap != "none") while can_fire() stays false (clip 0), and the melee
+	// branch in bots_aim_think_target() makes it knife its victim. The clip is emptied in
+	// infc_onspawnplayer (loadout tables have no "0 rounds" field). scr_infect_custom_zombiegun
+	// names the pistol (default iw5_p99), scr_infect_custom_zombieattach an attachment ("none").
 	level.infect_loadouts[var_0]["loadoutPrimary"] = "none";
 	level.infect_loadouts[var_0]["loadoutPrimaryAttachment"] = "none";
 	level.infect_loadouts[var_0]["loadoutPrimaryAttachment2"] = "none";
 	level.infect_loadouts[var_0]["loadoutPrimaryBuff"] = "specialty_null";
 	level.infect_loadouts[var_0]["loadoutPrimaryCamo"] = "none";
 	level.infect_loadouts[var_0]["loadoutPrimaryReticle"] = "none";
-	level.infect_loadouts[var_0]["loadoutSecondary"] = "none";
-	level.infect_loadouts[var_0]["loadoutSecondaryAttachment"] = "none";
+	// the pistol goes in the SECONDARY slot: the only slot the stock class menu ever puts a
+	// pistol in. In the primary slot giveloadout rejects it and the bot is weaponless (the
+	// "stands still, loses weapon" failure recorded in bb963e9)
+	level.infect_loadouts[var_0]["loadoutSecondary"] = infc_cfg_zombiegun();
+	level.infect_loadouts[var_0]["loadoutSecondaryAttachment"] = infc_cfg_zombieattach();
 	level.infect_loadouts[var_0]["loadoutSecondaryAttachment2"] = "none";
 	level.infect_loadouts[var_0]["loadoutSecondaryBuff"] = "specialty_null";
 	level.infect_loadouts[var_0]["loadoutSecondaryCamo"] = "none";
