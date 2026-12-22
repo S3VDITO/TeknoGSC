@@ -87,6 +87,7 @@ bots_init()
 
 	level thread bots_on_connected();
 	level thread bots_balance();
+	level thread bots_hold_prematch();   // ALL gametypes: keep the player-wait window open until every bot is in
 	if ( level.gametype == "infect" )
 	{
 		level thread bots_infect_init();
@@ -112,6 +113,60 @@ bots_init()
 bots_is_bot()
 {
 	return issubstr( self.name, "bot" ) || issubstr( self getguid() + "", "bot" );
+}
+
+// ================================================================================================
+//  PREMATCH HOLD - every gametype, stock ones included.
+//  Stock (_gamelogic::waitforplayers) keeps the round from starting while ONE side has nobody
+//  spawned yet (level.hasspawned[team] == 0), for scr_game_playerwaittime (15 s) + matchstarttime (5 s).
+//  A human who joins a FRESH server spawns at once and raises hasspawned for his side; the bots only
+//  start connecting at svs.time 15 s, one per second, so the window closed on the FIRST bot that
+//  landed on the other side while nine were still arriving - they spawned into a running round
+//  ("join before the bots and it goes crazy; after them - fine"). On a map change nobody has spawned
+//  yet, the window stays open for the bots and everything is fine, which is why only a fresh start
+//  showed it. Fix: keep both counters at 0 until every bot the server wants (bots_add) is in the
+//  world, then let go - the stock raises them again on the next spawn. hasspawned is read nowhere
+//  else (the other "hasspawned" in the stock is the player's own field), so holding it is inert.
+//  A round can still start without bots: bots_add 0 returns at once, and a cap (25 s) covers a bot
+//  count that can never be met.
+// ================================================================================================
+bots_hold_prematch()
+{
+	level endon( "game_ended" );
+	wanted = getdvarint( "bots_add" );
+
+	if ( wanted <= 0 || !isdefined( level.hasspawned ) )
+		return;
+
+	waited = 0;
+
+	for (;;)
+	{
+		live = 0;
+
+		foreach ( player in level.players )
+		{
+			if ( isdefined( player ) && isdefined( player.bots_spawned ) && player.bots_spawned )
+				live++;
+		}
+
+		if ( live >= wanted || waited >= 25 )
+		{
+			if ( waited >= 25 && live < wanted )
+				setarchive( "printconsole", "BOTS: prematch held 25 s, " + live + "/" + wanted + " bots in - releasing" );
+
+			return;
+		}
+
+		if ( isdefined( level.hasspawned["axis"] ) && level.hasspawned["axis"] > 0 )
+			level.hasspawned["axis"] = 0;
+
+		if ( isdefined( level.hasspawned["allies"] ) && level.hasspawned["allies"] > 0 )
+			level.hasspawned["allies"] = 0;
+
+		wait 0.25;
+		waited += 0.25;
+	}
 }
 
 bots_on_connected()

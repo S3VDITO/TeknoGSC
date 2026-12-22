@@ -78,6 +78,9 @@ CUSTOM INFECTED (new in v0.6.0) - the stock Infected rewritten as a GSC gametype
 
 CHANGES in v0.6.0
   * The custom Infected gametype (see above): bridge override + infect_custom.gsc, 8 dvars.
+  * Joining a FRESH server before the bots no longer breaks the round (all gametypes): the stock player-wait
+    window used to close on the first bot while nine more were still connecting, and they spawned into a
+    running round. The window now stays open until every bot is in.
   * Bots in Infected: the knife kills (before: 205 swings, 0 kills - the victim was only shoved back;
     IW5 takes the knife target from usercmd+0x20 and the stock bot path zeroes it). Survivors shoot
     instead of knifing point-blank (before: 13 knife swings against 3 shots per survivor).
