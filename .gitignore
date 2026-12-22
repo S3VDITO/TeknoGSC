@@ -10,3 +10,4 @@ dist/d3d9.exp
 backup_loader_pre_autobots/
 tokdump.exe
 tokdump.obj
+dist/*.zip
