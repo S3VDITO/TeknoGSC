@@ -54,6 +54,9 @@
 #define SV_ENTER_WORLD     0x4E6E10
 #define SV_CLIENT_BEGIN    0x477CA0
 #define CL_USERINFO        0x20E94
+#define CL_ADR_TYPE         0x28     // netchan remote address type: 0 = NA_BOT / empty, anything else = a real (human) client
+
+
 #define NETCHAN_SETUP      0x4D1AF0
 typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13);
 #define SV_CLIENT_BEGIN    0x477CA0
@@ -138,6 +141,24 @@ static int g_testClientCounter = 0;
 #define BOT_LIMIT 12  // sv_maxclients is 12 in Server.cfg
 LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
 volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
+
+// IS THIS SLOT REALLY FREE? "state == CS_FREE" alone was not enough: a human connecting is
+// handed the slot by SV_DirectConnect but keeps state 0 for a few frames (challenge, loading),
+// and the pump - scanning every frame - claimed that same slot in between. Two clients in one
+// slot: the human got the bot's packets and was dropped with EXE_ERR_CLIENT_CMD_OVERFLOW
+// ("disconnect: transmission error" on his screen) whenever he joined while the bots were
+// connecting. Live 2026-12-23. A slot is free only when EVERY trace of a client is gone:
+//   state == 0, the live userinfo string is empty, the netchan address type is 0 (a human is
+//   NA_IP != 0), and we are not holding it ourselves (g_isBot / a pending enter).
+static int SlotIsFree(BYTE* cl, int i)
+{
+    if (*(int*)(cl + CL_STATE) != 0) return 0;
+    if (*(BYTE*)(cl + CL_ADR_TYPE) != 0) return 0;
+    if (((char*)cl)[0x670] != 0 || ((char*)cl)[CL_USERINFO] != 0) return 0;
+    if (g_isBot[i] || g_botNeedsEnter[i]) return 0;
+    return 1;
+}
+
 volatile LONG g_mapEpoch = 0;        /* bumped by botcmd.c BotCmd_Reassert = the engine rebuilt the GSC builtin table = a FastFile (map) was loaded */
 volatile LONG g_reclaimEpoch = 0;   /* bumped by the dispatcher on setarchive("botreclaim") = bots_init() runs on a new map: drop every slot */
 extern void BotCmd_StockGeneratorOff(void);   /* botcmd.c: force the stock testClients_* generator off */
@@ -475,6 +496,12 @@ void BotPump(void)
               staleLo = 0; staleHi = 0;
               for (int i = 0; i < 64; i++) if (g_isBot[i]) { if (i < 32) staleLo |= 1L << i; else staleHi |= 1L << (i - 32); }
               reloadAt = now; g_lastSpawnTime = now + RELOAD_GRACE_MS;
+              // A new map is a new population: the bots get their names from this counter (bot%d), and
+              // it used to run on across a map_restart - the next ten connected as bot11..bot20 while
+              // the previous ten were still being dropped, so the round briefly held two sets and the
+              // scoreboard listed twenty. Live 2026-12-23: "after a restart the old bots vanish and the
+              // counter goes on from 11". Start the numbering over with the slots.
+              g_autoSpawned = 0;
           }
           prevTime = now;
           if (reloadAt >= 0 && now - reloadAt > RELOAD_SWEEP_MS) { reloadAt = -1; staleLo = staleHi = 0; }
@@ -548,7 +575,7 @@ void BotPump(void)
                 for (int i = 0; i < maxc; i++)
                 {
                     BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-                    if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
+                    if (!SlotIsFree(cl, i)) continue;      // really free: no state, no userinfo, no address, not ours
                     g_lastSpawnTime = now;
                     Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, target, now);
                     DoManualConnect(i);
@@ -643,7 +670,7 @@ static void __cdecl GscAddTestClient(void)
     for (int i = 0; i < maxc; i++)
     {
         BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-        if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
+        if (!SlotIsFree(cl, i)) continue;      // really free: no state, no userinfo, no address, not ours
 
         // Claim only. NOTHING else happens inside the VM: the engine connect path
         // (SV_DirectConnect -> SV_ClientBegin -> GSC connect callbacks) must run on the
