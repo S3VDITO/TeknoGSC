@@ -34,3 +34,9 @@ seta scr_infect_custom_zombiegun "iw5_p99"  // the infected's pistol - emptied, 
 seta scr_infect_custom_zombieattach "none"  // its attachment
 seta scr_infect_custom_roguegun "ac130_105mm_mp"  // the last survivor is armed with this ("none" = off)
 seta scr_infect_custom_rogueammo "2"        // rounds for it
+
+// ---- killcam: the final killcam stutters in its last seconds on Tekno (engine: the archive is shorter than
+//// the 5 s the script rewinds + 2 s posttime). These two shorten it so it does not run into the void.
+//// Do NOT use -enable_slow_motion, it makes the tail worse.
+seta scr_killcam_posttime "0.3"
+seta scr_killcam_time "3.0"

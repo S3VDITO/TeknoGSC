@@ -122,6 +122,14 @@ KNOWN ISSUES (honest - the full list is in the repository README, "Known limits"
     dispatcher reads match the crash site, and runs went from 2-4 minutes to 6+ minutes - but it has
     not been reproduced and eliminated on purpose. If a server dies with nothing in gsc_hook.log,
     check the Windows Application log for that offset.
+  * The FINAL killcam stutters in its last seconds. It is the engine, not a script: the final
+    killcam rewinds the killer's archive ring by a hard-coded 5 s (_damage.gsc: recordfinalkillcam
+    (5.0, ...)) and then holds for scr_killcam_posttime (2 s, hard-coded) - and on Tekno the archive
+    is shorter than on Steam/Plutonium, where the client keeps it. Not fixable in GSC: the missing
+    frames are not there to show. Mitigation (stock dvars the scripts read, nobody registers them):
+        seta scr_killcam_posttime "0.3"
+        seta scr_killcam_time "3.0"
+    and do NOT launch with -enable_slow_motion (it stretches the tail and makes it worse).
   * The AC-130 105 mm given to the last survivor was verified being fired by a bot; how it handles in
     a human's hands (it is the gunship gun, no AC-130 camera) has not been play-tested.
   * AC130 / chopper gunner / osprey / airdrop crates / deployables are ported but were not earned in a test
