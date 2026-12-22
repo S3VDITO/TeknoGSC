@@ -165,6 +165,8 @@ bots_balance()
 bots_manage()
 {
 	level endon( "game_ended" );
+	wait 20;   // never right after a map load: the pump re-arms the slots, the engine re-creates the players
+	over = 0;  // consecutive passes with more bots than wanted before anything is kicked
 
 	for ( ;; )
 	{
@@ -184,19 +186,66 @@ bots_manage()
 		{
 			player = level.players[ i ];
 
-			if ( player bots_is_bot() && isdefined( player.bots_spawned ) )
+			// only a bot that is really a player entity now: after a map change level.players can still hold
+			// the previous map's player entities of the re-armed slots (no name, no sessionstate) next to the
+			// new ones - counting them made every real bot "surplus" and the manager kicked all 10 (14:40)
+			if ( !player bots_is_bot() || !isdefined( player.bots_spawned ) || !isdefined( player.sessionstate ) || !isdefined( player.name ) )
 			{
-				bots[ bots.size ] = player;
+				continue;
+			}
+
+			bots[ bots.size ] = player;
+		}
+
+		// the count the pump works with: DISTINCT client slots (entity numbers), not entities
+		slots = [];
+
+		for ( i = 0; i < bots.size; i++ )
+		{
+			n = bots[ i ] getentitynumber();
+
+			if ( !isdefined( slots[ n ] ) )
+			{
+				slots[ n ] = bots[ i ];
 			}
 		}
 
-		// surplus: the newest bots go first (the last ones in level.players)
+		bots = [];
+
+		for ( n = 0; n < 64; n++ )
+		{
+			if ( isdefined( slots[ n ] ) )
+			{
+				bots[ bots.size ] = slots[ n ];
+			}
+		}
+
+		// surplus: only when it persists for 3 passes (6 s) - right after a map change the engine has both
+		// the old and the new player entities of a slot in level.players for a moment, and kicking on that
+		// made the pump reconnect, the script kick, ... forever (session 2026-12-22 14:2x)
+		if ( bots.size > want )
+		{
+			over++;
+
+			if ( over < 3 )
+			{
+				continue;
+			}
+		}
+		else
+		{
+			over = 0;
+		}
+
+		// the newest bots go first (the last ones in level.players)
 		for ( i = bots.size - 1; i >= want; i-- )
 		{
 			bot = bots[ i ];
 			bots_log( 0, "kick " + bots_name( bot ) + " (bots_add " + want + ")" );
 			kick( bot getentitynumber() );
 		}
+
+		over = 0;
 
 		// a fixed team: move bots that autoassigned elsewhere (one per pass: a switch respawns them)
 		if ( team == "allies" || team == "axis" )

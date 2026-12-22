@@ -444,9 +444,32 @@ void BotPump(void)
             BYTE* clients = (BYTE*)SVS_CLIENTS;
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
             int target = BotTargetCount(maxc);
-            int liveBots = 0;
+            int liveBots = 0;   // every claimed slot that is not CS_FREE: connected, connecting, primed, zombie
             for (int i = 0; i < maxc; i++)
                 if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+            // A claimed slot that never reaches "playing" (after a map change one re-armed slot can sit in
+            // CS_PRIMED for good) must not be treated as a free seat: the old count of state-5 slots saw
+            // "9/10", connected an 11th bot, the script kicked the surplus, repeat - an endless
+            // kick/connect loop after a map change (session 2026-12-22 14:2x). Such a slot is reclaimed
+            // instead: 15 s in a non-active state -> back to CS_FREE, then the normal flow refills it.
+            {
+                static int stuckAt[64];
+                for (int i = 0; i < maxc; i++)
+                {
+                    if (!g_isBot[i]) { stuckAt[i] = 0; continue; }
+                    int st = *(int*)(clients + (size_t)i * CLIENT_STRIDE);
+                    if (st == 5) { stuckAt[i] = 0; continue; }
+                    if (st == 0) { stuckAt[i] = 0; continue; }
+                    if (!stuckAt[i]) { stuckAt[i] = now; continue; }
+                    if (now - stuckAt[i] > 15000)
+                    {
+                        BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                        Log("addtestclient: slot %d stuck in state %d for %d ms -> reclaimed", i, st, now - stuckAt[i]);
+                        BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0);
+                        memset(cl, 0, CLIENT_STRIDE); stuckAt[i] = 0;
+                    }
+                }
+            }
             // diagnostics: once per 2 s, the state of every bot slot (why no spawn / no reclaim after a map change)
             { static int diagAt = -1;
               if (g_autoSpawned > 0 && (diagAt < 0 || now - diagAt > 30000))
