@@ -496,7 +496,12 @@ bots_join()
 
 	// A class is needed to spawn - but ONLY ask for one when there is none. A changeclass on an
 	// already-spawned player re-runs the stock class menu and freezes the bot.
-	if ( !isdefined( self.class ) || self.class == "" )
+	// INFECT: never change the class. The gametype hands every player the "gamemode" class
+	// (pers["gamemodeLoadout"] = spas12 for survivors, the empty pistol for the infected). A
+	// "changeclass custom1" on top of it swaps that loadout for the bot's own custom class, and a
+	// test client's playerdata is empty - so the survivors spawned weaponless and spent the round
+	// knifing (live: "I have a gun, the bots don't"; 38 shots against 315 knife swings).
+	if ( level.gametype != "infect" && ( !isdefined( self.class ) || self.class == "" ) )
 	{
 		pick = "custom" + ( randomint( 5 ) + 1 );
 		self notify( "menuresponse", "changeclass", pick );

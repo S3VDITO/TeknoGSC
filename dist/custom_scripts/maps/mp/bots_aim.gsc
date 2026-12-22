@@ -847,13 +847,15 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	nadeAimOffset = self bots_aim_nade_offset( curweap, dist );
 
-	// MELEE-ONLY BOTS (Infected zombies: knife + throwing knife, or a pistol with an empty clip).
-	// can_fire() is false for them by design (curweap "none" or 0 rounds), but they must still
-	// track the target and KNIFE it. Until this block the function returned right at the gate,
-	// so a zombie never even looked at its victim - it stood still and did nothing (live: 10
-	// knife-only bots, 0 knife attempts). Same decision as the stock one below (cone + distance
-	// + reaction time), just taken before the fire gate.
-	if ( !self bots_aim_can_fire( curweap ) )
+	// MELEE-ONLY BOTS (Infected zombies: no firearm, knife + throwing knife).
+	// can_fire() is false for them by design, but they must still track the target and KNIFE it.
+	// Until this block the function returned right at the gate, so a zombie never even looked at
+	// its victim - it stood still and did nothing (live: 10 knife-only bots, 0 knife attempts).
+	// Same decision as the stock one below (cone + distance + reaction time), just taken before
+	// the fire gate. INFECT ZOMBIES ONLY: a SURVIVOR whose shotgun runs dry also has can_fire()
+	// false, and he must reload, not knife - with this block open to everyone the survivors spent
+	// the round knifing (live: 93 knife swings against 3 shots for one survivor).
+	if ( !self bots_aim_can_fire( curweap ) && self bots_infect_zombie() )
 	{
 		if ( !self.bots_aim_knifing_after && obj.trace_time > skill.reaction_time && dist < BOTS_AIM_KNIFE_DIST2 && getdvarint( "bots_play_knife" ) )
 		{

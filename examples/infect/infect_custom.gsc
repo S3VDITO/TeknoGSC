@@ -122,10 +122,14 @@ infc_cfg_drafttime()
 
 infc_cfg_zombiegun()
 {
+	// "none" by default. An empty pistol in the secondary slot BREAKS the knife: the engine holds
+	// the pistol as the current weapon and "+melee" becomes a pistol-whip that does nothing -
+	// live, "the zombie has a knife only when a gun is in his hands". With no firearm at all the
+	// engine draws the knife and the stab kills (verified both ways).
 	var_0 = getdvar( "scr_infect_custom_zombiegun" );
 
 	if ( var_0 == "" )
-		return "iw5_p99";
+		return "none";
 
 	return var_0;
 }
