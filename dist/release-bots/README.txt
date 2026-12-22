@@ -31,6 +31,9 @@ DVARs (admin\Server.cfg, all optional)
   bots_main_chat 1            chat                    bots_grenade_flee 1    run from live grenades
   bots_debug 0                0 lifecycle / 1 patrol / 2 targets / 3 diagnostics (gsc_hook.log volume!)
 
+STATS: this Tekno build does not write scripts\games_mp.log even with logfile 2 - gsc_hook.log (next to the exe) is
+the bot log; tools/bots_smoke.ps1 in the repo summarises it (kills / shots / errors per run).
+
 LOG (gsc_hook.log):  BOTS: waypoints mp_dome 209 nodes ... BOTS: spawn bot1 ... BOTS: fired bot3 #1 ...
   BOTS: dom flags allies-axis 1-2 ... BOTS: obj bot4 sd planting _b ... BOTS: chat bot2 ...
 
