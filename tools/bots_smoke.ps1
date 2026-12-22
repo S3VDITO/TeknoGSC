@@ -28,10 +28,7 @@ function Say($m) { Write-Host ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m)
 if (-not $NoDeploy) {
     Say "deploy: dist/custom_scripts -> game"
     Copy-Item -Path (Join-Path $Repo "dist\custom_scripts\maps") -Destination (Join-Path $Game "custom_scripts") -Recurse -Force
-    # the loader's compile cache goes stale when the include graph changes (a stale bots_waypoints cache
-    # crashed the server at the first far call after bots_waypoints_load, smoke p4-*); it rebuilds in ~2 s
-    $cache = Join-Path $Game "custom_scripts\.cache"
-    if (Test-Path $cache) { Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue; Say "deploy: compile cache cleared" }
+    # (the old compile cache is gone: the loader recompiles every source on every map load)
     $dll = Join-Path $Repo "dist\d3d9.dll"
     if ((Test-Path $dll) -and ((Get-Item $dll).LastWriteTime -gt (Get-Item (Join-Path $Game "d3d9.dll")).LastWriteTime)) {
         Copy-Item (Join-Path $Game "d3d9.dll") (Join-Path $Game ("d3d9.dll.prev-" + $Tag)) -Force

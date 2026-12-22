@@ -42,7 +42,7 @@ Gametypes: `war`, `dm`, `dom`, `sd`, `koth` (hq), `sab`, `ctf` — pick one in `
 
 1. Put `custom_scripts/maps/mp/yourmod/thing.gsc` next to the others. The folder layout mirrors the engine's script paths.
 2. Start it from `custom_scripts/maps/mp/_tekno_entry.gsc`: add `thread maps\mp\yourmod\thing::thing_init();`
-3. Restart the server (or change the map). The first time the engine asks for the script, the loader compiles it. Edit the file and restart - a source newer than its cache is recompiled automatically; set `seta gsc_cache 0` in `admin/Server.cfg` to recompile on every map load.
+3. Restart the server (or change the map). The first time the engine asks for the script, the loader compiles it. Edit the file and restart - **every source is recompiled on every map load** (no script cache, nothing stale can ever be served).
 
 ```gsc
 // custom_scripts/maps/mp/yourmod/thing.gsc
@@ -88,6 +88,8 @@ The Pave Low and Predator are GSC ports of `PaveLow.cs` and `RemoteMissile.cs` f
 ## The bots — Bot Warfare for TeknoMW3
 
 A port of **Bot Warfare for IW5** by [INeedGames / ineedbots](https://github.com/ineedbots) (used with credit — thank you for releasing it the way you did). Everything runs as GSC on the stock engine; the dll only supplies what the engine has no builtins for: connecting test clients, feeding their input (movement, buttons, **weapon select**), and writing the per-map waypoint selector.
+
+**Demo video** ([youtube.com/watch?v=pbmk2TJUf2g](https://youtu.be/pbmk2TJUf2g)) — bots fighting on a live server. Recorded on an earlier build: the in-game lag/stutter visible in the video has been fixed since (v0.5.3 filters the log noise that caused it), so on a current build you will not see that behaviour.
 
 | Subsystem | State | Where |
 |---|---|---|

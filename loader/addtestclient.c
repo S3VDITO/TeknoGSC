@@ -85,9 +85,9 @@ static void* DvarFindVar(const char* name)
 typedef int (__cdecl* DvarGetIntFn)(const char* name);
 #define BOTS_ADD_DVAR "bots_add"
 // The pump's bot count: engine dvar "bots_add" (admin\Server.cfg: set bots_add 6, or the console),
-// default 10, re-read on every pump pass, never the last 2 slots (humans). The loader's own dvar
-// precedent (gsc_cache, hook_core.h ReadCacheMode) parses Server.cfg because the loader had no engine
-// dvar access; here the engine lookup is available, so the dvar is read where it actually lives.
+// default 10, re-read on every pump pass, never the last 2 slots (humans). Older loader code parsed
+// Server.cfg by hand because the loader had no engine dvar access; here the engine lookup is
+// available, so the dvar is read where it actually lives.
 // bots_add (admin\Server.cfg: set bots_add 10, or the console / RCON): how many bots to keep connected.
 // DEFAULT 0 = bots are OFF until the server config asks for them (it used to be 10 unconditionally).
 // Re-read every pump pass: raise it to add bots (one connect per second), lower it and the script side

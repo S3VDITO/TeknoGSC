@@ -45,7 +45,7 @@ Known engine issue, not the loader: about 1 in 5 starts dies at "Starting Server
 * **Entry point with no overrides**: `maps/mp/gametypes/_tweakables.gsc` (stock + one line) is loaded by the
   engine on every map and gametype and starts `maps/mp/_tekno_entry.gsc`. Verified in game.
 * Brand-new scripts of any size (killstreak overrides 0.9-1.5 KB, HUD, ...), compiled by the loader.
-* `gsc_cache` dvar (`admin\Server.cfg`): `1` recompile only when a source is newer, `0` recompile every map load.
+* No script cache: every source is recompiled on every map load (the former `gsc_cache` dvar is gone).
 * `gsc_slotdump 1`: prints the stock stack/code slot of every gametype (overrides must fit).
 * An override that does not fit its stock slot is refused with a console message, never loaded truncated.
 * **Bots work end to end: 10 bots, 5 vs 5, walking, killable - no InfinityScript plugin, no Bot

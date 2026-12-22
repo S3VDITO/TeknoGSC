@@ -415,34 +415,7 @@ extern int HotCompile(const char*, const char*, int, unsigned char**, unsigned l
 extern int HotTokenName(unsigned long id, char* out, int outLen);   // stock script token id -> engine path
 static HotCompileFn g_hotCompile = NULL;
 static char g_stockDir[MAX_PATH] = "";
-static char g_cacheDir[MAX_PATH] = "";      // <custom_scripts>\.cache  (compiled pairs live here)
-
-// gsc_cache dvar (admin\Server.cfg: "seta gsc_cache 0"). 1 = default: a source is recompiled only
-// when it is newer than its cached pair. 0 = every source is recompiled on every map load.
-// Read once, lazily: the loader has no engine dvar access, so the config file is parsed directly.
-static int g_cacheMode = -1;
-static int ReadCacheMode(void)
-{
-    if (g_cacheMode >= 0) return g_cacheMode;
-    g_cacheMode = 1;
-    char exeDir[MAX_PATH]; GetModuleFileNameA(NULL, exeDir, MAX_PATH); exeDir[MAX_PATH - 1] = 0;
-    char* slash = strrchr(exeDir, '\\'); if (slash) *slash = 0;
-    char cfg[MAX_PATH]; _snprintf(cfg, sizeof(cfg) - 1, "%s\\admin\\Server.cfg", exeDir);
-    HANDLE h = CreateFileA(cfg, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE) return g_cacheMode;
-    char buf[16384]; DWORD n = 0; ReadFile(h, buf, sizeof(buf) - 1, &n, NULL); CloseHandle(h); buf[n] = 0;
-    // last "set/seta gsc_cache <n>" wins, like the engine
-    char* ctx = NULL; char* line = strtok_s(buf, "\r\n", &ctx);
-    for (; line; line = strtok_s(NULL, "\r\n", &ctx))
-    {
-        char word[32], dvar[32], val[32];
-        if (sscanf_s(line, "%31s %31s %31s", word, (unsigned)sizeof(word), dvar, (unsigned)sizeof(dvar), val, (unsigned)sizeof(val)) != 3) continue;
-        if (_stricmp(word, "set") && _stricmp(word, "seta") && _stricmp(word, "sets")) continue;
-        if (_stricmp(dvar, "gsc_cache")) continue;
-        g_cacheMode = atoi(val) ? 1 : 0;
-    }
-    return g_cacheMode;
-}
+static char g_cacheDir[MAX_PATH] = "";      // <custom_scripts>\.cache  (compiled pairs live here; scratch output, rewritten on every map load)
 
 // full path of the cached pair for an engine name: <custom_scripts>\.cache\maps\mp\...(+".code")
 static int CachePathFor(const char* engineName, const char* ext, char* out, int outLen)
@@ -456,7 +429,6 @@ static int CachePathFor(const char* engineName, const char* ext, char* out, int 
     return (n > 0 && n < outLen - 1);
 }
 
-static int g_hotDbg = 0;
 static int g_idResolvedDbg = 0;
 
 // Diagnostic (gsc_slotdump 1 in admin\Server.cfg): ask the engine for the stock header of every
@@ -483,9 +455,9 @@ static void SlotDump(int enabled)
         ConPrint("  %-8s stack %6u   code %6u\n", kGametypes[i], h->len2 + 1, h->fieldC + 1);
     }
 }
-// Compile <custom_scripts>\<name>.gsc into the cache. Not called when a pair sits next to the
-// source: such a pair is either hand-built with pack_gsc.py (stock overrides) or deliberately
-// shipped, and the loader never overwrites it.
+// Compile <custom_scripts>\<name>.gsc fresh on every map load. Not called when a pair sits next
+// to the source: such a pair is either hand-built with pack_gsc.py (stock overrides) or
+// deliberately shipped, and the loader never overwrites it.
 // Returns 1 when a fresh pair is in the cache.
 // ---- virtual script maps/mp/bots_wp_cur: one far call into the waypoint file of the RUNNING map ------------
 // Why: the engine fixes up every far call of a script when that script loads, and the loader fetches
@@ -590,35 +562,19 @@ static int TryHotCompile(const char* path, const char* engineName)
     if (!g_hotCompile) return 0;
     if (engineName && !_stricmp(engineName, "maps/mp/bots_wp_cur"))
     {
-        // the selector source changes with the map: drop its cached pair so the compile below sees the new source
-        if (WriteWaypointSelector())
-        {
-            char sp[MAX_PATH], cp[MAX_PATH];
-            if (CachePathFor(engineName, "", sp, sizeof(sp))) DeleteFileA(sp);
-            if (CachePathFor(engineName, ".code", cp, sizeof(cp))) DeleteFileA(cp);
-        }
+        // the selector source is regenerated for the running map right before the compile below
+        WriteWaypointSelector();
     }
     char gscPath[MAX_PATH]; _snprintf(gscPath, sizeof(gscPath) - 1, "%s.gsc", path);
     HANDLE hg = CreateFileA(gscPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hg == INVALID_HANDLE_VALUE) return 0;   // no source: nothing to compile
-    FILETIME srcTime; GetFileTime(hg, NULL, NULL, &srcTime); CloseHandle(hg);
-    Log("hotload: %s has a source -> cache mode %d", engineName, ReadCacheMode());
+    CloseHandle(hg);
+    Log("hotload: %s has a source", engineName);
 
-    // cached pair up to date? (only when caching is on)
     char stackPath[MAX_PATH], codePath[MAX_PATH];
     if (!CachePathFor(engineName, "", stackPath, sizeof(stackPath)) || !CachePathFor(engineName, ".code", codePath, sizeof(codePath))) return 0;
 
-    if (ReadCacheMode())
-    {
-        HANDLE hc = CreateFileA(codePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-        if (hc != INVALID_HANDLE_VALUE)
-        {
-            FILETIME codeTime; int have = GetFileTime(hc, NULL, NULL, &codeTime); CloseHandle(hc);
-            if (have && CompareFileTime(&srcTime, &codeTime) <= 0) { Log("hotload: %s cache pair is up to date", engineName); return 0; }
-        }
-        if (g_hotDbg < 3) { g_hotDbg++; Log("hotload: %s source is newer than the cache -> recompiling", engineName); }
-    }
-
+    // no cache: every source is recompiled on every map load; the pair in .cache is scratch output
     unsigned char *stk = NULL, *code = NULL; unsigned long stkLen = 0, codeLen = 0; char err[512];
     Log("hotload: compiling %s begin", engineName);
     if (!g_hotCompile(gscPath, g_stockDir[0] ? g_stockDir : ".", 0, &stk, &stkLen, &code, &codeLen, err, sizeof(err)))
@@ -731,16 +687,16 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     for (char* p = path; *p; ++p) if (*p == '/') *p = '\\';
 
     // TeknoGSC: a pair next to the source (hand-built with pack_gsc.py, e.g. stock overrides) is
-    // used as is. Otherwise the source is compiled (first time, when newer than the cache, or
-    // always if gsc_cache 0) and the pair is read from <custom_scripts>\.cache\.
+    // used as is. Otherwise the source is recompiled on every map load (no cache) and the pair is
+    // read from <custom_scripts>\.cache\ (scratch output, always overwritten).
     char pairPath[MAX_PATH]; strncpy(pairPath, path, sizeof(pairPath) - 1); pairPath[sizeof(pairPath) - 1] = 0;
     {
         HANDLE hp = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
         if (hp == INVALID_HANDLE_VALUE)
         {
             // No hand-built pair: the pair for this script lives in the cache. TryHotCompile
-            // refreshes it if needed (or always, with gsc_cache 0) and returns 1 only when it
-            // compiled; a fresh cache returns 0, so the cache path must be used regardless.
+            // recompiles the source and returns 1 only when it compiled; the cache path must be
+            // used regardless.
             char cp[MAX_PATH];
             if (CachePathFor(name, "", cp, sizeof(cp))) strncpy(pairPath, cp, sizeof(pairPath) - 1);
             TryHotCompile(path, name);

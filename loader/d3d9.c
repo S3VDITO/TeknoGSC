@@ -115,7 +115,7 @@ static void EarlyInstall(void)
     char* slash = strrchr(exeDir, '\\'); if (slash) *slash = 0;
     _snprintf(g_root, MAX_PATH - 1, "%s\\custom_scripts", exeDir);
     _snprintf(g_stockDir, MAX_PATH - 1, "%s\\stock", g_root);   // stock .gscbin for #include
-    _snprintf(g_cacheDir, MAX_PATH - 1, "%s\\.cache", g_root);   // compiled pairs (gsc_cache dvar)
+    _snprintf(g_cacheDir, MAX_PATH - 1, "%s\\.cache", g_root);   // compiled pairs, rewritten on every map load
     CreateDirectoryA(g_cacheDir, NULL);
     g_hotCompile = HotCompile;   // TeknoGSC: compile .gsc sources on first fetch
     {   // gsc_slotdump 1: print the stock slot of every gametype once the engine can answer (read-only)

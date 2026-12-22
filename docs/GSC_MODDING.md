@@ -5,8 +5,7 @@ with Ghidra decompiles of the engine's script loader and VM, and with control ru
 
 ## How a script gets loaded
 * Put the **source** at `<game>\custom_scripts\<engine path>.gsc`, e.g. `custom_scripts\maps\mp\killstreaks\_my_streak.gsc`. Only `.gsc` files live there.
-* When the engine first asks for `<engine path>`, the loader compiles the source in memory (gsc-tool, linked into `d3d9.dll`) and caches the result under `custom_scripts\.cache\`. Delete that folder to force a full recompile.
-* **`gsc_cache` dvar** (`admin\Server.cfg`, read at startup): `1` (default) recompiles a source only when it is newer than its cache; `0` recompiles every source on every map load.
+* When the engine asks for `<engine path>`, the loader compiles the source in memory (gsc-tool, linked into `d3d9.dll`) and writes the result under `custom_scripts\.cache\` - scratch output only. **There is no cache: every source is recompiled on every map load**, so an edited script (or a changed `#include` graph) always takes effect at the next map change or restart.
 * `#include` is resolved against `custom_scripts\` (your other `.gsc` files) and `custom_scripts\stock\` (pre-compiled stock scripts shipped with the loader). Keep `stock\` as it is.
 * A script is loaded on **first reference**: a `::` call from a script that is already loading. There is no preload. Every load is printed to the server console as `[GSC] loaded ...`; compile errors as `[GSC] ERROR in <file>: ...` (the script is skipped, the server keeps running).
 * The engine asks for stock scripts **by token id** (`987` = `maps/mp/gametypes/_globallogic`). The loader translates ids to paths, so `custom_scripts\maps\mp\gametypes\_globallogic.gsc` is found when the engine asks for `987`.
