@@ -1208,10 +1208,19 @@ bots_random_node()
 
 
 // ================================================================================================
-//  INFECT (custom gametype rules on stock Infected). All logic lives HERE in bots.gsc: this
-//  script's variable pools are proven by war (spawnstructs, goals, arrays); the same logic in a
-//  small custom script overflowed its pool - "exceeded maximum number of parent script variables"
-//  the moment a player was converted. Started from bots_init when g_gametype is infect.
+//  INFECT. The GAMETYPE lives in maps/mp/infect_custom.gsc (the bridge override
+//  custom_scripts/maps/mp/gametypes/infect.gsc -> a new script, no size limit): loadouts,
+//  starting infected, survivor HP, the final-rogue howitzer. This file keeps the BOT side only:
+//    - bots_infect_brain: infected bots chase the nearest survivor
+//    - bots_infect_extra / bots_infect_hp: STOCK-GAMETYPE FALLBACK, they run only when the
+//      bridge is not live (level.infect_custom_active unset) - otherwise two owners would
+//      double-convert
+//    - bots_aim_can_fire: the infected never shoot (the knife is their weapon)
+//    - bots_balance: never moves a bot between teams in infect (the team IS the round state)
+//  Started from bots_init when g_gametype is infect.
+//  (The old "a small custom script overflowed its variable pool" note is history: the full-size
+//  infect_custom.gsc ran clean for minutes live; the real crashes of that time were bots.gsc
+//  edits - see git 7682fd2..7142e91.)
 // ================================================================================================
 bots_infect_init()
 {
