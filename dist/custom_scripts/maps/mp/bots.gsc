@@ -40,7 +40,7 @@ bots_init()
 	setdvar( "bots_join_delay", "3" );
 
 	// log gate: 0 = lifecycle events only (join/spawn/death/balance), 1 = + patrol (reached/replan),
-	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
+	// 2 = + target changes. Per-frame output is never logged (port contract rule 6: a synchronous file
 	// write from 10 bots every 50 ms froze the server).
 	// ---- server config (admin\Server.cfg) -----------------------------------------------------------------
 	// seta bots_add 10            how many bots to keep connected (0 = none: the dll pump adds nothing by
@@ -55,7 +55,7 @@ bots_init()
 	level.bots_join_team = getdvar( "bots_team" );
 
 	setdvarifuninitialized( "bots_debug", "0" );
-	// a new map: tell the pump to drop the bot slots of the previous map so they reconnect (BOTS_BUGLOG A)
+	// a new map: tell the pump to drop the bot slots of the previous map so they reconnect (the README (bots: map-change rejoin))
 	setarchive( "botreclaim" );
 	setdvarifuninitialized( "bots_play_against_humans", "1" );   // Bot Warfare behaviour; 0 = the dev mode (bots never target a human)
 	level.bots_vs_humans = getdvarint( "bots_play_against_humans" );

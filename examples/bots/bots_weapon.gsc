@@ -9,7 +9,7 @@
 //   _bot_utility.gsc  : WeaponIsFullAuto, getConeDot, bwArrRemove, bw_waittill_any_timeout, pressFire / pressADS
 //   _bot.gsc          : level.bots_fullautoguns and the level.bots_*distance values (as #defines)
 //
-// Primitives are the only thing that differs from BW (see PORT_CONTRACT.md): every function is
+// Primitives are the only thing that differs from BW (see the TeknoGSC README): every function is
 // bots_weapon_* (rule 1), buttons go through setarchive( "botaction", slot, ... ) (rule 3), BW's
 // self.bot.* struct is self.bots_* (rule 8). No angles are written from this file, no movement either:
 // bots_movetowards owns botmovement, bots_aim owns setplayerangles.

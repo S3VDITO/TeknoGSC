@@ -4,7 +4,7 @@
 //
 // Called from bots.gsc bots_wp_load() 2 s after the map's wps_<map>.gsc set level.waypoints
 // (the map selector itself is the loader-written maps/mp/bots_wp_cur, see hook_core.h).
-// Data: level.waypoints[i].origin / .type / .children[] - see PORT_CONTRACT.md and bots_nav.gsc.
+// Data: level.waypoints[i].origin / .type / .children[] - see the TeknoGSC README and bots_nav.gsc.
 //
 // 36 maps, 8338 waypoints:
 //    map              file                     nodes

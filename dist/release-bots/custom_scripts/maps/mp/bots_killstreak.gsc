@@ -28,7 +28,7 @@
 //     the stock links the player's VIEW to the thing steered (controlslinkto / playerlinkweaponviewtodelta) and
 //     the thing follows the player's angles - so steering = self setplayerangles(), the same call the stock makes
 //     itself (_ac130::attachplayer, _remotemortar::lookcenter) and the way dist/.../killstreaks/_adv_predator.gsc
-//     reads its drone. There is no botremoteangles primitive in the dll (PORT_CONTRACT rule 2)
+//     reads its drone. There is no botremoteangles primitive in the dll (port contract rule 2)
 //
 //   BW                                                                -> here
 //   _bot.gsc bots_play_killstreak / bots_play_take_carepackages        -> the same two dvars (+ bots_play_remote, bots_ks_*: NOT BW)

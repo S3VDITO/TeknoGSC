@@ -58,7 +58,7 @@
 // random roll). The grenade line hangs on the engine's "grenade_fire" ( grenade, weapon ) on the bot, the notify
 // bots_grenade.gsc already watches.
 //
-// PRIMITIVES (PORT_CONTRACT.md): self sayteam( text ) / self sayall( text ) - stock IW5 player methods, used by the stock
+// PRIMITIVES (the TeknoGSC README): self sayteam( text ) / self sayall( text ) - stock IW5 player methods, used by the stock
 // maps\mp\gametypes\_quickmessages.gsc (doquickmessage: sayall when level.quickmessagetoall, else sayteam). Verified in the
 // stock IW5 script source (Plutonium's dump of the retail scripts, github.com/SkyN9ne/Plutonium-IW5-GSC @ 42f3db2:
 // _quickmessages.gsc lines 192 / 203, and the five sound aliases above in its quickcommands / quickstatements). The local

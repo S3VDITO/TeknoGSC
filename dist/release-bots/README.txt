@@ -66,7 +66,7 @@ CHANGES in v0.5.3
     smaller. The log write is still synchronous (an async writer is in the code, opt-in with
     GSC_LOGLINE_ASYNC=1, it could hang a map load in tests - not understood yet).
 
-KNOWN ISSUES (honest - details in docs/BOTS_BUGLOG.md in the repo)
+KNOWN ISSUES (honest - the full list is in the repository README, "Known limits")
   * AC130 / chopper gunner / osprey / airdrop crates / deployables are ported but were not earned in a test
     run (the default streak triple is uav, predator, helicopter - set bots_ks_streaks to try them).
   * Killcam and the waypoint editor are not ported.

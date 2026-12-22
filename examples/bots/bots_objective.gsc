@@ -1,6 +1,6 @@
 // bots_objective.gsc - objectives and team play for the TeknoMW3 bot port.
 // Port of ineedbots' Bot Warfare for IW5 (_bot_script.gsc objective thinkers + the SetScriptGoal
-// walking they use, from _bot_internal.gsc). Everything here follows PORT_CONTRACT.md.
+// walking they use, from _bot_internal.gsc). Everything here follows the TeknoGSC README.
 //
 // GAMETYPES COVERED (level.gametype on Tekno = lowercased g_gametype):
 //   war  (TDM) : no objective; camp + follow only (team play). bots_play_obj threads return at once.
@@ -169,7 +169,7 @@ bots_objective_init()
 }
 
 // Domination: one line per CHANGE of the flag counts (the proof that caps really happen). Polled every
-// 0.5 s, logged only on a change - never per frame (PORT_CONTRACT rule 6).
+// 0.5 s, logged only on a change - never per frame (port contract rule 6).
 bots_obj_score_log()
 {
 	level endon( "game_ended" );

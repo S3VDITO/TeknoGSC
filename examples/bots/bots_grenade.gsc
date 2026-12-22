@@ -49,7 +49,7 @@
 // (level.bots_grenade_nade_pct / _ads_ms / _look_ms / _aim_s; the preset is picked from bots_skill exactly like
 // bots_aim_pick_skill, rolled once per bot) for the case that bots_aim.gsc is not wired.
 //
-// PRIMITIVES (PORT_CONTRACT.md): +frag / +smoke / -frag / -smoke through setarchive( "botaction", slot, ... ) -
+// PRIMITIVES (the TeknoGSC README): +frag / +smoke / -frag / -smoke through setarchive( "botaction", slot, ... ) -
 // the dll LATCHES a button until the opposite verb, which is exactly BW's "held = cook, release = throw".
 // Angles only through setplayerangles(). No movement is written except by the NOT BW flee burst.
 //
