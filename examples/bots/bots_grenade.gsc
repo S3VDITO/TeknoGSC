@@ -1054,8 +1054,8 @@ bots_grenade_can_throw_at( last_pos, target )
 		return undefined;
 	}
 
-	// NOT BW (dev mode)
-	if ( bots_grenade_human_near( last_pos, level.bots_grenade_human_dist2 ) )
+	// NOT BW (dev mode): off with bots_play_against_humans 1
+	if ( !level.bots_vs_humans && bots_grenade_human_near( last_pos, level.bots_grenade_human_dist2 ) )
 	{
 		return undefined;
 	}
@@ -1205,7 +1205,7 @@ bots_grenade_think()
 			continue;
 		}
 
-		if ( bots_grenade_human_near( loc, level.bots_grenade_human_dist2 ) )
+		if ( !level.bots_vs_humans && bots_grenade_human_near( loc, level.bots_grenade_human_dist2 ) )
 		{
 			continue;   // NOT BW (dev mode)
 		}

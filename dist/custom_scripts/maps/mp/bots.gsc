@@ -43,6 +43,8 @@ bots_init()
 	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
 	// write from 10 bots every 50 ms froze the server).
 	setdvarifuninitialized( "bots_debug", "0" );
+	setdvarifuninitialized( "bots_play_against_humans", "1" );   // Bot Warfare behaviour; 0 = the dev mode (bots never target a human)
+	level.bots_vs_humans = getdvarint( "bots_play_against_humans" );
 	level.bots_log_gate = 0;
 	setarchive( "printconsole", "BOTS: init begin map=" + getdvar( "mapname" ) );
 
@@ -902,8 +904,9 @@ bots_target_loop()
 			continue;
 		}
 
-		// bots fight bots: a human on the server is never targeted (dev mode - do not touch the player)
-		if ( !player bots_is_bot() )
+		// Bot Warfare: humans are enemies like bots are. bots_play_against_humans 0 = the old dev mode
+		// (never target a human), for servers that only want bot-vs-bot in the background.
+		if ( !level.bots_vs_humans && !player bots_is_bot() )
 		{
 			continue;
 		}
@@ -1010,7 +1013,7 @@ bots_watch_enemies()
 		{
 			player = level.players[ i ];
 
-			if ( player == self || !player bots_is_bot() || ( level.teambased && player.team == self.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
+			if ( player == self || ( !level.bots_vs_humans && !player bots_is_bot() ) || ( level.teambased && player.team == self.team ) || player.sessionstate != "playing" || !isreallyalive( player ) )
 			{
 				continue;
 			}

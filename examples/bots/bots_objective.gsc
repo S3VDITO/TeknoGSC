@@ -165,6 +165,33 @@ bots_objective_init()
 	// the printconsole dispatcher is installed a frame after bots_init runs (see bots_init): the
 	// synchronous line would be dropped, so say it from a thread
 	level thread bots_obj_init_log( wpcount );
+	level thread bots_obj_score_log();
+}
+
+// Domination: one line per CHANGE of the flag counts (the proof that caps really happen). Polled every
+// 0.5 s, logged only on a change - never per frame (PORT_CONTRACT rule 6).
+bots_obj_score_log()
+{
+	level endon( "game_ended" );
+	last = "";
+
+	for ( ;; )
+	{
+		wait 0.5;
+
+		if ( level.gametype != "dom" )
+		{
+			continue;
+		}
+
+		cur = maps\mp\gametypes\dom::getteamflagcount( "allies" ) + "-" + maps\mp\gametypes\dom::getteamflagcount( "axis" );
+
+		if ( cur != last )
+		{
+			last = cur;
+			setarchive( "printconsole", "BOTS: dom flags allies-axis " + cur );
+		}
+	}
 }
 
 bots_obj_init_log( wpcount )
