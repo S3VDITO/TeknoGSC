@@ -553,12 +553,6 @@ bots_ks_spawn()
 
 	self thread bots_ks_think();                    // BW bot_killstreak_think: the use loop
 	self thread bots_ks_watch_remote();             // BW watchUsingRemote: the steer / gun threads
-	// TEMP ksdbg2: control - does switchtoweapon work for an ORDINARY weapon on a bot? (slot 3 only, once per life)
-	if ( !isdefined( level.bots_ks_pistol_done ) && getdvarint( "bots_ks_debug" ) >= 2 && isdefined( level.bots_loadouts ) )
-	{
-		level.bots_ks_pistol_done = 1;
-		self thread bots_ks_dbg_pistol();
-	}
 	self thread bots_ks_use_remote_turret_watch();  // BW bot_watch_use_remote_turret
 
 	if ( getdvarint( "bots_play_take_carepackages" ) )
@@ -1837,7 +1831,6 @@ bots_ks_select_slot( streak )
 		}
 	}
 
-	self bots_ks_log( "select-want " + streak + " slot=" + slot + " idx=" + ( isdefined( self.killstreakindexweapon ) ? self.killstreakindexweapon : "?" ) + " names=" + ( isdefined( self.pers[ "killstreaks" ][ 0 ] ) && isdefined( self.pers[ "killstreaks" ][ 0 ].streakname ) ? self.pers[ "killstreaks" ][ 0 ].streakname : "-" ) + "," + ( isdefined( self.pers[ "killstreaks" ][ 1 ] ) && isdefined( self.pers[ "killstreaks" ][ 1 ].streakname ) ? self.pers[ "killstreaks" ][ 1 ].streakname : "-" ) + "," + ( isdefined( self.pers[ "killstreaks" ][ 2 ] ) && isdefined( self.pers[ "killstreaks" ][ 2 ].streakname ) ? self.pers[ "killstreaks" ][ 2 ].streakname : "-" ) + " avail0=" + ( isdefined( self.pers[ "killstreaks" ][ 0 ] ) && isdefined( self.pers[ "killstreaks" ][ 0 ].available ) ? self.pers[ "killstreaks" ][ 0 ].available : "?" ) );
 
 	if ( slot < 0 )
 	{
@@ -1957,20 +1950,6 @@ bots_ks_use_simple( streak, ksweap )
 	self bots_ks_select_slot( streak );
 	self bots_ks_stop_moving( 1 );
 
-	// TEMP ksdbg: the uav is the control (a plain streak, no ride gates) - its first 3 calls only
-	if ( streak == "uav" )
-	{
-		if ( !isdefined( level.bots_ks_dbg_n_uav ) )
-		{
-			level.bots_ks_dbg_n_uav = 0;
-		}
-
-		if ( level.bots_ks_dbg_n_uav < 3 )
-		{
-			level.bots_ks_dbg_n_uav++;
-			self bots_ks_dbg( streak, ksweap, self.killstreakindexweapon );
-		}
-	}
 
 	if ( self bots_ks_change_weapon( ksweap ) )
 	{
@@ -3390,38 +3369,3 @@ bots_ks_wait_stop_move()
 	}
 }
 
-// TEMP ksdbg2: switch to the sidearm (a normal inventory weapon) and report what the engine did
-bots_ks_dbg_pistol()
-{
-	self endon( "death" );
-	self endon( "disconnect" );
-	wait 6;
-	box = spawnstruct();
-	self thread bots_ks_dbg_ev( box, "weapon_change", gettime(), "pistol" );
-	self thread bots_ks_dbg_ev( box, "weapon_switch_started", gettime(), "pistol" );
-	// what the engine thinks the bot's streaks are (one read at a time, every value guarded)
-	self bots_ks_log( "dbg pd cls0 a0=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 0 ) + " a1=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 1 ) + " a2=" + self getplayerdata( "customClasses", 0, "assaultStreaks", 2 ) + " perks5=" + self getplayerdata( "customClasses", 0, "perks", 5 ) );
-	ks = "pers:";
-	if ( isdefined( self.pers ) )
-	{
-		ks = ks + "ks=" + ( isdefined( self.pers[ "killstreaks" ] ) ? self.pers[ "killstreaks" ].size : "undef" ) + " ";
-	}
-	self bots_ks_log( "dbg " + ks + "curclass=" + ( isdefined( self.class ) ? self.class : "?" ) + " idx=" + ( isdefined( self.killstreakindexweapon ) ? self.killstreakindexweapon : "?" ) );
-	before = self getcurrentweapon();
-	pistol = "";
-	for ( i = 0; i < level.bots_loadouts.size; i++ )
-	{
-		w = level.bots_loadouts[ i ][ 1 ] + "_mp";
-		if ( w != before && self hasweapon( w ) )
-		{
-			pistol = w;
-		}
-	}
-	self bots_ks_log( "dbg pistol before=" + before + " pick=" + pistol + " has=" + ( pistol != "" ? self hasweapon( pistol ) : 0 ) );
-	self bots_ks_switch( pistol );
-	wait 0.2;
-	self bots_ks_log( "dbg pistol before=" + before + " want=" + pistol + " cur=" + self getcurrentweapon() + " has=" + self hasweapon( pistol ) );
-	wait 1;
-	self bots_ks_log( "dbg pistol +1s cur=" + self getcurrentweapon() );
-	box notify( "die" );
-}
