@@ -58,6 +58,44 @@
 typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13);
 #define SV_CLIENT_BEGIN    0x477CA0
 #define SVS_TIME           0x049EB680
+#define G_ENTITIES         0x018FBB28
+#define ENT_STRIDE         0x274
+#define GCLIENT_OFF        0x158        // gentity_t->gclient (ClientThink_real 0x476460: mov eax,[ebx+0x158])
+#define GCLIENT_SESSION    0x330C       // gclient->sess.sessionState (ClientThink_player 0x475DD5: cmp [ebp+0x330c],2 -> return)
+#define SESSION_PLAYING    2
+#define RELOAD_GRACE_MS    8000        // map reload: wait this long before reclaiming stale bot slots
+#define RELOAD_SWEEP_MS    45000       // ... and keep checking this long (late loads)
+
+// engine dvar access (rizin): 0x51D290 = Dvar_FindVar (name in EDI, dvar_t* in EAX, no stack args), used
+// by every Dvar_GetXxx wrapper (0x51D340/0x51D370); 0x51D370 = int __cdecl Dvar_GetInt(const char*)
+// (type 5/6 -> current int at +0xC, anything else -> atoi(current.string), 0 when the dvar does not exist).
+// dvar_t is 0x4C bytes: +0x00 name, +0x08 type (byte), +0x0C current, +0x1C latched, +0x2C resetState.
+static void* DvarFindVar(const char* name)
+{
+    void* dvar;
+    __asm
+    {
+        mov   edi, name
+        mov   eax, 0x51D290
+        call  eax
+        mov   dvar, eax
+    }
+    return dvar;
+}
+typedef int (__cdecl* DvarGetIntFn)(const char* name);
+#define BOTS_ADD_DVAR "bots_add"
+// The pump's bot count: engine dvar "bots_add" (admin\Server.cfg: set bots_add 6, or the console),
+// default 10, re-read on every pump pass, never the last 2 slots (humans). The loader's own dvar
+// precedent (gsc_cache, hook_core.h ReadCacheMode) parses Server.cfg because the loader had no engine
+// dvar access; here the engine lookup is available, so the dvar is read where it actually lives.
+static int BotTargetCount(int maxc)
+{
+    int n = 10;
+    if (DvarFindVar(BOTS_ADD_DVAR)) n = ((DvarGetIntFn)0x51D370)(BOTS_ADD_DVAR);
+    if (n < 0) n = 0;
+    int cap = maxc - 2; if (cap < 0) cap = 0;
+    return n > cap ? cap : n;
+}
 
 // --- SV_DirectConnect connect path (see header comment) ---
 #define SV_CMD_TOKENIZE    0x4BF6E0
@@ -82,6 +120,9 @@ static int g_testClientCounter = 0;
 #define BOT_LIMIT 12  // sv_maxclients is 12 in Server.cfg
 LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
 volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
+volatile LONG g_mapEpoch = 0;        /* bumped by botcmd.c BotCmd_Reassert = the engine rebuilt the GSC builtin table = a FastFile (map) was loaded */
+extern void BotCmd_StockGeneratorOff(void);   /* botcmd.c: force the stock testClients_* generator off */
+extern void BotCmd_ClearSlot(int num);        /* botcmd.c: forget a slot's script input */
 static volatile LONG g_returnSlot = -1;   // slot whose entity the next builtin call hands to GSC
 static volatile LONG g_botPendingClaim = -1;   // slot the builtin claimed; connect runs next frame
 static volatile LONG g_botQport = 27600;       // unique per bot (SV_DirectConnect dup check)
@@ -176,6 +217,11 @@ typedef void (__cdecl *BotFrameRawFn)(void);
 // so the SV_BotFrame hook alone can never serve a runtime connect.)
 // Manual slot prep (v1 approach, PROVEN on TeknoMW3: SV_DirectConnect goes through Tekno's
 // own connect validation -> "1004 Invalid challenge"; the manual path bypasses it entirely).
+// Bug C note (BOTS_BUGLOG C): because bots never go through SV_DirectConnect (0x4E8200), its
+// duplicate-address scan (NET_CompareAdr + qport over every slot, around 0x4E84B4) never sees a bot,
+// and a human's NA_IP address cannot equal a bot's all-zero NA_BOT address either. Nothing is patched
+// for C: the only "Connect due to ..." source left is a genuine duplicate client (same IP/qport), which
+// is the engine working as designed. Re-check with "grep -a DROP:" on a fresh log before touching this.
 // Prepare a free slot exactly like a connect would: userinfo, Netchan (NA_BOT), rate/snaps,
 // name, state=CS_CONFIGURING. ClientBegin + EnterWorld are deferred to the pump (game thread).
 static void DoManualConnect(int slot)
@@ -247,9 +293,10 @@ static void DoManualConnect(int slot)
     Log("addtestclient: manual connect slot %d as bot%d -> state 3 (ClientBegin deferred)", slot, n);
 }
 
-// Auto test clients: the dll itself connects AUTO_BOTS clients once the server is running
-// frames (svs.time advancing past 15s of game time), one per second. No GSC involvement.
-#define AUTO_BOTS        10
+// Auto test clients: the dll itself connects the bots once the server is running frames (svs.time
+// advancing past prematch start), one per second. No GSC involvement. The count is the engine dvar
+// "bots_add" (default AUTO_BOTS, see BotTargetCount).
+#define AUTO_BOTS        10   // default of dvar bots_add
 #define AUTO_START_TIME  15000    // svs.time ms: ~15s of running frames (past prematch start)
 #define AUTO_SPACING     1000     // ms between connects
 static int  g_autoSpawned = 0;
@@ -258,6 +305,8 @@ static int  g_lastSpawnTime = -1000000;
 void BotPump(void)
 {
     { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
+    // the stock random test-client generator must stay off (botcmd.c): a config re-exec can bring it back
+    BotCmd_StockGeneratorOff();
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);
@@ -289,45 +338,71 @@ void BotPump(void)
         }
     }
 
-    // auto test clients: maintain AUTO_BOTS connected slots, one new connect per second.
+    // auto test clients: maintain BotTargetCount() connected slots, one new connect per second.
     // Population-based (not one-shot): kicked/dropped/map-changed bots are replaced.
     {
         int now = *(int*)SVS_TIME;
-        // map change / map_restart: svs.time jumps backwards.
-        //  - map_restart keeps the slots occupied (clients sit in CS_CONNECTED/"CNnC") ->
-        //    re-arm ClientBegin for every bot slot; the pump redoes Begin+EnterWorld.
-        //  - a real map change frees slots (state 0) -> the population logic reconnects.
-        { static int prevTime = 0;
-          if (now + 5000 < prevTime)
-          {
-              BYTE* cl2 = (BYTE*)SVS_CLIENTS;
-              int re = 0;
-              for (int i = 0; i < 64; i++)
-              {
-                  if (!g_isBot[i]) continue;
-                  int st2 = *(int*)(cl2 + (size_t)i * CLIENT_STRIDE);
-                  if (st2 != 0) { g_botNeedsEnter[i] = 2; re++; }
-                  else g_isBot[i] = 0;
-              }
-              g_lastSpawnTime = 0;
-              Log("addtestclient: map restart/change (svs.time %d -> %d), re-arming %d bots", prevTime, now, re);
+        // --- map reload detection (BOTS_BUGLOG A) ----------------------------------------------
+        // Signals: svs.time going backwards (SV_SpawnServer restarts it) and the GSC builtin table being
+        // rebuilt (botcmd.c BotCmd_Reassert bumps g_mapEpoch on every FastFile load). The engine does
+        // nothing for our NA_BOT slots on a reload: a real client is re-entered by the engine (its netchan
+        // answers the gamestate: SV_SendClientGameState cmp [client],4 -> SV_ClientEnterWorld, 0x4E7BF6 /
+        // 0x4E7DF0), a bot's slot keeps state 5 with a blank gclient (sess.sessionState != 2 makes
+        // ClientThink_player 0x475DD5 return at once) = "Spectators". After a grace period every such slot
+        // goes back to CS_FREE (zeroed, exactly like at startup) and the population logic below re-creates
+        // it through the normal connect flow. Deliberately NOT the reverted "CS_CONFIGURING + re-arm
+        // ClientBegin" approach, which broke script init on the new map.
+        { static int prevTime = 0; static LONG prevEpoch = -1; static int reloadAt = -1;
+          static LONG staleLo = 0, staleHi = 0;      // the slots that were bots WHEN the reload was seen
+          int reloaded = 0;
+          if (now + 5000 < prevTime) { reloaded = 1; Log("addtestclient: map reload: svs.time %d -> %d", prevTime, now); }
+          if (prevEpoch != g_mapEpoch) { prevEpoch = g_mapEpoch; reloaded = 1; Log("addtestclient: map reload: GSC builtin table rebuilt (epoch %ld)", g_mapEpoch); }
+          if (reloaded)
+          {   // only these slots may ever be reclaimed: a bot that connects AFTER the reload (state 5 but
+              // not yet joined/spawned) must never be touched by the sweep
+              staleLo = 0; staleHi = 0;
+              for (int i = 0; i < 64; i++) if (g_isBot[i]) { if (i < 32) staleLo |= 1L << i; else staleHi |= 1L << (i - 32); }
+              reloadAt = now; g_lastSpawnTime = now + RELOAD_GRACE_MS;
           }
-          prevTime = now; }
+          prevTime = now;
+          if (reloadAt >= 0 && now - reloadAt > RELOAD_SWEEP_MS) { reloadAt = -1; staleLo = staleHi = 0; }
+          if (reloadAt >= 0 && now - reloadAt > RELOAD_GRACE_MS)
+          {
+              BYTE* clients = (BYTE*)SVS_CLIENTS;
+              int maxc2 = *(int*)SVS_MAXCLIENTS; if (maxc2 < 1 || maxc2 > 64) maxc2 = 18;
+              for (int i = 0; i < maxc2; i++)
+              {
+                  if (!(i < 32 ? (staleLo & (1L << i)) : (staleHi & (1L << (i - 32))))) continue;
+                  BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                  if (*(int*)cl != 5) continue;                      // CS_ACTIVE but ...
+                  BYTE* gc = *(BYTE**)((BYTE*)G_ENTITIES + (size_t)i * ENT_STRIDE + GCLIENT_OFF);
+                  int sess = gc ? *(int*)(gc + GCLIENT_SESSION) : -1;
+                  if (sess == SESSION_PLAYING) continue;             // ... the engine re-entered it: keep
+                  BotCmd_ClearSlot(i);
+                  InterlockedExchange(&g_botNeedsEnter[i], 0);
+                  InterlockedExchange(&g_isBot[i], 0);
+                  memset(cl, 0, CLIENT_STRIDE);                      // a fresh slot, like at startup
+                  if (i < 32) staleLo &= ~(1L << i); else staleHi &= ~(1L << (i - 32));
+                  Log("addtestclient: map reload: bot slot %d not playing after reload (sessionState %d) -> reclaimed for reconnect", i, sess);
+              }
+          }
+        }
         if (now > AUTO_START_TIME && now - g_lastSpawnTime > AUTO_SPACING)
         {
             BYTE* clients = (BYTE*)SVS_CLIENTS;
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
+            int target = BotTargetCount(maxc);
             int liveBots = 0;
             for (int i = 0; i < maxc; i++)
                 if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
-            if (liveBots < AUTO_BOTS)
+            if (liveBots < target)
             {
                 for (int i = 0; i < maxc; i++)
                 {
                     BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
                     if (*(int*)(cl + CL_STATE) != 0) continue;      // CS_FREE only
                     g_lastSpawnTime = now;
-                    Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, AUTO_BOTS, now);
+                    Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, target, now);
                     DoManualConnect(i);
                     break;
                 }

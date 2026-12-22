@@ -42,6 +42,7 @@ static float Scr_Num(int p) { int t = SCR_GET_TYPE(p); if (t == 5) return ((Scr_
 typedef struct {
     volatile LONG active;
     int buttons;
+    int pulse;          // bits set for exactly one SV_ExecUsercmd pass (stance toggles / jump), then auto-cleared
     int pitch, yaw, roll;
     int forward, right;
     int remotePitch, remoteYaw;
@@ -50,38 +51,85 @@ typedef struct {
 static BotCmd g_cmd[MAX_BOTS];
 static LONG g_logCalls = 0;
 
-// IW5 usercmd button bits (from ClientThink 0x475DC0: 0x400028 = sprint|...; BTN list per gsc)
+// --- IW5 usercmd button masks, every one CONFIRMED statically in iw5mp_server.exe 1.4.382 (rizin) ---
+// The 44-byte usercmd_t as the engine consumes it (pmove_t has it embedded at pm+4, SV_ExecUsercmd copies
+// it to client+0x20E94 and 0x476460 -> 0x4E9030 to gclient+0x333C):
+//   +0x00 serverTime   +0x04 buttons   +0x08/+0x0C/+0x10 angles   +0x14 weapon (stock bot cmd: [botstate+0x370])
+//   +0x1C forwardmove  +0x1D rightmove  +0x1E upmove
+// buttons = cmd+0x04, not cmd+0x08 as the old note here claimed:
+//   SV_ExecUsercmd 0x4E7765  mov eax,[ebx]; sub eax,svs.time; cmp eax,0x4E20  -> [cmd+0] is serverTime
+//   SV_BotUsercmd 0x4EC76B   lea eax,[esp+4] hands the cmd to SV_ExecUsercmd; esp there is S0-4 (pinned by
+//                            push esi 0x4EC600 / pop esi 0x4EC77D and sub/add esp,0x2C), so its
+//                            "or dword [esp+8],imm" at 0x4EC68C/0x4EC6AF/0x4EC6BF is cmd+0x04 = buttons
+//   Pmove 0x421540            "and dword [ebx+8],0x1300" with cmd at pm+4 -> cmd+4
+//   ClientThink_real 0x475C91 mov eax,[gclient+0x3340] (= pers.cmd gclient+0x333C + 4) -> old/pressed logic
+//   0x475D17 "test dword [ebp+0x10],esi" (ebp = gclient) is NOT a button test. Buttons written to +0x08
+//   went into angles[0]; the "+attack works" result at 4e66e04 was the stock generator's attack.
+//
+//   verb           mask      confirming instruction (address: instruction)
+//   attack         0x00001   0x4EC68C: or dword [esp+8], 0x01   (stock bot, gated by testClients_doAttack
+//                         0x4EC680, dvar desc "Testclients will use the attack button"); PM: 0x429433:
+//                         test byte [ebx+8], 0x01 -> weaponState 0x16 (firing)
+//   sprint         0x00002   0x41B38C: test al, 0x02   (al = pm->cmd.buttons loaded 0x41B389; the sprint
+//                         START in 0x41B220 additionally needs forwardmove > 0x69 (0x41B169) and
+//                         buttons&0xCC35 == 0 (0x41B10E); start sets pm_flags |= 0x4000 at 0x41B405).
+//                         0x41B0E3 / 0x41B22D / 0x41B270: test byte [pm+8], 0x02 (sprintButtonUpRequired).
+//                         The server treats it as an edge-triggered TOGGLE: a NEW press while sprinting
+//                         ends the sprint (0x41B331 oldcmd, 0x41B33B test dl,0x02), releasing it does not.
+//   reload         0x00020   0x4EC6AF: or dword [esp+8], 0x20   (gated by testClients_doReload 0x4EC6A3,
+//                         desc "...will use the reload button"); also 0x4EC763 (watchKillcam branch)
+//   gostand        0x00100   0x41D4B1: test eax, 0x100  (eax = pm->cmd.buttons 0x41D4AE) -> 0x41D4FB push 3
+//                         (jump event; needs groundEntityNum != 0x7FF at 0x41D4DD); also 0x41D48D/0x41D25A.
+//                         The old "gostand 0x10000" was never a button (0x10000 is a game-side pressed bit).
+//   gocrouch       0x00200   0x4EC6BF: or dword [esp+8], 0x200  (gated by testClients_doCrouch 0x4EC6B4, desc
+//                         "...will use the crouch button"); stance code 0x41D514: test eax, 0x200 = TOGGLE
+//   ads            0x00800   0x41F381: test dword [eax+8], 0x800 (eax = pmove_t); G side 0x475CEA mov esi,0x800 /
+//                         0x475D00 test esi,eax (pressed alongside attack); release 0x42A4B8 test [edi+0x34],0x800
+//   frag           0x04000   0x42BA04: mov edi, 0x4000; 0x42BA6C: mov eax,[ebx+8]; 0x42BA6F: test edi,eax;
+//                         0x42BA73: test [ebx+0x34],edi (edge vs oldcmd->buttons); 0x42BA78: edi = [ps+0x368]
+//                         = weapCommon.offhandPrimary (lethal grenade). Held = cook, release = throw.
+//   smoke / flash  0x08000   0x42BA80: test eax, 0x8000; 0x42BA87: test [ebx+0x34],0x8000 (edge);
+//                         0x42BA90: edi = [ps+0x36C] = weapCommon.offhandSecondary (tactical grenade).
+//                         The engine has no "+flash" verb: a flashbang is the tactical slot, so +flash aliases it.
+// NOT CONFIRMED, therefore deliberately NOT mapped (no guessed masks): melee (old 0x400; only a G-side
+//   0x04 edge reaction at 0x475CD6 was found, the PM consumer was not), use/activate (old 0x10), prone
+//   (0x10000/0x20000 appear only as game-side "pressed" bits, ClientThink_player 0x475F0D / 0x476015,
+//   semantics not resolved), holdbreath (weapFlags 0x8000 at 0x42E3E8 is the state, its button test was
+//   not located), usereload (no engine verb: aliased to reload). Movement verbs (forward/back/...) are not
+//   buttons at all: movement is the +0x1C/+0x1D move bytes (botmovement).
 #define BTN_ATTACK      0x00000001
-#define BTN_FRAG        0x00000002
-#define BTN_SMOKE_flash 0x00000004
-#define BTN_SMOKE       0x00000004
-#define BTN_RELOAD      0x00000008
-#define BTN_USE         0x00000010
-#define BTN_SPRINT      0x00000020   // THIS exe's table (0x2 is FRAG here; iw4x's 1<<1 bit layout does not apply)
-#define BTN_MELEE       0x00000400
-#define BTN_HOLD_BREATH 0x00000200
-#define BTN_GOSTAND     0x00010000
-#define BTN_ADS         0x00000800   // CMD_BUTTON_ADS = 1<<11 (iw4x usercmdButtonBits)
-// Ground truth (gsc_hook.log "DUMP ... HUMAN"): while a human holds W the engine-written cmd has
-// buttons = 0x00008000 (the dword reads 00008000 little-endian; I had misread it as 0x800000, which
-// is BACK - hence the bots walking backwards). Standard IW bit order above it:
-#define BTN_FORWARD     0x00008000
-#define BTN_BACK        0x00010000
-#define BTN_MOVELEFT    0x00020000
-#define BTN_MOVERIGHT   0x00040000
-#define BTN_SPRINT_HOLD 0x08000000
+#define BTN_SPRINT      0x00000002
+#define BTN_RELOAD      0x00000020
+#define BTN_GOSTAND     0x00000100
+#define BTN_CROUCH      0x00000200
+#define BTN_ADS         0x00000800
+#define BTN_FRAG        0x00004000
+#define BTN_SMOKE       0x00008000
 
-static int ButtonBit(const char* name)
+// "+x" sets the bit, "-x" clears it. Pulse verbs (p = 1) are engine toggles / one-shot presses: the bit is
+// set for exactly ONE SV_ExecUsercmd pass and auto-cleared afterwards (gostand = jump, gocrouch = crouch
+// toggle; a held bit would re-jump on landing or flip the stance every frame).
+static int ButtonBit(const char* name, int* pulse)
 {
-    struct { const char* n; int b; } T[] = {
-        {"attack", BTN_ATTACK}, {"ads", BTN_ADS}, {"frag", BTN_FRAG}, {"smoke", BTN_SMOKE}, {"reload", BTN_RELOAD},
-        {"usereload", BTN_RELOAD}, {"use", BTN_USE}, {"sprint", BTN_SPRINT}, {"melee", BTN_MELEE},
-        {"holdbreath", BTN_HOLD_BREATH}, {"breath_sprint", BTN_HOLD_BREATH}, {"gostand", BTN_GOSTAND},
-        {"forward", BTN_FORWARD}, {"back", BTN_BACK}, {"moveleft", BTN_MOVELEFT}, {"moveright", BTN_MOVERIGHT},
-        {"speed", BTN_SPRINT_HOLD}, {"breath_sprint", BTN_SPRINT_HOLD},
+    struct { const char* n; int b; int p; } T[] = {
+        {"attack", BTN_ATTACK, 0}, {"ads", BTN_ADS, 0}, {"reload", BTN_RELOAD, 0}, {"usereload", BTN_RELOAD, 0},
+        {"frag", BTN_FRAG, 0}, {"smoke", BTN_SMOKE, 0}, {"flash", BTN_SMOKE, 0},
+        {"sprint", BTN_SPRINT, 0}, {"speed", BTN_SPRINT, 0},
+        {"gostand", BTN_GOSTAND, 1}, {"gocrouch", BTN_CROUCH, 1},
     };
-    for (int i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!_stricmp(name, T[i].n)) return T[i].b;
+    *pulse = 0;
+    for (int i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!_stricmp(name, T[i].n)) { *pulse = T[i].p; return T[i].b; }
+    { static LONG s_unk = 0; if (InterlockedIncrement(&s_unk) <= 10) Log("botcmd: verb '%s' has no confirmed engine mask - ignored", name); }
     return 0;
+}
+
+// one place for both dispatcher paths (function slot + method slot)
+static void ApplyAction(BotCmd* c, const char* a)
+{
+    int pulse; int bit = ButtonBit(a[0] == '+' || a[0] == '-' ? a + 1 : a, &pulse);
+    if (!bit) return;
+    if (a[0] == '-') { c->buttons &= ~bit; c->pulse &= ~bit; }
+    else { c->buttons |= bit; if (pulse) c->pulse |= bit; }
 }
 
 // self = the entity slot right after the explicit params (GSC method convention in IW5 VM)
@@ -207,6 +255,15 @@ static void __cdecl SvBotUsercmdBody(void* client)
 // pers.cmd from client+0x20E94 every frame). So patch the stack cmd here, in place.
 typedef void (__cdecl *SvExecUsercmdFn)(void* client, void* cmd);
 static BYTE g_execStub[24];
+// Offset of `buttons` inside the stack usercmd SV_BotUsercmd hands to SV_ExecUsercmd. 0x04 is what
+// the binary says (see the mask table at the top of this file). Compile with -DBOTCMD_BUTTONS_08 to
+// A/B against the old offset; with the stock generator off (BotCmd_StockGeneratorOff) the hook is
+// the only button source, so "bots fire on GSC +attack" is the decisive live test for this value.
+#ifdef BOTCMD_BUTTONS_08
+#define UC_BUTTONS 0x08
+#else
+#define UC_BUTTONS 0x04
+#endif
 static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
 {
     int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
@@ -215,23 +272,15 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         BotCmd* c = &g_cmd[num];
         BYTE* u = (BYTE*)cmd;
         int buttons = c->buttons;
-        // (no sprint bit: the human cmd while walking W is buttons=0x8000 exactly; 0x20 in this exe is not sprint)
-        // IW5 usercmd as consumed by Pmove (PM_Move 0x421540 reads forward from cmd+0x1C and right
-        // from cmd+0x1D; ClientThink_player 0x475D8A stores cmd+0x0C..0x14 as the view):
-        //   +0x00 serverTime  +0x04 buttons  +0x08/+0x0C/+0x10 angles (short, ANGLE2SHORT)
-        //   +0x1C forwardmove (char)  +0x1D rightmove (char)  +0x1E upmove (char)  +0x20 0x7FF
-        // THE STACK CMD LAYOUT, read from the stock SV_BotUsercmd (0x4EC5F0, rizin; cmd = [esp+8]
-        // after "add esp,0x14"): +0x00 buttons ("or [cmd],0x01/0x20/0x200"), +0x04 serverTime
-        // (call 0x4EC500 = svs.time scaled), +0x08 (call 0x4EC590), +0x10 svs.time-200,
-        // +0x18 byte, +0x24 [botstate+0x370]. ClientThink_player then reads [cmd+8] as buttons
-        // (test 0x800) and cmd+0x0C/0x10/0x14 as the view (float) -> gentity+0x138.
-        // We had buttons on +0x04 = the serverTime slot: a "cmd from the future" every frame,
-        // and the engine took the weapon away 1.25 s after spawn. Keep the stock values, OR in.
-        // buttons are READ from cmd+0x08: ClientThink_player 0x475D17 "test dword [cmd+8], 0x800"
-        // (rizin). The stock SV_BotUsercmd's "or [cmd],0x01" at +0x00 is a different word
-        // (the engine's own bot flags), not the button mask. +0x00 with 0x1 did nothing; W worked
-        // only because it went through the +0x1C move byte.
-        *(int*)(u + 0x08) |= buttons;
+        // Write ONLY the fields the scripts need, never memset the cmd: cmd+0x14 carries the weapon
+        // the stock code copied from [botstate+0x370] (0x4EC643); zeroing it (f317653 did) made the
+        // engine switch to weapon 0 - the real cause of "gun gone 1.25 s after spawn" (bug #9).
+        // Sprint is NOT auto-applied with W: the engine sprints only on cmd->buttons & 0x2 (0x41B38C),
+        // which only the script's "+sprint" sets. The old "0x8000 while a human holds W" note was
+        // 0x8000 = the tactical-grenade button (0x42BA80), nothing to do with movement.
+        *(int*)(u + UC_BUTTONS) |= buttons;
+        // pulse verbs (jump / crouch toggle) live for exactly this one pass
+        if (c->pulse) { c->buttons &= ~c->pulse; c->pulse = 0; }
         int fwd = (c->forward > 40) ? 127 : (c->forward < -40 ? -127 : 0);
         int rgt = (c->right > 40) ? 127 : (c->right < -40 ? -127 : 0);
         *(char*)(u + 0x1C) = (char)fwd;
@@ -271,15 +320,80 @@ static void InstallBotUsercmdHook(void)
     Log("botcmd: SV_BotUsercmd hook installed");
 }
 
+// --- Task 9: switch off the stock testClients_* random generator -------------------------------
+// SV_BotUsercmd (0x4EC5F0) builds EVERY test client's cmd from randomness before SV_ExecUsercmd:
+//   0x4EC680 dvar* [0x575D974] (testClients_doAttack, default 1)  -> 0x4EC68C or dword [esp+8], 0x01
+//   0x4EC6A3 dvar* [0x575D984] (testClients_doReload, default 1)  -> 0x4EC6AF or dword [esp+8], 0x20
+//   0x4EC6B4 dvar* [0x1F92E8C] (testClients_doCrouch, default 0)  -> 0x4EC6BF or dword [esp+8], 0x200
+//   0x4EC6C7 dvar* [0x575D97C] (testClients_doMove, default 1)     -> random forwardmove/rightmove bytes
+//   0x4EC745 dvar* [0x575D924] (testClients_watchKillcam, def 1)  -> 0x4EC763 or [esp+8], 0x20 when 0
+// (name <-> global from the engine's own registrations at 0x4EAE70..0x4EAEEE, Dvar_RegisterBool
+//  0x51DF70; the gate reads byte [dvar+0xC] = current.enabled). These bits fought the GSC input
+// (reload spam with clip=29, crouch flicker, random wandering). Force them through the engine's own
+// setter, Dvar_SetBool 0x51E470 (callee keeps its args: dvar at [esp+4], 16-byte dvar_value_t by value
+// at [esp+8..0x18], enabled = byte [esp+8]; for a type-0/flags-0 dvar the core setter 0x51CD00
+// writes current (+0xC) and latched (+0x1C) at 0x51D240). Re-asserted every pump pass because a config
+// re-exec can bring them back.
+#define DVAR_TESTCLIENTS_DOATTACK     (*(void**)0x0575D974)
+#define DVAR_TESTCLIENTS_DORELOAD     (*(void**)0x0575D984)
+#define DVAR_TESTCLIENTS_DOCROUCH     (*(void**)0x01F92E8C)
+#define DVAR_TESTCLIENTS_DOMOVE       (*(void**)0x0575D97C)
+#define DVAR_TESTCLIENTS_WATCHKILLCAM (*(void**)0x0575D924)
+static void DvarSetBool(void* dvar, int v)
+{
+    __asm
+    {
+        push 0
+        push 0
+        push 0
+        push v
+        push dvar
+        mov  eax, 0x51E470
+        call eax
+        add  esp, 0x14
+    }
+}
+static void ForceTestClientDvar(void* dvar, int want, const char* name)
+{
+    if (!dvar) return;
+    BYTE* d = (BYTE*)dvar;
+    if (d[8] != 0) return;                       // not a bool dvar (type byte +8): leave it alone
+    if (d[0xC] == (BYTE)want) return;
+    int was = d[0xC];
+    DvarSetBool(dvar, want);
+    Log("botcmd: stock testClients_* generator: %s -> %d (was %d)", name, want, was);
+}
+void BotCmd_StockGeneratorOff(void)
+{
+    ForceTestClientDvar(DVAR_TESTCLIENTS_DOATTACK, 0, "testClients_doAttack");
+    ForceTestClientDvar(DVAR_TESTCLIENTS_DORELOAD, 0, "testClients_doReload");
+    ForceTestClientDvar(DVAR_TESTCLIENTS_DOCROUCH, 0, "testClients_doCrouch");
+    ForceTestClientDvar(DVAR_TESTCLIENTS_DOMOVE, 0, "testClients_doMove");
+    ForceTestClientDvar(DVAR_TESTCLIENTS_WATCHKILLCAM, 1, "testClients_watchKillcam");   // 1 = do NOT press reload
+}
+
+// forget a slot's script input (called by the pump when it reclaims a bot slot after a map reload)
+void BotCmd_ClearSlot(int num) { if (num >= 0 && num < MAX_BOTS) { memset(&g_cmd[num], 0, sizeof(g_cmd[num])); } }
+
 // --- install -----------------------------------------------------------------------------
 // gsc-tool only knows stock IW5 builtin names, so Bot Warfare's "botaction" etc. cannot be
 // compiled. The Tekno adapter routes every bot call through ONE stock METHOD builtin whose slot
 // Tekno emptied (stub 0x47B700):   self setrank("botaction", "+attack")
 // Here that slot gets a dispatcher that branches on the first (string) argument.
-// Scr_AddUndefined = 0x4DE300 (Ghidra: "if (numParams) Scr_ClearOutParams(); if (top==limit) Sys_Error(overflow); push type 0").
-// 0x4DE2D0 is the raw pusher WITHOUT the ClearOutParams: calling it leaves the call's arguments on the
-// VM stack and every call leaks 8+ bytes -> "Internal script stack overflow" (Sys_Error, server hangs).
-#define Scr_AddUndefined() ((void (__cdecl *)(void))0x4DE300)()
+// CORRECTED with rizin (2026-12-22), three readings of the engine's own "return" helpers:
+//   0x4DE2B0  Scr_AddUndefined(void): if (numParams) ClearOutParams(); if (top==limit) Sys_Error(...);
+//             push {undefined, type 0}. NO argument.
+//   0x4DE300  Scr_AddEntity(entNum): same prologue, then {entNum from [esp+4], type 1} and a tail-jump to
+//             0x4D8D00 = AddRefGameEntity (inc word [entNum*8+0x1CFBB00]). ONE argument.
+//   0x4DE360  Scr_AddString? -> 0x4DB450 (SL_GetString) then 0x4DE300 with the id: confirms 0x4DE300 takes
+//             a value from the stack.
+// The old macro called 0x4DE300 WITHOUT its argument: [esp+4] was the return address, so every
+// printconsole/non-string call pushed a bogus type-1 "entity" (id = return address, refcount bumped at
+// garbage memory) that nothing ever released -> the VM stack grew until "Internal script stack overflow"
+// (3 crashes per session, 1647 non-string lines right before each). A first fix used 0x4DE2D0, which is
+// NOT a pusher but the `call Sys_Error` INSIDE 0x4DE2B0's overflow branch -> overflow on the first call
+// (smoke p1-wire). 0x4DE2B0 is the only correct address.
+#define Scr_AddUndefined() ((void (__cdecl *)(void))0x4DE2B0)()
 typedef void (__cdecl *ScrAddIntRawFn)(int);
 #define Scr_AddInt(v) ((ScrAddIntRawFn)0x4DE1C0)(v)
 
@@ -318,7 +432,9 @@ static void __cdecl GscBotDispatch(void)
         // Scr_GetString would longjmp (kill the calling thread -> corrupted VM cursor -> crash)
         int t1 = SCR_GET_TYPE(1);
         if (t1 == 2) { if (g_logCalls < 4000) Log("gsc: %s", Scr_GetString(1)); }
-        else if (g_logCalls < 4000) Log("gsc: <non-string msg type %d>", t1);
+        // capped: the stack leak this used to symptomise is fixed (Scr_AddUndefined below), a loop that
+        // keeps building a non-string message must not fill the log
+        else { static LONG s_nonStr = 0; if (InterlockedIncrement(&s_nonStr) <= 5) Log("gsc: <non-string msg type %d>", t1); }
         Scr_AddUndefined(); return;
     }
     if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); return; }
@@ -338,14 +454,10 @@ static void __cdecl GscBotDispatch(void)
             BotCmd* c = &g_cmd[sn]; c->active = 1;
             if (!_stricmp(op, "botmovement") && np >= 4) { c->forward = Scr_GetInt(2); c->right = Scr_GetInt(3); }
             else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
-            else if (!_stricmp(op, "botaction") && np >= 3)
-            {
-                const char* a = Scr_GetString(2); int bit = ButtonBit(a[0] == '+' || a[0] == '-' ? a + 1 : a);
-                if (bit) { if (a[0] == '-') c->buttons &= ~bit; else c->buttons |= bit; }
-            }
+            else if (!_stricmp(op, "botaction") && np >= 3) ApplyAction(c, Scr_GetString(2));
             else if (!_stricmp(op, "botstop"))
             {
-                c->active = 0; c->buttons = 0; c->forward = 0; c->right = 0;
+                c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0;
                 // the mover keeps consuming the STORED cmd (pers.oldcmd) after we stop steering:
                 // clear the movement buttons we put there or the bot walks on forever
                 BYTE* ge = (BYTE*)0x018FBB28 + (size_t)sn * 0x274; BYTE* gc = *(BYTE**)(ge + 0x158);
@@ -361,13 +473,8 @@ static void __cdecl GscBotDispatch(void)
     {
     BotCmd* c = &g_cmd[n];
 
-    if (!_stricmp(op, "botaction") && np >= 2)
-    {
-        const char* a = Scr_GetString(1); c->active = 1;
-        int bit = ButtonBit(a[0] == '+' || a[0] == '-' ? a + 1 : a);
-        if (bit) { if (a[0] == '-') c->buttons &= ~bit; else c->buttons |= bit; }
-    }
-    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->forward = 0; c->right = 0; }
+    if (!_stricmp(op, "botaction") && np >= 2) { ApplyAction(c, Scr_GetString(1)); c->active = 1; }
+    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
     else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_GetFloat(1); c->yaw = (int)Scr_GetFloat(2); c->roll = (int)Scr_GetFloat(3); }
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }
@@ -412,7 +519,13 @@ void BotCmd_Reassert(void)
     static LONG g_slotsLogged = 0;
     DWORD op;
     DWORD* targets[2] = { (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4) };
-    for (int k = 0; k < 2; k++) if (*targets[k] != (DWORD)(void*)GscBotDispatch) { VirtualProtect(targets[k], 4, PAGE_EXECUTE_READWRITE, &op); Log("botcmd: re-asserted slot %d (was %08X)", k, *targets[k]); *targets[k] = (DWORD)(void*)GscBotDispatch; VirtualProtect(targets[k], 4, op, &op); }
+    int wiped = 0;
+    for (int k = 0; k < 2; k++) if (*targets[k] != (DWORD)(void*)GscBotDispatch) { VirtualProtect(targets[k], 4, PAGE_EXECUTE_READWRITE, &op); Log("botcmd: re-asserted slot %d (was %08X)", k, *targets[k]); *targets[k] = (DWORD)(void*)GscBotDispatch; VirtualProtect(targets[k], 4, op, &op); wiped = 1; }
+    // a wiped table means the engine loaded a FastFile: that is the map-reload signal the pump uses.
+    // ONLY on a real re-assert: this runs every poll frame, bumping it unconditionally made the pump see a
+    // "reload" every pass and sweep every not-yet-playing bot slot 8 s later (p3-decisive: 0 shots).
+    if (wiped) { extern volatile LONG g_mapEpoch; InterlockedIncrement(&g_mapEpoch); }
+    BotCmd_StockGeneratorOff();
     if (g_slotsLogged++ < 3) Log("botcmd: slots now seTrank=%08X setarchive=%08X dispatch=%08X", *(DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, *(DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4), (DWORD)(void*)GscBotDispatch);
 }
 

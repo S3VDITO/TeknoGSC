@@ -16,8 +16,10 @@
 //                                 the stock _teams script when the join really happened)
 
 #include maps\mp\_utility;
-#include maps\mp\mp_dome\wps_dome;
 #include maps\mp\bots_nav;
+#include maps\mp\bots_aim;
+#include maps\mp\bots_weapon;
+#include maps\mp\bots_objective;
 
 bots_init()
 {
@@ -33,6 +35,12 @@ bots_init()
 
 	setdvar( "bots_join_delay", "3" );
 
+	// log gate: 0 = lifecycle events only (join/spawn/death/balance), 1 = + patrol (reached/replan),
+	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
+	// write from 10 bots every 50 ms froze the server).
+	setdvarifuninitialized( "bots_debug", "0" );
+	level.bots_log_gate = 0;
+
 	// tuning constants (BW skill defaults) - gsc-tool turns #define into a local variable, so they live on level
 	level.bots_aim_time = 0.35;
 	level.bots_fire_dot = 0.985;
@@ -41,6 +49,7 @@ bots_init()
 	level.bots_fov = 0.5;
 	level.bots_react_ms = 350;
 	level.bots_remember_ms = 500;   // let the stock connect flow settle first (BotsSpawn used 3 s too)
+	level.bots_target_giveup_ms = 3000;   // visible target that the bot cannot close on -> drop, re-path
 
 	// waypoint graph for the current map (Bot Warfare format: level.waypoints[i].origin/.type/.children[])
 	maps\mp\mp_dome\wps_dome::load_waypoints();
@@ -53,6 +62,11 @@ bots_init()
 
 	level thread bots_on_connected();
 	level thread bots_balance();
+
+	// Bot Warfare subsystems (ported, one file each; wiring exactly as their header blocks specify)
+	maps\mp\bots_aim::bots_aim_init();
+	maps\mp\bots_weapon::bots_weapon_init();
+	maps\mp\bots_objective::bots_objective_init();
 }
 
 // A bot = a client whose userinfo says so. The dll writes \bot\1 into every slot it claims and
@@ -151,7 +165,7 @@ bots_switch( player, toTeam )
 		return;
 	}
 
-	setarchive( "printconsole", "BOTS: balance " + player.name + " -> " + toTeam );
+	bots_log( 0, "balance " + bots_name( player ) + " -> " + toTeam );
 
 	// the gametype's own join functions (what Bot Warfare's teamBots uses): a menuresponse "team"
 	// on an already-spawned player is ignored by the stock menu, these always switch + respawn
@@ -229,7 +243,7 @@ bots_join()
 	if ( !isdefined( self.team ) || ( self.team != "axis" && self.team != "allies" ) )
 	{
 		self notify( "menuresponse", "team_marinesopfor", "autoassign" );
-		setarchive( "printconsole", "BOTS: join " + self.name + " (team autoassign)" );
+		setarchive( "printconsole", "BOTS: join " + bots_name( self ) + " (team autoassign)" );
 		wait 1;
 	}
 
@@ -242,7 +256,7 @@ bots_join()
 	{
 		pick = "custom" + ( randomint( 5 ) + 1 );
 		self notify( "menuresponse", "changeclass", pick );
-		setarchive( "printconsole", "BOTS: join " + self.name + " (" + pick + ")" );
+		setarchive( "printconsole", "BOTS: join " + bots_name( self ) + " (" + pick + ")" );
 	}
 
 	self thread bots_input();
@@ -253,7 +267,61 @@ bots_watch_death()
 {
 	self endon( "disconnect" );
 	self waittill( "death" );
-	setarchive( "printconsole", "BOTS: DEATH " + self.name + " at health=" + self.health + " state=" + self.sessionstate );
+	bots_log( 0, "DEATH " + bots_name( self ) + " health=" + bots_num( self.health ) + " state=" + bots_name2( self.sessionstate ) + " shots=" + bots_num( self.bots_fire_count ) + " kills=" + bots_num( self.kills ) );
+}
+
+// --- logging helpers (every printconsole in this port goes through these) -------------------------
+// "text" + undefined is undefined in GSC: the dispatcher then gets a non-string and the line is lost.
+// These build the string from safe parts. The dvar is re-read at most once a second.
+bots_name( e )
+{
+	if ( !isdefined( e ) )
+	{
+		return "?";
+	}
+
+	if ( isdefined( e.name ) )
+	{
+		return e.name;
+	}
+
+	return "ent";
+}
+
+bots_name2( v )
+{
+	if ( isdefined( v ) )
+	{
+		return v;
+	}
+
+	return "?";
+}
+
+bots_num( v )
+{
+	if ( isdefined( v ) )
+	{
+		return "" + v;
+	}
+
+	return "?";
+}
+
+bots_log( level_, msg )
+{
+	if ( !isdefined( level.bots_log_gate ) || !isdefined( level.bots_log_last ) || ( gettime() - level.bots_log_last ) > 1000 )
+	{
+		level.bots_log_last = gettime();
+		level.bots_log_gate = getdvarint( "bots_debug" );
+	}
+
+	if ( level_ > level.bots_log_gate )
+	{
+		return;
+	}
+
+	setarchive( "printconsole", "BOTS: " + msg );
 }
 
 // Input: ONE steering thread per bot for its whole life; it re-plans after every spawn.
@@ -320,9 +388,9 @@ bots_movetowards( goal, arrive )
 
 	while ( distancesquared( self getorigin(), goal ) > arrive2 )
 	{
-		// BW killWalkOnEvents: an enemy seen stops the walk - the aim thread owns the view and the
-		// fire, the leg resumes (re-planned) once the target is gone. Never fight over setplayerangles.
-		if ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && self bots_can_engage() )
+		// BW killWalkOnEvents: the aim layer owns the view whenever it is engaged (a target it can
+		// shoot at, a last-seen look, an after-target burst, a knife) - never fight over setplayerangles.
+		if ( isdefined( self.bots_engaged ) && self.bots_engaged )
 		{
 			setarchive( "botmovement", slot, 0, 0 );
 			wait 0.1;
@@ -534,11 +602,13 @@ bots_think()
 	self.bots_spawned = true;
 	self.bot_lastnode = -1;
 	self.bot_lastsecond = -1;
-	setarchive( "printconsole", "BOTS: spawn " + self.name + " team=" + self.team + " class=" + self.class );
+	bots_log( 0, "spawn " + bots_name( self ) + " team=" + bots_name2( self.team ) + " class=" + bots_name2( self.class ) );
 	self thread bots_watch_death();
 	self thread bots_watch_enemies();
 	self thread bots_target();
-	self thread bots_aim();
+	self thread maps\mp\bots_aim::bots_aim_spawn();   // Bot Warfare aim + skill (supersedes the old bots_aim())
+	self thread bots_weapon_spawn();          // Bot Warfare weapon handling (reload / stance / fire discipline)
+	self thread maps\mp\bots_objective::bots_objective_spawn();   // Bot Warfare objectives (dom / koth / sd / camp / follow)
 	self thread bots_aim_release();
 
 	wait 0.5;
@@ -556,15 +626,15 @@ bots_think()
 			continue;
 		}
 
-		reached = self bots_dowalk( level.waypoints[dest].origin, 64 );
+		reached = self maps\mp\bots_objective::bots_walk_patrol( level.waypoints[dest].origin, 64 );
 
 		if ( reached )
 		{
-			setarchive( "printconsole", "BOTS: reached " + self.name + " node " + dest );
+			bots_log( 1, "reached " + bots_name( self ) + " node " + dest );
 		}
 		else
 		{
-			setarchive( "printconsole", "BOTS: replan " + self.name );
+			bots_log( 1, "replan " + bots_name( self ) );
 			self notify( "kill_goal" );
 			wait 0.5;
 		}
@@ -722,10 +792,19 @@ bots_target()
 	self endon( "death" );
 
 	self.bot_target = undefined;
+	self.bot_target_ticks = 0;
+	bots_log( 3, "target thread start " + bots_name( self ) );
 
 	for ( ;; )
 	{
 		wait level.bots_target_interval;
+		self.bot_target_ticks++;
+
+		if ( level.bots_log_gate >= 3 && ( self.bot_target_ticks % 8 ) == 0 )
+		{
+			bots_log( 3, "target tick " + bots_name( self ) + " #" + self.bot_target_ticks );
+		}
+
 		self bots_target_loop();
 	}
 }
@@ -749,10 +828,30 @@ bots_target_loop()
 		{
 			self.bot_target = undefined;
 		}
+		else
+		{
+			// stuck-target guard: the target stayed visible but the bot closed no distance for
+			// BOTS_TARGET_GIVEUP_MS (it stands still to aim, the enemy is out of fire range -> the old
+			// "target bot3 -> bot5 dist=1397" x thousands hang). Drop it so the patrol re-paths towards it.
+			d = distance( self.origin, t.origin );
+
+			if ( !isdefined( self.bot_target.best_dist ) || d < self.bot_target.best_dist - 64 )
+			{
+				self.bot_target.best_dist = d;
+				self.bot_target.best_time = now;
+			}
+			else if ( now - self.bot_target.best_time > level.bots_target_giveup_ms )
+			{
+				bots_log( 2, "giveup " + bots_name( self ) + " -> " + bots_name( t ) + " dist=" + int( d ) );
+				self.bot_target = undefined;
+			}
+		}
 	}
 
 	best = undefined;
 	besttime = 2147483647;
+	// diagnostics (bots_debug 3 only): why no target - one line per bot per 2 s, never per frame
+	diag_foe = 0; diag_fov = 0; diag_vis = 0; diag_react = 0; diag_ok = 0; diag_headz = 0; diag_dist = 0;
 
 	for ( i = 0; i < level.players.size; i++ )
 	{
@@ -774,27 +873,39 @@ bots_target_loop()
 			continue;
 		}
 
+		diag_foe++;
+		diag_dist += distance( self.origin, player.origin );
+
 		// FOV (unless already our target: BW lets the current target bypass the cone)
 		keep = ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && self.bot_target.entity == player );
 
 		// BW getConeDotForward: vectordot( vectornormalize( to - from ), forward )
 		if ( !keep && vectordot( vectornormalize( player.origin - self.origin ), myforward ) < level.bots_fov )
 		{
+			diag_fov++;
 			continue;
 		}
 
-		visible = bullettracepassed( myeye, player gettagorigin( "j_head" ), false, player );
+		// BW (1619-1621): sighttracepassed( myEye, bone, false, undefined ) then bullettrace - ignore NOTHING
+		// (not the target): the trace has to reach the bone, not pass through it
+		head = player gettagorigin( "j_head" );
+		visible = sighttracepassed( myeye, head, false, undefined );
+		diag_headz += head[ 2 ];
 
 		if ( !visible )
 		{
+			diag_vis++;
 			continue;
 		}
 
 		// reaction time: a NEW enemy has to be seen this frame and still be fresh
 		if ( !keep && !isdefined( self.bot_seen[ player getentitynumber() ] ) )
 		{
+			diag_react++;
 			continue;
 		}
+
+		diag_ok++;
 
 		// pick the enemy whose last sighting is the most recent
 		seen = now;
@@ -813,6 +924,12 @@ bots_target_loop()
 		}
 	}
 
+	if ( level.bots_log_gate >= 3 && ( !isdefined( self.bot_diag_time ) || gettime() - self.bot_diag_time > 2000 ) )
+	{
+		self.bot_diag_time = gettime();
+		bots_log( 3, "diag " + bots_name( self ) + " foes=" + diag_foe + " fov-out=" + diag_fov + " invisible=" + diag_vis + " unreacted=" + diag_react + " ok=" + diag_ok + " seen=" + ( isdefined( self.bot_seen ) ? self.bot_seen.size : -1 ) + " dist=" + ( diag_foe ? int( diag_dist / diag_foe ) : -1 ) + " headz=" + int( diag_headz ) + " eye=" + int( myeye[ 2 ] ) + " ang=" + int( self getplayerangles()[ 1 ] ) );
+	}
+
 	if ( isdefined( best ) )
 	{
 		// BW: a newly seen enemy gets a createTargetObj + a "new_enemy" notify
@@ -826,7 +943,7 @@ bots_target_loop()
 
 		if ( newenemy )
 		{
-			setarchive( "printconsole", "BOTS: target " + self.name + " -> " + best.name + " dist=" + int( distance( self.origin, best.origin ) ) );
+			bots_log( 2, "target " + bots_name( self ) + " -> " + bots_name( best ) + " dist=" + int( distance( self.origin, best.origin ) ) );
 			self notify( "new_enemy" );
 		}
 	}
@@ -858,7 +975,7 @@ bots_watch_enemies()
 				continue;
 			}
 
-			if ( bullettracepassed( myeye, player gettagorigin( "j_head" ), false, player ) )
+			if ( sighttracepassed( myeye, player gettagorigin( "j_head" ), false, undefined ) )
 			{
 				self.bot_seen[ player getentitynumber() ] = gettime();
 			}

@@ -755,6 +755,7 @@ bots_aim_think()
 	self bots_aim_update_targets( skill );
 
 	self.bots_engaged = false;
+	self.bots_aim_diag0 = 0;   // 0 = no target, 1 = no obj for it, 2 = init_react not over, 3 = think_target ran
 
 	// --- BW aim_loop: the target (bots.gsc's bots_target picked it) --------------------------------
 	if ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) && isreallyalive( self.bot_target.entity ) )
@@ -762,10 +763,21 @@ bots_aim_think()
 		entnum = self.bot_target.entity getentitynumber();
 		obj = self.bots_aim_targets[ entnum ];
 
+		if ( !isdefined( obj ) )
+		{
+			self.bots_aim_diag0 = 1;
+		}
+
 		// BW target_loop: a target first seen less than init_react_time ago is not selected yet - the bot goes
 		// on with what it did (its after-target), so this FALLS THROUGH to that block instead of returning
+		if ( isdefined( obj ) && gettime() - obj.time < skill.init_react_time )
+		{
+			self.bots_aim_diag0 = 2;
+		}
+
 		if ( isdefined( obj ) && gettime() - obj.time >= skill.init_react_time )
 		{
+			self.bots_aim_diag0 = 3;
 			// BW: no trace while we were already shooting at it -> keep firing at the after-target position
 			afterthis = ( obj.no_trace_time && isdefined( self.bots_aim_after_ent ) && self.bots_aim_after_ent == entnum );
 
@@ -788,6 +800,14 @@ bots_aim_think()
 	// nothing to aim at, or nothing to shoot with: BW looks along its path - bots_movetowards() owns the
 	// heading, release the sights
 	self bots_aim_ads_hold( 0 );
+
+	// one diagnostics line per bot per 2.5 s (bots_debug 3): the outer reason
+	if ( isdefined( level.bots_log_gate ) && level.bots_log_gate >= 3 && ( !isdefined( self.bots_aim_diag0_time ) || gettime() - self.bots_aim_diag0_time > 2500 ) )
+	{
+		self.bots_aim_diag0_time = gettime();
+		setarchive( "printconsole", "BOTS: adiag0 " + self.name + " why=" + self.bots_aim_diag0 + " tgt=" + ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) ? self.bot_target.entity.name : "-" ) + " ntargets=" + ( isdefined( self.bots_aim_targets ) ? self.bots_aim_targets.size : -1 ) + " cur=" + curweap + " clip=" + ( curweap != "none" ? self getweaponammoclip( curweap ) : -1 ) );
+	}
+
 	return 0;
 }
 
@@ -804,6 +824,14 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 {
 	skill = self.bots_skill;
 	target = self.bot_target.entity;
+
+	// diagnostics (bots_debug 3): why the trigger is not pulled - one line per bot per 2 s
+	self.bots_aim_diag = 0;
+	self.bots_aim_diag_cd = 0;
+	self.bots_aim_diag_tt = obj.trace_time;
+	self.bots_aim_diag_rt = skill.reaction_time;
+	self.bots_aim_diag_ads = adsAmount;
+
 	no_trace_time = obj.no_trace_time;
 	last_pos = obj.last_seen_pos;
 	aimoffset = ( isdefined( obj.aim_offset ) ? obj.aim_offset : ( 0, 0, 0 ) );
@@ -819,6 +847,7 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	if ( !self bots_aim_can_fire( curweap ) )
 	{
+		self.bots_aim_diag = 1;   // no gun / empty clip
 		self bots_aim_ads_hold( 0 );   // cannot shoot: BW walk_loop keeps walking - the view stays with the walk
 		return 0;
 	}
@@ -837,12 +866,14 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 		}
 
 		self.bots_engaged = true;
+		self.bots_aim_diag = 2;   // no LOS: looking at the last position
 		self thread bots_aim_lookat( last_pos + ( 0, 0, self bots_aim_viewheight() + nadeAimOffset ), aimspeed );
 		return 0;
 	}
 
 	if ( !obj.trace_time )
 	{
+		self.bots_aim_diag = 3;   // trace_time 0
 		return 0;
 	}
 
@@ -863,6 +894,7 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	if ( !self bots_aim_in_range( dist, curweap ) )
 	{
+		self.bots_aim_diag = 4;   // out of weapon range
 		self bots_aim_ads_hold( 0 );   // e.g. a shotgun past 500 units: BW walks on - the view stays with the walk
 		return 0;
 	}
@@ -903,6 +935,7 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 	// BW reaction_time: visible time (trace_time) that must pass before the trigger is pulled
 	if ( obj.trace_time <= skill.reaction_time )
 	{
+		self.bots_aim_diag = 5;   // still reacting
 		return 0;
 	}
 
@@ -914,6 +947,18 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 		self bots_aim_fire( curweap );
 		fired = 1;
 		self.bots_aim_fired_this_tick = 1;
+	}
+	else
+	{
+		self.bots_aim_diag_cd = conedot;
+		self.bots_aim_diag = ( canADS && adsAmount < 1.0 ) ? 6 : 7;   // 6 = ADS not complete, 7 = not in the fire cone
+	}
+
+	// one diagnostics line per bot per 2 s (bots_debug 3): why no shot
+	if ( isdefined( level.bots_log_gate ) && level.bots_log_gate >= 3 && ( !isdefined( self.bots_aim_diag_time ) || gettime() - self.bots_aim_diag_time > 2000 ) )
+	{
+		self.bots_aim_diag_time = gettime();
+		setarchive( "printconsole", "BOTS: adiag " + self.name + " why=" + self.bots_aim_diag + " cone=" + self.bots_aim_diag_cd + " tt=" + self.bots_aim_diag_tt + " rt=" + self.bots_aim_diag_rt + " ads=" + self.bots_aim_diag_ads + " d=" + int( dist ) + " clip=" + self getweaponammoclip( curweap ) + " " + curweap );
 	}
 
 	self thread bots_aim_start_after( target );
@@ -1431,6 +1476,14 @@ bots_aim_in_laststand()
 bots_aim_fire( curweap )
 {
 	self.bots_aim_last_fire = gettime();
+	self.bots_aim_fire_calls = ( isdefined( self.bots_aim_fire_calls ) ? self.bots_aim_fire_calls + 1 : 1 );
+
+	// diagnostics (bots_debug 3): the fire DECISION happened - one line per bot per 2 s
+	if ( isdefined( level.bots_log_gate ) && level.bots_log_gate >= 3 && ( !isdefined( self.bots_aim_fire_diag_time ) || gettime() - self.bots_aim_fire_diag_time > 2000 ) )
+	{
+		self.bots_aim_fire_diag_time = gettime();
+		setarchive( "printconsole", "BOTS: fire " + self.name + " calls=" + self.bots_aim_fire_calls + " fired=" + ( isdefined( self.bots_fire_count ) ? self.bots_fire_count : -1 ) + " auto=" + self.bots_aim_full_auto + " semi=" + self.bots_aim_semi + " clip=" + self getweaponammoclip( curweap ) + " stock=" + self getweaponammostock( curweap ) + " stance=" + self getstance() + " reload=" + ( isdefined( self.bots_reloading ) ? self.bots_reloading : -1 ) + " sprint=" + ( isdefined( self.bots_sprinting ) ? self.bots_sprinting : -1 ) );
+	}
 
 #if BOTS_AIM_FIRE_VIA_WEAPON_LAYER
 	// the weapon layer's BW botFire: holds +attack for full autos, taps semi autos with its own timer
@@ -1474,8 +1527,12 @@ bots_aim_press_fire()
 	self endon( "bots_aim_fire" );
 
 	setarchive( "botaction", self getentitynumber(), "+attack" );
-	wait BOTS_AIM_TICK;
+	// NOT BW (BW: one 50 ms tap): the dll keeps ONE button state per bot that the engine samples once per
+	// server frame (50 ms). A tap of exactly one frame races that sample (seen live: +attack and -attack
+	// landed inside the same frame -> no shot ever). Hold for 3 frames, release for 1 (semi-auto needs the edge).
+	wait ( BOTS_AIM_TICK * 3 );
 	setarchive( "botaction", self getentitynumber(), "-attack" );
+	wait BOTS_AIM_TICK;
 }
 
 // BW doSemiTime(): no rapid fire on semi autos - skill.semi_time between shots

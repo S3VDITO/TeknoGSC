@@ -175,6 +175,8 @@ bots_weapon_init()
 	// Registered before the early return: bots_aim.gsc's init may build the gun table first.
 	setdvarifuninitialized( "bots_play_fire", "1" );
 	setdvarifuninitialized( "bots_play_ads", "1" );
+	setdvarifuninitialized( "bots_play_reload", "1" );
+	level.bots_play_reload = getdvarint( "bots_play_reload" );
 
 	// Bot Warfare _bot.gsc: the full-auto guns, keyed by the token after "iw5_" ("iw5_ak47_mp" -> "ak47").
 	// Every gun that is not in this table is fired semi-auto (tapped). Killstreak guns last.
@@ -255,6 +257,7 @@ bots_weapon_reset()
 	self.bots_semi_time = 0;
 	self.bots_last_fire = gettime();
 	self.bots_fire_tick = -1;
+	self.bots_fire_count = 0;   // per life; logged for the first 3 shots and in the death line
 	self.bots_ads_since = -1;
 	self.bots_spawn_time = gettime();
 	self.bots_stance = "stand";
@@ -430,10 +433,20 @@ bots_weapon_fired_watch()
 	self endon( "disconnect" );
 	self endon( "death" );
 
+	self.bots_fire_count = 0;
+
 	for ( ;; )
 	{
 		self waittill( "weapon_fired" );
 		self.bots_last_fire = gettime();
+		self.bots_fire_count++;
+
+		// one line for the first 3 SHOTS of each life (an engine event, never per frame: full-auto would
+		// otherwise log ~100 lines/s and the synchronous file write froze the server before)
+		if ( self.bots_fire_count <= 3 )
+		{
+			setarchive( "printconsole", "BOTS: fired " + self.name + " #" + self.bots_fire_count + " " + self getcurrentweapon() );
+		}
 	}
 }
 
@@ -525,6 +538,13 @@ bots_weapon_reload()
 
 	slot = self getentitynumber();
 	self.bots_reload_req = gettime();
+
+	// dvar gate (diagnostics / server admins): bots_play_reload 0 = the dll never gets +reload from us
+	if ( isdefined( level.bots_play_reload ) && !level.bots_play_reload )
+	{
+		return;
+	}
+
 	setarchive( "botaction", slot, "+reload" );
 	wait BOTS_RELOAD_HOLD;
 	setarchive( "botaction", slot, "-reload" );
