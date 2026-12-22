@@ -917,7 +917,12 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 	conedot = self bots_aim_conedot( aimpos, eyePos, angles );
 
 	// BW: knife it when the view is on it, it is closer than the knife distance and we have reacted to it
-	if ( !self.bots_aim_knifing_after && conedot > BOTS_AIM_KNIFE_DOT && dist < BOTS_AIM_KNIFE_DIST2 && obj.trace_time > skill.reaction_time && getdvarint( "bots_play_knife" ) )
+	// INFECT: for a SURVIVOR this must not fire - the infected sprint (specialty_longersprint) and
+	// are inside 128 units all the time, so the survivors spent the round knifing instead of
+	// shooting (live: 8 survivors, 13 and 16 knife swings against 1 and 3 shots; "survivors have
+	// no guns, knives only"). A shotgun point-blank beats a knife. Only the infected knife here
+	// (their own gate is can_fire == false, see above); survivors keep shooting.
+	if ( !self bots_infect_survivor() && !self.bots_aim_knifing_after && conedot > BOTS_AIM_KNIFE_DOT && dist < BOTS_AIM_KNIFE_DIST2 && obj.trace_time > skill.reaction_time && getdvarint( "bots_play_knife" ) )
 	{
 		self bots_aim_clear_after();
 		self.bots_engaged = true;
@@ -1410,6 +1415,18 @@ bots_aim_is_sniper( weap )
 }
 
 // BW canFire()
+// INFECT roles. One place answers "who is this bot in the mode": a survivor (allies) or one of
+// the infected (axis). Outside infect nobody is either, so every infect rule below is inert.
+bots_infect_survivor()
+{
+	return ( level.gametype == "infect" && isdefined( self.team ) && self.team == "allies" );
+}
+
+bots_infect_zombie()
+{
+	return ( level.gametype == "infect" && isdefined( self.team ) && self.team == "axis" );
+}
+
 bots_aim_can_fire( curweap )
 {
 	if ( curweap == "none" )
@@ -1427,7 +1444,7 @@ bots_aim_can_fire( curweap )
 	// the engine refills a secondary's reserve and the bot reloaded and fired anyway (live:
 	// "clip=0 stock=0" then "reload" then "fired"). With this gate false the melee branch in
 	// bots_aim_think_target() knifes the victim instead.
-	if ( level.gametype == "infect" && isdefined( self.team ) && self.team == "axis" )
+	if ( self bots_infect_zombie() )
 	{
 		return false;
 	}
