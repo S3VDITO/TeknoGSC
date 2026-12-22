@@ -49,6 +49,7 @@ extern HANDLE g_log;
 static CRITICAL_SECTION g_lock;
 static LONG g_hits = 0, g_served = 0;
 static char  g_root[MAX_PATH] = "custom_scripts";
+extern char g_curMap[64];   // defined in d3d9.c: the map script the engine fetched last (maps/mp/<map>), see HookFindAsset
 
 typedef struct SptHeader {
     unsigned int name;      // +0
@@ -273,9 +274,107 @@ static void SlotDump(int enabled)
 // source: such a pair is either hand-built with pack_gsc.py (stock overrides) or deliberately
 // shipped, and the loader never overwrites it.
 // Returns 1 when a fresh pair is in the cache.
+// ---- virtual script maps/mp/bots_wp_cur: one far call into the waypoint file of the RUNNING map ------------
+// Why: the engine fixes up every far call of a script when that script loads, and the loader fetches
+// each target -> a dispatcher with 36 far calls builds all 36 wps files at map start (8338 spawnstructs
+// -> "exceeded maximum number of child1 script variables" / MT_AllocIndex failure, smoke p6/p7). With
+// 12 or 24 present it works, so the pool simply cannot hold all 36. bots.gsc therefore far-calls only
+// maps\mp\bots_wp_cur::load(); the loader writes that script for the current map (mapname dvar) and the
+// engine then fixes up exactly ONE far call. Table = tools/import_waypoints.py's map -> file mapping.
+static const char* g_wpTable[][2] = {
+    {"mp_aground_ss","wps_aground"},{"mp_alpha","wps_lockdown"},{"mp_boardwalk","wps_boardwalk"},
+    {"mp_bootleg","wps_bootleg"},{"mp_bravo","wps_mission"},{"mp_burn_ss","wps_uturn"},
+    {"mp_carbon","wps_carbon"},{"mp_cement","wps_foundation"},{"mp_courtyard_ss","wps_erosion"},
+    {"mp_crosswalk_ss","wps_intersection"},{"mp_dome","wps_dome"},{"mp_exchange","wps_downturn"},
+    {"mp_hardhat","wps_hardhat"},{"mp_hillside_ss","wps_getaway"},{"mp_interchange","wps_interchange"},
+    {"mp_italy","wps_piazza"},{"mp_lambeth","wps_fallen"},{"mp_meteora","wps_sanctuary"},
+    {"mp_moab","wps_gulch"},{"mp_mogadishu","wps_bakaara"},{"mp_morningwood","wps_blackbox"},
+    {"mp_nola","wps_parish"},{"mp_overwatch","wps_overwatch"},{"mp_park","wps_liberation"},
+    {"mp_paris","wps_resistance"},{"mp_plaza2","wps_arkaden"},{"mp_qadeem","wps_oasis"},
+    {"mp_radar","wps_outpost"},{"mp_restrepo_ss","wps_lookout"},{"mp_roughneck","wps_offshore"},
+    {"mp_seatown","wps_seatown"},{"mp_shipbreaker","wps_decommission"},{"mp_six_ss","wps_vortex"},
+    {"mp_terminal_cls","wps_terminal"},{"mp_underground","wps_underground"},{"mp_village","wps_village"}
+};
+static void* DvarFindVarHookCore(const char* name)
+{
+    void* dvar;
+    __asm
+    {
+        mov   edi, name
+        mov   eax, 0x51D290
+        call  eax
+        mov   dvar, eax
+    }
+    return dvar;
+}
+// returns 1 when the source was (re)written
+static int WriteWaypointSelector(void)
+{
+    typedef const char* (__cdecl* DvarGetStringFn)(const char* name);
+    // The map name, two sources, both accepted ONLY when they name a map of the table (garbage-proof):
+    //   1. the "mapname" dvar_t read directly (rizin: Dvar_FindVar 0x51D290, +0x08 type byte, +0xC current
+    //      char* for a string dvar) - the Dvar_GetXxx wrappers returned garbage for it at this point of
+    //      the map load (smoke p8);
+    //   2. g_curMap: the last maps/mp/<name> script the engine fetched (HookFindAsset) that is a known map.
+    const char* map = NULL; const char* file = NULL;
+    __try
+    {
+        BYTE* dv = (BYTE*)DvarFindVarHookCore("mapname");
+        if (dv && dv[8] == 0) { const char* p = *(const char**)(dv + 0x0C); if (p && isalnum((unsigned char)p[0])) map = p; }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { map = NULL; }
+    //   3. the playlist: main\default.dspl's first entry "<map>,<ruleset>,<weight>" is the map the server
+    //      loads first (the engine reads it itself); the only early source, before the map script is fetched.
+    char plMap[64] = "";
+    {
+        char exeDir[MAX_PATH]; GetModuleFileNameA(NULL, exeDir, MAX_PATH); exeDir[MAX_PATH - 1] = 0;
+        char* slash = strrchr(exeDir, '\\'); if (slash) *slash = 0;
+        char pl[MAX_PATH]; _snprintf(pl, sizeof(pl) - 1, "%s\\main\\default.dspl", exeDir);
+        HANDLE hp = CreateFileA(pl, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hp != INVALID_HANDLE_VALUE)
+        {
+            char b[512]; DWORD n = 0; ReadFile(hp, b, sizeof(b) - 1, &n, NULL); CloseHandle(hp); b[n] = 0;
+            char* q = b; while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+            size_t k = 0; while (q[k] && q[k] != ',' && q[k] != '\r' && q[k] != '\n' && k < 40) k++;
+            if (k > 0 && q[0] == 'm') { memcpy(plMap, q, k); plMap[k] = 0; }
+        }
+    }
+    Log("waypoints: sources dvar='%s' curMap='%s' playlist='%s'", map ? map : "", g_curMap, plMap);
+    for (int pass = 0; pass < 3 && !file; pass++)
+    {
+        const char* cand = pass == 0 ? map : (pass == 1 ? g_curMap : plMap);
+        if (!cand || !*cand) continue;
+        for (int i = 0; i < (int)(sizeof(g_wpTable) / sizeof(g_wpTable[0])); i++) if (!_stricmp(cand, g_wpTable[i][0])) { file = g_wpTable[i][1]; map = g_wpTable[i][0]; break; }
+    }
+    if (!file && map && *map && isalnum((unsigned char)map[0]) && !strchr(map, '$') && strlen(map) < 40) { /* a map without a waypoint file: only when it looks like a name */ }
+    else if (!file) return 0;   // nothing trustworthy yet: keep the previous selector
+    char want[512];
+    if (file) _snprintf(want, sizeof(want) - 1, "// generated by the TeknoGSC loader for map %s - do not edit\r\nload()\r\n{\r\n\tmaps\\mp\\%s\\%s::load_waypoints();\r\n}\r\n", map, map, file);
+    else       _snprintf(want, sizeof(want) - 1, "// generated by the TeknoGSC loader for map %s (no waypoint file) - do not edit\r\nload()\r\n{\r\n\tlevel.waypoints = [];\r\n}\r\n", map);
+    char path[MAX_PATH]; _snprintf(path, sizeof(path) - 1, "%s\\maps\\mp\\bots_wp_cur.gsc", g_root);
+    char have[512]; int n = 0; HANDLE hr = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (hr != INVALID_HANDLE_VALUE) { DWORD rd = 0; ReadFile(hr, have, sizeof(have) - 1, &rd, NULL); have[rd] = 0; CloseHandle(hr); n = _stricmp(have, want); }
+    if (hr != INVALID_HANDLE_VALUE && n == 0) return 0;   // up to date
+    { char d[MAX_PATH]; _snprintf(d, sizeof(d) - 1, "%s\\maps\\mp", g_root); CreateDirectoryA(d, NULL); }
+    HANDLE hw = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (hw == INVALID_HANDLE_VALUE) return 0;
+    DWORD wr = 0; WriteFile(hw, want, (DWORD)strlen(want), &wr, NULL); CloseHandle(hw);
+    Log("waypoints: selector written for map %s -> %s", map, file ? file : "(none)");
+    return 1;
+}
 static int TryHotCompile(const char* path, const char* engineName)
 {
     if (!g_hotCompile) return 0;
+    if (engineName && !_stricmp(engineName, "maps/mp/bots_wp_cur"))
+    {
+        // the selector source changes with the map: drop its cached pair so the compile below sees the new source
+        if (WriteWaypointSelector())
+        {
+            char sp[MAX_PATH], cp[MAX_PATH];
+            if (CachePathFor(engineName, "", sp, sizeof(sp))) DeleteFileA(sp);
+            if (CachePathFor(engineName, ".code", cp, sizeof(cp))) DeleteFileA(cp);
+        }
+    }
     char gscPath[MAX_PATH]; _snprintf(gscPath, sizeof(gscPath) - 1, "%s.gsc", path);
     HANDLE hg = CreateFileA(gscPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hg == INVALID_HANDLE_VALUE) return 0;   // no source: nothing to compile
@@ -324,6 +423,12 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     if (type != 0x27 || !nameSL) return g_orig(type, nameSL, wait);
     const char* name = (const char*)(ULONG_PTR)nameSL;
     InterlockedIncrement(&g_hits);
+    // the running map, dvar-free: the engine fetches maps/mp/<map> (the map script) on every map load.
+    // WriteWaypointSelector() uses it when the "mapname" dvar is not readable yet.
+    if (name && !_strnicmp(name, "maps/mp/", 8) && !strchr(name + 8, '/') && name[8] && name[8] == 'm' && name[9] == 'p' && name[10] == '_')
+    {
+        strncpy(g_curMap, name + 8, 63); g_curMap[63] = 0;   // only maps/mp/mp_* (the map script), never our bots* scripts
+    }
 #ifdef TEKNO_NO_BOTS
     if (g_hits <= 20) Log("fetch #%ld %s", g_hits, SafeName(name));
 #else

@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include "hook_core.h"
+char g_curMap[64] = "";   // the map script the engine fetched last (maps/mp/<map>), set in hook_core.h HookFindAsset
+
 HANDLE g_log = INVALID_HANDLE_VALUE;   // single definition shared by both TUs
 
 extern int InstallAddTestClientHook(void);

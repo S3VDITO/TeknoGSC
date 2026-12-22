@@ -11,6 +11,7 @@ param(
     [string]$Map = "",
     [string]$ServerCfg = "Server.cfg",
     [string]$Extra = "",     # extra +set pairs, e.g. -Extra "bots_play_reload 0 bots_debug 0"
+    [string]$Dspl = "",       # a one-line playlist for this run, e.g. -Dspl "mp_alpha,TDM_default,1" (default.dspl is backed up and restored)
     [switch]$NoDeploy
 )
 
@@ -26,6 +27,10 @@ function Say($m) { Write-Host ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m)
 if (-not $NoDeploy) {
     Say "deploy: dist/custom_scripts -> game"
     Copy-Item -Path (Join-Path $Repo "dist\custom_scripts\maps") -Destination (Join-Path $Game "custom_scripts") -Recurse -Force
+    # the loader's compile cache goes stale when the include graph changes (a stale bots_waypoints cache
+    # crashed the server at the first far call after bots_waypoints_load, smoke p4-*); it rebuilds in ~2 s
+    $cache = Join-Path $Game "custom_scripts\.cache"
+    if (Test-Path $cache) { Remove-Item $cache -Recurse -Force -ErrorAction SilentlyContinue; Say "deploy: compile cache cleared" }
     $dll = Join-Path $Repo "dist\d3d9.dll"
     if ((Test-Path $dll) -and ((Get-Item $dll).LastWriteTime -gt (Get-Item (Join-Path $Game "d3d9.dll")).LastWriteTime)) {
         Copy-Item (Join-Path $Game "d3d9.dll") (Join-Path $Game ("d3d9.dll.prev-" + $Tag)) -Force
@@ -41,6 +46,13 @@ foreach ($f in @("gsc_hook.log", "scripts\games_mp.log", "logs\Dedicated.log", "
 }
 
 # ---- 3. launch --------------------------------------------------------------------------------------
+$dsplPath = Join-Path $Game "main\default.dspl"
+$dsplBackup = $null
+if ($Dspl -ne "") {
+    $dsplBackup = [IO.File]::ReadAllBytes($dsplPath)
+    [IO.File]::WriteAllText($dsplPath, $Dspl + "`r`n")
+    Say "playlist: $Dspl"
+}
 $exe = Join-Path $Game "TeknoMW3_Server_Launcher.exe"
 $args = @("-no_integrity", "+set", "dedicated", "2", "+set", "net_ip", "localhost", "+set", "net_port", "27017",
           "+set", "net_masterServerPort", "27018", "+set", "net_queryPort", "27019", "+set", "net_authPort", "8766",
@@ -85,6 +97,7 @@ Say "stopping"
 if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
 Get-Process -Name "iw5mp_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 3
+if ($dsplBackup) { [IO.File]::WriteAllBytes($dsplPath, $dsplBackup); Say "playlist restored" }
 
 # ---- 7. archive + summarize ------------------------------------------------------------------------
 foreach ($f in @("gsc_hook.log", "scripts\games_mp.log", "logs\Dedicated.log", "server_console.txt")) {

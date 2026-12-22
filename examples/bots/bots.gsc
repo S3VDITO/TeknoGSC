@@ -17,7 +17,10 @@
 
 #include maps\mp\_utility;
 #include maps\mp\bots_nav;
-#include maps\mp\mp_dome\wps_dome;
+#include maps\mp\bots_wp;
+// (the 36 waypoint #includes live only in tools/compile_all.sh's temp copy: including them here made the
+// loader build all 36 wps files at map start = 8338 spawnstructs = "exceeded maximum number of child1
+// script variables", smoke p6-local-dome. The wps file of the running map is far-called on demand.)
 #include maps\mp\bots_aim;
 #include maps\mp\bots_weapon;
 #include maps\mp\bots_objective;
@@ -56,7 +59,8 @@ bots_init()
 	// waypoint graph for the current map (Bot Warfare format: level.waypoints[i].origin/.type/.children[]).
 	// The dispatcher picks maps\mp\<map>\wps_<map>.gsc by getdvar( "mapname" ) and validates the graph
 	// (tools/import_waypoints.py regenerates it from ineedbots' iw5_bot_warfare; 36 maps, 8338 nodes).
-	maps\mp\mp_dome\wps_dome::load_waypoints();
+	// NOTE: clear the loader's compile cache (custom_scripts/.cache) when the include graph changes.
+	bots_wp_load();
 	setarchive( "printconsole", "BOTS: waypoints loaded n=" + ( isdefined( level.waypoints ) ? level.waypoints.size : -1 ) );
 
 	// Bot Warfare: per-team waypoint usage, A* gives busy paths a penalty so bots spread out
@@ -160,6 +164,24 @@ bots_pick( team )
 	}
 
 	return undefined;
+}
+
+// The waypoint graph of the RUNNING map. One far call into the virtual script maps/mp/bots_wp_cur, which
+// the loader writes per map (hook_core.h WriteWaypointSelector): a dispatcher with 36 far calls made the
+// engine fix up - and the loader build - all 36 wps files at map start, and the script memory pool cannot
+// hold that many ("exceeded maximum number of child1 script variables" / MT_AllocIndex, smoke p6/p7).
+// Before that, a far call into a dispatcher SCRIPT that far-called the wps file crashed at the next far
+// call (one nested far call too many while the loader builds the target); this is the proven depth.
+bots_wp_load()
+{
+	maps\mp\bots_wp_cur::load();
+	level thread bots_wp_validate_later();
+}
+
+bots_wp_validate_later()
+{
+	wait 2;
+	maps\mp\bots_wp::bots_wp_validate();
 }
 
 bots_switch( player, toTeam )

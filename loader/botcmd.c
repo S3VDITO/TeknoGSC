@@ -76,13 +76,44 @@ static LONG g_logCalls = 0;
 //                         0x41B0E3 / 0x41B22D / 0x41B270: test byte [pm+8], 0x02 (sprintButtonUpRequired).
 //                         The server treats it as an edge-triggered TOGGLE: a NEW press while sprinting
 //                         ends the sprint (0x41B331 oldcmd, 0x41B33B test dl,0x02), releasing it does not.
-//   reload         0x00020   0x4EC6AF: or dword [esp+8], 0x20   (gated by testClients_doReload 0x4EC6A3,
-//                         desc "...will use the reload button"); also 0x4EC763 (watchKillcam branch)
-//   gostand        0x00100   0x41D4B1: test eax, 0x100  (eax = pm->cmd.buttons 0x41D4AE) -> 0x41D4FB push 3
-//                         (jump event; needs groundEntityNum != 0x7FF at 0x41D4DD); also 0x41D48D/0x41D25A.
-//                         The old "gostand 0x10000" was never a button (0x10000 is a game-side pressed bit).
+//   reload         0x00010   0x42ACC7: test byte [ecx+8], 0x10  (ecx = pmove_t, PM_Weapon 0x42AC50: the weapon
+//                         reload request). 0x20, which the old table called "reload", is USERELOAD (next row): the
+//                         stock testclients OR 0x20 at 0x4EC6AF (testClients_doReload) but no pmove code reads it.
+//                         client: "+reload" (pool idx 61) -> kbutton k21 -> 0x5B0134 or dword [edi+4], 0x10 (R key).
+//   usereload      0x00020   a separate bit, NOT an alias of reload: GSC useButtonPressed 0x47A006: test dl, 0x28
+//                         (use|usereload), hold-use 0x4AE767: test byte [eax+0x35dc], 0x28 / 0x4AE7A3: test byte
+//                         [ecx+0x35d4], 0x28; 0x4EC6AF: or dword [esp+8], 0x20 (testClients_doReload). No pmove
+//                         consumer: it counts as USE for scripts, it does not reload the weapon by itself.
+//                         client: "+usereload" (idx 11) -> k22 -> 0x5B014E or dword [edi+4], 0x20.
+//   use / activate 0x00008   GSC useButtonPressed 0x47A006: test dl, 0x28 (dl = [gclient+0x35E0] | [gclient+0x35D4]);
+//                         hold-use 0x4AE767/0x4AE7A3 (test ..., 0x28 -> 0x4AE560 / 0x4AE670); ClientThink edge
+//                         special case 0x475EBB and eax, 0xffbfffd7 / 0x475ED2 test ecx, 0x400028. Plant/defuse/
+//                         capture are GSC-driven off useButtonPressed, so this is the bit they need.
+//                         client: "+activate" (idx 59) -> k20 -> 0x5B011A or dword [edi+4], 0x08 (F key).
+//   melee         0x00004   0x42B5D9: mov al, 4; 0x42B5DB: test byte [ecx+8], al  (ecx = pmove_t, buttons);
+//                         0x42B5E4: test byte [ecx+0x34], al (must be a NEW press vs oldcmd) -> 0x42B6AB call
+//                         0x42B2B0 (melee start); GSC meleeButtonPressed 0x47A136: test dl, 0x4; G-side edge
+//                         0x475CD6: test cl, 0x4 -> 0x47F1E0. The old "melee 0x400" was WRONG (0x400 = gostand).
+//                         client: "+melee" (idx 3) -> k19 -> 0x5B0100 or dword [edi+4], 0x4.
+//   prone          0x00100   0x41D4AE: mov eax, [ebp+8]; 0x41D4B1: test eax, 0x100 -> 0x41D4C3 call 0x41CE90 (can-prone)
+//                         -> 0x41D4CC..0x41D4D4 pm_flags = (pm_flags & ~2) | 1 (bit 0 = PRONE, viewheight 0x0B
+//                         at 0x41D759); blocked -> 0x419FD0(6|7, 3, ps) = EV_STANCE_FORCE_STAND/CROUCH param 3
+//                         (eventnames[] 0x789720: 6/7/8 = EV_STANCE_FORCE_STAND/CROUCH/PRONE). The old "gostand
+//                         0x100" was this PRONE bit (the "jump event" read at 0x41D4FB was a stance event).
+//                         client: "+prone" (idx 63) -> k23 -> 0x5B0168 or dword [edi+4], 0x100.
+//   gostand        0x00400   PM_CheckJump 0x414810: 0x41484F mov eax, [ebp+8]; 0x414852: test eax, 0x400;
+//                         0x414859: test dword [ebp+0x34], 0x400 (edge vs oldcmd) -> 0x4148BC call 0x4147D0 =
+//                         push 0x73 = EV_JUMP (115, eventnames[] 0x7898EC). Edge-triggered: holding it does not
+//                         re-jump; needs 500 ms since ps+0x7C, stance = stand (0x41AF90) and ground.
+//                         client: "+gostand" (idx 31) -> k12 then k10 -> 0x5B01A2 or dword [edi+4], 0x400 (SPACE).
 //   gocrouch       0x00200   0x4EC6BF: or dword [esp+8], 0x200  (gated by testClients_doCrouch 0x4EC6B4, desc
-//                         "...will use the crouch button"); stance code 0x41D514: test eax, 0x200 = TOGGLE
+//                         "...will use the crouch button"); stance code 0x41D514: test eax, 0x200 -> 0x41D5BA..0x41D5D1
+//                         pm_flags |= 2 (bit 1 = DUCKED, viewheight 0x28). NOT a server-side toggle: see the
+//                         pulse note under the table.
+//                         client: no "+gocrouch" exists; "togglecrouch"/"gocrouch" latch 1 holds 0x200 (0x5AFA4B).
+//   holdbreath     0x02000   0x425F34: test dword [ebp+8], 0x2000 (ebp = pmove_t) -> 0x425F3E call 0x42E3C0 /
+//                         0x425F4B call 0x42E4A0 (breath state; weapFlags 0x8000 is the breath-held flag).
+//                         client: "+holdbreath" (idx 57) -> k15 -> 0x5B008C or dword [edi+4], 0x2000.
 //   ads            0x00800   0x41F381: test dword [eax+8], 0x800 (eax = pmove_t); G side 0x475CEA mov esi,0x800 /
 //                         0x475D00 test esi,eax (pressed alongside attack); release 0x42A4B8 test [edi+0x34],0x800
 //   frag           0x04000   0x42BA04: mov edi, 0x4000; 0x42BA6C: mov eax,[ebx+8]; 0x42BA6F: test edi,eax;
@@ -91,31 +122,47 @@ static LONG g_logCalls = 0;
 //   smoke / flash  0x08000   0x42BA80: test eax, 0x8000; 0x42BA87: test [ebx+0x34],0x8000 (edge);
 //                         0x42BA90: edi = [ps+0x36C] = weapCommon.offhandSecondary (tactical grenade).
 //                         The engine has no "+flash" verb: a flashbang is the tactical slot, so +flash aliases it.
-// NOT CONFIRMED, therefore deliberately NOT mapped (no guessed masks): melee (old 0x400; only a G-side
-//   0x04 edge reaction at 0x475CD6 was found, the PM consumer was not), use/activate (old 0x10), prone
-//   (0x10000/0x20000 appear only as game-side "pressed" bits, ClientThink_player 0x475F0D / 0x476015,
-//   semantics not resolved), holdbreath (weapFlags 0x8000 at 0x42E3E8 is the state, its button test was
-//   not located), usereload (no engine verb: aliased to reload). Movement verbs (forward/back/...) are not
-//   buttons at all: movement is the +0x1C/+0x1D move bytes (botmovement).
+// Part 2 (tools/rizin_masks2.log) resolved all of the previously unmapped verbs with engine instructions AND the
+// client binding table (iw5mp.exe: command pool 0x8AF1E0, dispatcher 0x535540 `jmp [0x535FDC+(idx-1)*4]`, CL_FinishMove
+// 0x5B0050 `if (kbutton.active || wasPressed) cmd->buttons |= BIT`). Not verbs, left unmapped: the game-side pressed
+// bits 0x10000/0x20000 are killstreak location confirm/cancel (0x475F0D/0x476015 -> Scr_Notify "confirm_location"/
+// "cancel_location"), 0x40000 is the client toggle-ads latch, 0x80000/0x800000/0x100000 the remote-control
+// move/freeze pair, 0x200000 a third offhand button, 0x8000000 changezoom, 0x1000 the client forced-stance flag.
+// Movement verbs (forward/back/...) are not buttons at all: movement is the +0x1C/+0x1D move bytes (botmovement).
 #define BTN_ATTACK      0x00000001
 #define BTN_SPRINT      0x00000002
-#define BTN_RELOAD      0x00000020
-#define BTN_GOSTAND     0x00000100
+#define BTN_MELEE        0x00000004
+#define BTN_USE         0x00000008
+#define BTN_RELOAD      0x00000010
+#define BTN_USERELOAD   0x00000020
+#define BTN_PRONE       0x00000100
 #define BTN_CROUCH      0x00000200
+#define BTN_GOSTAND     0x00000400
 #define BTN_ADS         0x00000800
+#define BTN_HOLDBREATH  0x00002000
 #define BTN_FRAG        0x00004000
 #define BTN_SMOKE       0x00008000
 
-// "+x" sets the bit, "-x" clears it. Pulse verbs (p = 1) are engine toggles / one-shot presses: the bit is
-// set for exactly ONE SV_ExecUsercmd pass and auto-cleared afterwards (gostand = jump, gocrouch = crouch
-// toggle; a held bit would re-jump on landing or flip the stance every frame).
+// "+x" sets the bit, "-x" clears it. Pulse verbs (p = 1) are one-shot presses: the bit is set for exactly ONE
+// SV_ExecUsercmd pass and auto-cleared afterwards. Only gostand is a pulse: PM_CheckJump 0x414859 is edge-triggered
+// (a held 0x400 is cleared without re-jumping), so a one-frame press is one jump.
+// gocrouch / goprone are NOT pulses: the server treats 0x200 and 0x100 as HELD bits (level, not toggle). The stance
+// code ducks/prones while the bit is set and stands the player back up the moment it is released with no other stance
+// bit held (0x41D5DA..0x41D62E prone->stand, 0x41D69E..0x41D6EB crouch->stand, both tracing for head room); the
+// "toggle" is a client-side latch (togglecrouch/toggleprone keep the bit set and +gostand clears the latch,
+// iw5mp.exe 0x5AFA10). A one-frame pulse only ducks for one frame. "+gocrouch" therefore stays crouched until
+// "-gocrouch" (same for prone); to stand up release the stance bit, or jump with "+gostand" (which itself needs
+// stance = stand, 0x414843, so release the stance bit first).
 static int ButtonBit(const char* name, int* pulse)
 {
     struct { const char* n; int b; int p; } T[] = {
-        {"attack", BTN_ATTACK, 0}, {"ads", BTN_ADS, 0}, {"reload", BTN_RELOAD, 0}, {"usereload", BTN_RELOAD, 0},
+        {"attack", BTN_ATTACK, 0}, {"melee", BTN_MELEE, 0}, {"ads", BTN_ADS, 0},
+        {"reload", BTN_RELOAD, 0}, {"usereload", BTN_USERELOAD, 0},
+        {"use", BTN_USE, 0}, {"activate", BTN_USE, 0},
+        {"holdbreath", BTN_HOLDBREATH, 0},
         {"frag", BTN_FRAG, 0}, {"smoke", BTN_SMOKE, 0}, {"flash", BTN_SMOKE, 0},
         {"sprint", BTN_SPRINT, 0}, {"speed", BTN_SPRINT, 0},
-        {"gostand", BTN_GOSTAND, 1}, {"gocrouch", BTN_CROUCH, 1},
+        {"gostand", BTN_GOSTAND, 1}, {"gocrouch", BTN_CROUCH, 0}, {"goprone", BTN_PRONE, 0}, {"prone", BTN_PRONE, 0},
     };
     *pulse = 0;
     for (int i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!_stricmp(name, T[i].n)) { *pulse = T[i].p; return T[i].b; }
