@@ -61,7 +61,7 @@ typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, 
 #define G_ENTITIES         0x018FBB28
 #define ENT_STRIDE         0x274
 #define GCLIENT_OFF        0x158        // gentity_t->gclient (ClientThink_real 0x476460: mov eax,[ebx+0x158])
-#define GCLIENT_SESSION    0x330C       // gclient->sess.sessionState (ClientThink_player 0x475DD5: cmp [ebp+0x330c],2 -> return)
+#define GCLIENT_SESSION    0x3338       // gclient->sess.sessionState (ClientThink_player 0x475DD5: cmp [ebp+0x3338],2; jnz 0x47644f = only "playing" clients think) - rizin 2026-12-22, was 0x330C (wrong, the sweep read garbage and never reclaimed a spectator slot)
 #define SESSION_PLAYING    2
 #define RELOAD_GRACE_MS    8000        // map reload: wait this long before reclaiming stale bot slots
 #define RELOAD_SWEEP_MS    45000       // ... and keep checking this long (late loads)
@@ -121,6 +121,7 @@ static int g_testClientCounter = 0;
 LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
 volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
 volatile LONG g_mapEpoch = 0;        /* bumped by botcmd.c BotCmd_Reassert = the engine rebuilt the GSC builtin table = a FastFile (map) was loaded */
+volatile LONG g_reclaimEpoch = 0;   /* bumped by the dispatcher on setarchive("botreclaim") = bots_init() runs on a new map: drop every slot */
 extern void BotCmd_StockGeneratorOff(void);   /* botcmd.c: force the stock testClients_* generator off */
 extern void BotCmd_ClearSlot(int num);        /* botcmd.c: forget a slot's script input */
 static volatile LONG g_returnSlot = -1;   // slot whose entity the next builtin call hands to GSC
@@ -235,7 +236,7 @@ static void DoManualConnect(int slot)
     // "stats already set" - the step the Steam AddTestClient addon does and we did not.
     // SV_ClientEnterWorld (0x4E6D2A) reads word [client+0x452B2] and, unless all 10 stat bits are
     // set, sends "requeststats\n" to the client and waits for stats that a bot never sends: the
-    // slot stays half-initialised and sess.sessionState (gclient+0x330C) keeps being reset to 0,
+    // slot stays half-initialised and sess.sessionState (gclient+0x3338) keeps being reset to 0,
     // so the engine never runs ClientSpawn's playing state and ignores every usercmd we feed it.
     // Offsets: Steam 1.9.461 addon uses 283322/269497/281785 with stride 0x78690; ours is 0x78688
     // and the documented xuid field is 8 bytes lower -> same shift for all three.
@@ -342,6 +343,53 @@ void BotPump(void)
     // Population-based (not one-shot): kicked/dropped/map-changed bots are replaced.
     {
         int now = *(int*)SVS_TIME;
+        // --- script-driven reclaim (BOTS_BUGLOG A, the reliable signal) --------------------------
+        // bots_init() on a new map sends setarchive("botreclaim"). On the FIRST map this arrives while the
+        // bots are still connecting (the pump has just claimed slots): give them 2 s, then only drop slots
+        // that are still not in the world (need != 0). On a later map every bot slot is stale: drop all.
+        { static LONG prevReclaim = 0; static int reclaimAt = -1;
+          if (prevReclaim != g_reclaimEpoch) { prevReclaim = g_reclaimEpoch; reclaimAt = now; Log("addtestclient: botreclaim seen (map reload #%ld)", prevReclaim); }
+          if (reclaimAt >= 0 && now - reclaimAt > 2000)
+          {
+            reclaimAt = -1;
+            if (g_reclaimEpoch == 1) Log("addtestclient: botreclaim #%ld = first map of this process: the pump's own bots stay", g_reclaimEpoch);
+            else
+            {
+              BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc2 = *(int*)SVS_MAXCLIENTS; if (maxc2 < 1 || maxc2 > 64) maxc2 = 18;
+              int dropped = 0;
+              for (int i = 0; i < maxc2; i++)
+              {
+                  if (!g_isBot[i]) continue;
+                  BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                  BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0);
+                  memset(cl, 0, CLIENT_STRIDE); dropped++;
+              }
+              Log("addtestclient: botreclaim: dropped %d stale bot slot(s) of the previous map -> reconnect", dropped);
+            }
+          }
+        }
+        // --- after a map change the engine re-primes our NA_BOT slots itself: state 3 (CS_PRIMED), sess 1,
+        // and nobody sends ClientBegin (a real client's netchan would). Seen live (rot-verify4): every slot
+        // st3/need0/sess1 forever, "Spectators". Re-arm the deferred ClientBegin exactly like at connect.
+        { static int rearmAt = -1; static LONG rearmEpoch = 0;
+          if (rearmEpoch != g_mapEpoch) { rearmEpoch = g_mapEpoch; rearmAt = now + 3000; }   // 3 s after the new map's scripts loaded
+          if (rearmAt >= 0 && now >= rearmAt)
+          {
+            rearmAt = -1;
+            BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc3 = *(int*)SVS_MAXCLIENTS; if (maxc3 < 1 || maxc3 > 64) maxc3 = 18;
+            int rearmed = 0;
+            for (int i = 0; i < maxc3; i++)
+            {
+                if (!g_isBot[i] || g_botNeedsEnter[i] != 0) continue;
+                BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                int st = *(int*)cl;
+                if (st != 3) continue;
+                InterlockedExchange(&g_botNeedsEnter[i], 2);   // 2 = ClientBegin pending (the executor below runs it on the game thread)
+                rearmed++;
+            }
+            if (rearmed) Log("addtestclient: map change: %d primed bot slot(s) re-armed for ClientBegin", rearmed);
+          }
+        }
         // --- map reload detection (BOTS_BUGLOG A) ----------------------------------------------
         // Signals: svs.time going backwards (SV_SpawnServer restarts it) and the GSC builtin table being
         // rebuilt (botcmd.c BotCmd_Reassert bumps g_mapEpoch on every FastFile load). The engine does
@@ -395,6 +443,19 @@ void BotPump(void)
             int liveBots = 0;
             for (int i = 0; i < maxc; i++)
                 if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+            // diagnostics: once per 2 s, the state of every bot slot (why no spawn / no reclaim after a map change)
+            { static int diagAt = -1;
+              if (g_autoSpawned > 0 && (diagAt < 0 || now - diagAt > 30000))
+              {
+                diagAt = now; char b[1024]; int n = _snprintf(b, sizeof(b) - 1, "addtestclient: pump live=%d/%d slots:", liveBots, target);
+                for (int i = 0; i < maxc && n < (int)sizeof(b) - 40; i++) if (g_isBot[i])
+                {
+                    BYTE* cl = clients + (size_t)i * CLIENT_STRIDE; BYTE* gc = *(BYTE**)((BYTE*)G_ENTITIES + (size_t)i * ENT_STRIDE + GCLIENT_OFF);
+                    n += _snprintf(b + n, sizeof(b) - 1 - n, " %d:st%d/need%d/sess%d", i, *(int*)cl, g_botNeedsEnter[i], gc ? *(int*)(gc + GCLIENT_SESSION) : -1);
+                }
+                Log(b);
+              }
+            }
             if (liveBots < target)
             {
                 for (int i = 0; i < maxc; i++)

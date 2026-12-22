@@ -43,6 +43,8 @@ bots_init()
 	// 2 = + target changes. Per-frame output is never logged (PORT_CONTRACT rule 6: a synchronous file
 	// write from 10 bots every 50 ms froze the server).
 	setdvarifuninitialized( "bots_debug", "0" );
+	// a new map: tell the pump to drop the bot slots of the previous map so they reconnect (BOTS_BUGLOG A)
+	setarchive( "botreclaim" );
 	setdvarifuninitialized( "bots_play_against_humans", "1" );   // Bot Warfare behaviour; 0 = the dev mode (bots never target a human)
 	level.bots_vs_humans = getdvarint( "bots_play_against_humans" );
 	level.bots_log_gate = 0;

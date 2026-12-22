@@ -486,6 +486,10 @@ static void __cdecl GscBotDispatch(void)
     }
     if (!_stricmp(op, "fileexists") && np >= 2) { Scr_AddInt(0); return; }
     if (!_stricmp(op, "fileread")) { Scr_AddUndefined(); return; }
+    // setarchive( "botreclaim" ): bots_init() on a NEW map asks the pump to drop every bot slot so the
+    // connect flow re-creates them (after a map change the engine leaves NA_BOT slots at state 5 with
+    // sess.sessionState 2, which looks "re-entered" to the reclaim sweep - the script knows better).
+    if (!_stricmp(op, "botreclaim")) { extern volatile LONG g_reclaimEpoch; InterlockedIncrement(&g_reclaimEpoch); Log("botcmd: botreclaim -> %ld", g_reclaimEpoch); Scr_AddUndefined(); return; }
 
     // --- input via the FUNCTION slot (proven reachable: printconsole comes through here) ----------
     // The engine never reaches our dispatcher for METHOD calls (self setrank(...) is compiled to
