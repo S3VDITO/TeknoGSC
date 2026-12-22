@@ -659,6 +659,7 @@ static void InstallBuiltins(void)
     InstallBotUsercmdHook();
     InstallExecUsercmdHook();
     InstallCheckTimeoutsHook();   // per-frame pump host: drives BotPump every SV_Frame
+    { extern void InstallCalcPingsHook(void); InstallCalcPingsHook(); }   // bots visible in the server browser (addtestclient.c)
 }
 
 void InstallBotCmd(void)

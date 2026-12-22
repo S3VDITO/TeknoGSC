@@ -58,6 +58,20 @@
 typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, int a5, int a6, int a7, int a8, int a9, int a10, int a11, int a12, int a13);
 #define SV_CLIENT_BEGIN    0x477CA0
 #define SVS_TIME           0x049EB680
+
+// --- in-game server browser fix (TeknoMW3 client patch) ---------------------------------
+// The client's server browser counts "players" as (player lines - lines containing " 999 \""):
+// TeknoMW3C.dll 0x1001ba70 counts the literal " 999 \"" in the replyserverinfo player list and
+// the row parser (0x1001bfd9) subtracts it. The browser reply prints client_t.ping as the second
+// number: the reply loop (iw5mp_server.exe 0x4EB580) reads it at 0x4A0CB08 + i*0x78688, i.e.
+// SVS_CLIENTS + i*CLIENT_STRIDE + 0x21478 here (0x4A0CB08 = SVS_CLIENTS + 0x21478; the first %i
+// in that format is the party ping - getter 0x489220 - which shows up as the "score" column).
+// client_t.ping is written every frame by SV_CalcPings (0x4EC1E0, called from SV_Frame 0x4EC990):
+// state != 5 -> 999; state 5 without a frame-history pointer (client+0x21424 == NULL, our NA_BOT
+// slots) -> 999; otherwise the median of the stored frame pings, clamped to 999. Bots never get
+// frame history, so they stay 999 forever -> the browser subtracts every bot. Hook SV_CalcPings
+// and give bots a small real-looking ping after the original runs; only values of exactly 999
+// are rewritten. The in-game scoreboard (Tab) reads a different field and is untouched.
 #define G_ENTITIES         0x018FBB28
 #define ENT_STRIDE         0x274
 #define GCLIENT_OFF        0x158        // gentity_t->gclient (ClientThink_real 0x476460: mov eax,[ebx+0x158])
@@ -307,11 +321,57 @@ static void DoManualConnect(int slot)
 static int  g_autoSpawned = 0;
 static int  g_lastSpawnTime = -1000000;
 
+#define CLIENT_PING_OFFS  0x21478   // client_t.ping (SV_CalcPings writes it every frame)
+#define BROWSER_PING      50
+void BotBrowserPingFix(void)
+{
+    BYTE* clients = (BYTE*)SVS_CLIENTS;
+    int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
+    for (int i = 0; i < maxc; i++)
+    {
+        if (!g_isBot[i]) continue;
+        BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+        if (*(int*)cl < 3) continue;                       // only listed (state >= 3) clients
+        DWORD* ping = (DWORD*)(cl + CLIENT_PING_OFFS);
+        if (*ping == 999) *ping = BROWSER_PING;
+    }
+}
+
+// SV_CalcPings (0x4EC1E0) runs every frame and resets bot pings to 999 (see the block comment
+// near the top of this file), so a one-shot write from the pump would not stick. Hook it and
+// post-process instead.
+typedef void (__cdecl *CalcPingsFn)(void);
+static BYTE g_cpStub[32];
+static void __cdecl CalcPingsHook(void)
+{
+    ((CalcPingsFn)g_cpStub)();
+    BotBrowserPingFix();
+}
+void InstallCalcPingsHook(void)
+{
+    BYTE* fn = (BYTE*)0x4EC1E0;   // 83 EC 40 | 53 | 33 DB (SUB ESP,0x40; PUSH EBX; XOR EBX,EBX)
+    // PROLOGUE must be 6, not 8: the next instruction is a rel32 cmp dword [0x49EB68C],ebx which
+    // cannot be copied into the stub (an 8-byte copy cuts it mid-encoding -> wild jump -> crash,
+    // seen live: C0000005 from SV_Frame on the first frame).
+    static const int PROLOGUE = 6;
+    memcpy(g_cpStub, fn, PROLOGUE);
+    g_cpStub[PROLOGUE] = 0xE9;
+    *(LONG*)(g_cpStub + PROLOGUE + 1) = (LONG)((LONG_PTR)(fn + PROLOGUE) - (LONG_PTR)(g_cpStub + PROLOGUE + 5));
+    DWORD op; VirtualProtect(g_cpStub, sizeof(g_cpStub), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, PROLOGUE, PAGE_EXECUTE_READWRITE, &op);
+    fn[0] = 0xE9;
+    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)CalcPingsHook - (LONG_PTR)(fn + 5));
+    memset(fn + 5, 0x90, PROLOGUE - 5);
+    VirtualProtect(fn, PROLOGUE, op, &op);
+    Log("addtestclient: SV_CalcPings hook installed (bots visible in the server browser)");
+}
+
 void BotPump(void)
 {
     { static LONG ticks = 0; if (InterlockedIncrement(&ticks) == 400) Log("addtestclient: bot pump alive (400 frames)"); }
     // the stock random test-client generator must stay off (botcmd.c): a config re-exec can bring it back
     BotCmd_StockGeneratorOff();
+    BotBrowserPingFix();   // belt-and-braces: the CalcPings hook covers it, this catches missed frames
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);
