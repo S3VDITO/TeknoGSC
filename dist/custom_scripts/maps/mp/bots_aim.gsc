@@ -186,6 +186,7 @@
 
 bots_aim_init()
 {
+	setarchive( "printconsole", "BOTS: aim init entered" );
 	// BW _bot.gsc: only set when unset, so a server config wins
 	if ( getdvar( "bots_skill" ) == "" )
 	{
@@ -260,6 +261,7 @@ bots_aim_init()
 	level.bots_skill_easy = 1;
 	level.bots_skill_normal = 4;
 	level.bots_skill_hard = 7;
+	setarchive( "printconsole", "BOTS: aim init done" );
 }
 
 // BW _bot_script::difficulty() (cases 1..7) on top of _bot_internal::bw_added() defaults - verbatim, in BW's
