@@ -80,6 +80,8 @@ bots_init()
 	maps\mp\bots_objective::bots_objective_init();
 	setarchive( "printconsole", "BOTS: objective init ok" );
 	maps\mp\bots_grenade::bots_grenade_init();
+	setarchive( "printconsole", "BOTS: chat init ok" );
+	maps\mp\bots_chat::bots_chat_init();
 	setarchive( "printconsole", "BOTS: grenade init ok" );
 }
 
@@ -455,6 +457,7 @@ bots_movetowards( goal, arrive )
 				setarchive( "botaction", slot, "-gostand" );
 
 				stucks++;
+				self notify( "bots_event", "stuck" );
 				randomdir = self getRandomLargestStafe( stucks );
 
 				// walk into the freest direction for `stucks` seconds
@@ -645,6 +648,7 @@ bots_think()
 	self thread bots_weapon_spawn();          // Bot Warfare weapon handling (reload / stance / fire discipline)
 	self thread maps\mp\bots_objective::bots_objective_spawn();   // Bot Warfare objectives (dom / koth / sd / camp / follow)
 	self thread maps\mp\bots_grenade::bots_grenade_spawn();    // Bot Warfare grenades (frag / smoke, throw-back, flee)
+	self thread maps\mp\bots_chat::bots_chat_spawn();    // Bot Warfare chat (quickmessages on kill / death / grenade ...)
 	self thread bots_aim_release();
 
 	wait 0.5;
