@@ -1199,11 +1199,18 @@ bots_random_node()
 }
 
 
+
+
 // ================================================================================================
-//  INFECT (custom gametype rules on stock Infected). All logic lives HERE in bots.gsc: this
-//  script's variable pools are proven by war (spawnstructs, goals, arrays); the same logic in a
-//  small custom script overflowed its pool - "exceeded maximum number of parent script variables"
-//  the moment a player was converted. Started from bots_init when g_gametype is infect.
+//  INFECT (custom rules on stock Infected). The gametype script itself is a minimal bridge
+//  (custom_scripts/maps/mp/gametypes/infect.gsc -> maps/mp/infect_custom.gsc would be the logic
+//  home, but ALL bot-side infect logic lives here in bots.gsc: this file's variable pools are
+//  proven by war - the same logic in a small custom script overflowed its pool the moment a
+//  player was converted - "exceeded maximum number of parent script variables").
+//  Loadout overrides are applied inside bots_infect_fixspawn at prematch_done: by then the stock
+//  setspecialloadouts() has run (it would overwrite earlier writes) and before the draft's first
+//  conversion (+8 s). Zombies: knife + throwing knife only (curweap "none" -> can_fire false,
+//  the aim's knife decision is weapon-independent: knife at < 128 u with the target in cone).
 // ================================================================================================
 bots_infect_init()
 {
@@ -1219,14 +1226,13 @@ bots_infect_init()
 	level.infect_extra_initial = 1;
 
 	level thread bots_infect_brain();
+	level thread bots_infect_fixspawn();
 	level thread bots_infect_extra();
 	level thread bots_infect_hp();
 
 	iprintlnbold( "^1CUSTOM INFECT^7: knife+throwing knife zombies | 2 starting | 150 HP survivors" );
 }
 
-// infected carry nothing but the knife and a throwing knife (overrides the stock loadouts,
-// which the gametype script sets before we run - write order: stock first, these last)
 bots_infect_zombie_loadout( key )
 {
 	level.infect_loadouts[key]["loadoutPrimary"] = "none";
@@ -1312,16 +1318,53 @@ bots_infect_brain()
 				continue;
 
 			z.inf_chase = best;
-			z maps\mp\bots_objective::bots_set_goal( best.origin, 96 );
+			z bots_objective::bots_set_goal( best.origin, 96 );
 			bots_log( 1, "zombie " + bots_name( z ) + " hunts " + bots_name( best ) );
 		}
 	}
 }
 
-// first-spawn fix, per player on connect: spawns during prematch/grace do not raise
-// spawned_player on the player entity, so the per-bot think loop never starts (bots stand).
-// Every connect gets one full spawnplayer respawn after prematch - the same mechanics as the
-// infection conversion - which raises spawned_player and starts everything (walk, aim, fight).
+// loadout overrides + the per-connect first-spawn fix. The overrides land at prematch_done +3 s:
+// stock setspecialloadouts() has run by then (it would overwrite earlier writes) and the draft's
+// first conversion happens at +8 s (it uses loadouts["axis_initial"] - already knife+throwingknife).
+bots_infect_fixspawn()
+{
+	level endon( "game_ended" );
+	maps\mp\_utility::gameflagwait( "prematch_done" );
+	bots_infect_zombie_loadout( "axis" );
+	bots_infect_zombie_loadout( "axis_initial" );
+	bots_log( 0, "infect: zombie loadouts applied (knife + throwingknife)" );
+
+	for (;;)
+	{
+		level waittill( "connected", p );
+		if ( isdefined( p ) )
+			p thread bots_infect_fixspawn_player( p );
+	}
+}
+
+bots_infect_fixspawn_player( p )
+{
+	p endon( "disconnect" );
+	level endon( "game_ended" );
+
+	maps\mp\_utility::gameflagwait( "prematch_done" );
+	wait 3.0;
+
+	if ( isdefined( p.infect_fixedspawn ) || isdefined( p.isinitialinfected ) || !isalive( p ) )
+		return;
+
+	p.infect_fixedspawn = 1;
+	spot = spawn( "script_model", p.origin );
+	spot.angles = p.angles;
+	spot.playerspawnpos = p.origin;
+	spot.notti = 1;
+	p.setspawnpoint = spot;
+	p notify( "faux_spawn" );
+	p.faux_spawn_stance = p getstance();
+	p thread maps\mp\gametypes\_playerlogic::spawnplayer( 1 );
+	bots_log( 0, "fixed spawn " + bots_name( p ) );
+}
 
 // stock picks exactly ONE initial infected; convert more after the draft, the exact stock
 // conversion sequence (mirrors the tail of choosefirstinfected)
