@@ -78,6 +78,11 @@ CUSTOM INFECTED (new in v0.6.0) - the stock Infected rewritten as a GSC gametype
 
 CHANGES in v0.6.0
   * The custom Infected gametype (see above): bridge override + infect_custom.gsc, 8 dvars.
+  * Joining WHILE the bots connect no longer drops you ("disconnect: transmission error" =
+    EXE_ERR_CLIENT_CMD_OVERFLOW): the pump claimed any CS_FREE slot, and a connecting human keeps
+    state 0 for a few frames - two clients ended up in one slot. A slot is now taken only when it
+    has no state, no userinfo, no address and is not ours (live: slot 8 skipped - it was his).
+  * Bot numbering starts over on a map reload (before: bot11..bot20 after a restart).
   * Joining a FRESH server before the bots no longer breaks the round (all gametypes): the stock player-wait
     window used to close on the first bot while nine more were still connecting, and they spawned into a
     running round. The window now stays open until every bot is in.
@@ -119,7 +124,6 @@ KNOWN ISSUES (honest - the full list is in the repository README, "Known limits"
   * Killcam and the waypoint editor are not ported.
   * ~1 in 5 starts dies at "Starting Server" with eip=00593D33 - an engine bug (null UI dvar),
     happens with the stock d3d9.dll too. Start again.
-  * A human joining during the first ~15 s (while the bots connect) may be kicked once - join again.
   * The server browser may not count the bots (0/14).
   * Waypoint quality per map is upstream Bot Warfare data, unverified in game on most maps.
   * If you edit the include graph of the scripts, delete custom_scripts\.cache\ (a stale cache made
