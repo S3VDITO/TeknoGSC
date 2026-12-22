@@ -87,6 +87,25 @@ Gotchas that bit real scripts: a spawned helicopter does not move until `vehicle
 * `gsc_slotdump 1` in `admin/Server.cfg` prints every gametype's stock stack/code slot once the server is up.
 * `games_mp.log` is not written on this Tekno build (`logfile 2`); KPIs come from `gsc_hook.log`. The log is append-only: slice from the last `Server started - map`.
 
+## Custom gametypes — rewrite any gametype (Infected example)
+
+You can **rewrite a stock gametype's behavior entirely** with your own GSC. The trick that makes it clean: a *tiny bridge* overrides the stock script (it must fit the stock slot — the engine registers callbacks in that header), and **all the real logic lives in a new script with no size limit**:
+
+```
+custom_scripts/maps/mp/gametypes/infect.gsc   <- 152-byte bridge: every stock entry point delegates
+custom_scripts/maps/mp/infect_custom.gsc      <- the actual gametype, your rules, no limit
+```
+
+Our live server runs exactly this: **knife + throwing-knife zombies, 2 starting infected, 150 HP survivors** — playable together with the bots (they join the mode natively). The stock decompiled sources this is built from: [S3VDITO/iw5-scripts](https://github.com/S3VDITO/iw5-scripts) (our fork of the full IW5 script dump — every gametype and system script, decompiled by gsc-tool).
+
+How to make your own:
+
+1. Grab a stock gametype source from [S3VDITO/iw5-scripts](https://github.com/S3VDITO/iw5-scripts) (`maps/mp/gametypes/<gt>.gsc`).
+2. Copy it to `custom_scripts/maps/mp/<gt>_custom.gsc` and prefix its functions (`inf_main` -> your `main` bridge calls it). Engine-token names (`init`, `main`, callbacks...) must be prefixed **in the logic file** — a token call resolves to the stock function, not your copy.
+3. Make `custom_scripts/maps/mp/gametypes/<gt>.gsc` a bridge: one delegating stub per stock function, stock names kept.
+4. Compile sizes: the bridge must be **smaller** than the stock script (the loader refuses overrides that grow; only `dm dd gun infect jugg tjugg oic` have spare room). The logic file has no limit.
+5. Change the map — the loader compiles both and swaps the slot. Rotate to that gametype and play.
+
 ## The bots — Bot Warfare for TeknoMW3
 
 A port of **Bot Warfare for IW5** by [INeedGames / ineedbots](https://github.com/ineedbots) (used with credit — thank you for releasing it the way you did). Everything runs as GSC on the stock engine; the dll only supplies what the engine has no builtins for: connecting test clients, feeding their input (movement, buttons, **weapon select**), and writing the per-map waypoint selector.
