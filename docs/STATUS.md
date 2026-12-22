@@ -9,7 +9,7 @@
   war / dm / dom / sd / koth: bots join 5v5, pick classes with a frag and a smoke, patrol the map's own
   waypoints, acquire targets (BW sight trace), fire with BW's skill presets, reload, knife, throw frags at
   the last seen position, capture / defend flags (dom flag counts change all game), get the bomb, escort,
-  plant, defuse, cap HQs, and chat. Map rotation works (dome -> alpha -> dome verified: the loader re-delivers the scripts, the pump re-arms the slots). Killstreaks are earned and called (UAVs fly); the predator / gunner remote waits for a dll weapon-select primitive (BOTS_BUGLOG 29). Killcam and the waypoint editor are not ported; humans are targeted (bots_play_against_humans 1) but no human client test yet.
+  plant, defuse, cap HQs, and chat. Map rotation works (dome -> alpha -> dome verified: the loader re-delivers the scripts, the pump re-arms the slots). Killstreaks live: UAVs consumed, predator remote-steered and detonated, helicopter called (the dll feeds the client's weapon-select field, usercmd+0x14). Killcam and the waypoint editor are not ported; humans are targeted (bots_play_against_humans 1) but no human client test yet.
 
 * `v0.4.0` **BOTS preview** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.4.0.zip`): the dev dll +
   `bots.gsc` / `bots_nav.gsc` / `mp_dome\wps_dome.gsc` + `main\TDM_default.dsr` (5 armed default
