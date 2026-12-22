@@ -2,6 +2,10 @@
 
 ## Release builds
 
+* `v0.5.3` - the map-change kick/connect loop fixed (bots rejoin the next map and fight; verified dome ->
+  alpha -> dome -> alpha with 0 kicks), stutter reduced (status-table noise filtered, per-decision debug
+  lines off by default, log 3x smaller). `dist\release-bots\`, zip on the GitHub release.
+
 * `v0.5.2` **BOTS - Bot Warfare ported, server-config controlled** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.5.2.zip`,
   attached to the GitHub release): the dll, the port (aim / weapons / objectives / grenades / killstreaks /
   chat), 36 waypoint files, `main\*.dsr` for dom / sd / koth / sab / ctf / tdm / ffa, the once-launcher,
