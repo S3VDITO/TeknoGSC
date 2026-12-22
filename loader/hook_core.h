@@ -29,6 +29,7 @@
 #define GSC_HOOK_CORE_H
 
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdarg.h>
 
@@ -60,6 +61,7 @@ typedef struct SptHeader {
     unsigned int dataEnd;   // +0x14 end of stack; code marker at dataEnd, code at dataEnd+1
 } SptHeader;
 
+static int g_readyDbg = 0;
 static char        g_readyName[128] = {0};
 static volatile LONG g_readyIsNew = 0;
 static BYTE*       g_pendingStack = NULL;  static DWORD g_pendingStackLen = 0;
@@ -92,6 +94,14 @@ static CRITICAL_SECTION g_logLock; static LONG g_logLockInit = 0;
 static void LogLockInit(void) { if (InterlockedCompareExchange(&g_logLockInit, 1, 0) == 0) { InitializeCriticalSectionAndSpinCount(&g_logLock, 4000); g_logLockInit = 2; } else { while (g_logLockInit != 2) Sleep(0); } }
 static void LogRaw(const char* s, int n) { if (g_log == INVALID_HANDLE_VALUE) return; DWORD written; SetFilePointer(g_log, 0, NULL, FILE_END); WriteFile(g_log, s, n, &written, NULL); }
 void ConPrint(const char* fmt, ...);   // conlog.c: print into the server console
+// hang-watchdog state (the thread itself is defined further down): every log line is progress too, and the
+// engine's own "Server started - map" line ends the map load the watchdog watches over. DEFINED in d3d9.c:
+// this header is included by every loader .c file and a `static` here would be one variable per TU (the
+// first watchdog build learned that the hard way - it only saw the lines of its own TU). The map-load
+// counter and the readraw diagnostic arm are shared for the same reason.
+extern volatile LONG g_progress; extern volatile LONG g_loadActive; extern volatile DWORD g_progressTick;
+extern LONG g_mapLoads; extern int g_hitArmed; extern DWORD g_hitArmLen;   // arm = report a raw read of exactly this length that finds no parked stack
+static void NoteProgress(void) { InterlockedIncrement(&g_progress); g_progressTick = GetTickCount(); }
 
 static void Log(const char* fmt, ...)
 {
@@ -113,6 +123,8 @@ static void Log(const char* fmt, ...)
     }
     buf[n++] = '\r'; buf[n++] = '\n';
     LogRaw(buf, n);
+    g_progressTick = GetTickCount();
+    if (g_loadActive && n > 32 && strstr(buf, "Server started - map")) g_loadActive = 0;   // the map is up: hang watchdog off
 }
 
 static void WriteJump(BYTE* at, void* target)
@@ -130,6 +142,9 @@ static const char* SafeName(const char* s) { return s ? s : "(null)"; }
 // The engine encodes far calls as (funcAddr - target) * 4 (FUN_004d6800), where funcAddr
 // lives in the script hunk (~0x01F40000). Our code must sit in the same neighbourhood or the
 // displacement overflows. Walk outward from the hunk until VirtualAlloc succeeds.
+// Blocks are allocated in whole 64 KB units (VirtualAlloc reserves that much per call anyway): a script
+// re-fetched on a later map gets its bytecode restored into the same block as long as it still fits.
+static DWORD CodeCapFor(DWORD need) { DWORD cap = (need + 0xFFFF) & ~0xFFFFu; return cap < 0x10000 ? 0x10000 : cap; }
 static BYTE* AllocCodeNear(void* nearAddr, SIZE_T size)
 {
     SYSTEM_INFO si; GetSystemInfo(&si);
@@ -180,7 +195,10 @@ static unsigned char __cdecl ReadyHook(int type, const char* name)
     int ours = (name != NULL && g_readyName[0] && strcmp(name, g_readyName) == 0 && g_readyIsNew);
     LeaveCriticalSection(&g_lock);
     if (type == 0x27 && ours) return 0;
-    return g_origReady(type, name);
+    unsigned char r = g_origReady(type, name);
+    // diagnostic (first probes of every map load): what the engine's own answer was for a name we did not claim
+    if (type == 0x27 && g_readyDbg < 10 && g_mapLoads > 0) { g_readyDbg++; Log("ready: '%s' not ours (armed '%s') -> engine says %d", SafeName(name), g_readyName, r); }
+    return r;
 }
 
 
@@ -188,11 +206,125 @@ extern DWORD g_lastRawLen;   // defined in d3d9.c
 // ---- Hook 1: asset lookup. ----
 static char g_inflight[16][96]; static int g_inflightCount = 0;   // our scripts currently being loaded
 static int Inflight(const char* n) { for (int i = 0; i < g_inflightCount; i++) if (!_stricmp(g_inflight[i], n)) return 1; return 0; }
-// NEW assets we built, by name: once a brand-new script is loaded, every later lookup of that
-// name (e.g. a ::-call resolved while loading another new script) must hand back the same asset.
-static struct { char name[96]; void* hdr; } g_built[32]; static int g_builtCount = 0;
-static void* BuiltLookup(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_built[i].name, n)) return g_built[i].hdr; return NULL; }
+// NEW assets we built, by name (the full entry and the map-rotation rules follow below): once a brand-new
+// script is loaded, every later lookup of that name must hand back the same asset.
+typedef struct BuiltEntry {
+    char        name[96];
+    SptHeader*  hdr;        // our header (process heap): len/len2/fieldC = our sizes, data = stock rawfile handle, dataEnd = code block
+    BYTE*       code;       // RX block the engine executes from
+    DWORD       codeCap;    // committed size of the block
+    BYTE*       pristine;   // unpatched bytecode (as compiled), codeLen bytes
+    DWORD       codeLen;
+    BYTE*       stack;      // unpatched stack map, stackLen bytes (the pair as last served)
+    DWORD       stackLen;
+    LONG        loads;      // map loads that were served from this entry
+} BuiltEntry;
+static BuiltEntry g_builtTab[32]; static int g_builtCount = 0;
+static BuiltEntry* BuiltFind(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return &g_builtTab[i]; return NULL; }
+static int g_rotFix = 1;   // read once from the environment in EarlyInstall (d3d9.c)
+static void* BuiltLookup(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return g_builtTab[i].hdr; return NULL; }
 static int g_builtDbg = 0;
+// ---- map rotation (the second map load) -----------------------------------------------------------------
+// The engine drops EVERY script at a map change: the script-table shutdown 0x4D70C0 (called at 0x49F61D, the
+// last call of every map init FUN_0049F4D0) clears its script tables and the table init 0x4D7240 (first call
+// of the next map init) resets the script hunk, so every script is fetched again BY NAME: DB_ReadRawFile
+// streams len2+1 stack bytes into fresh temp memory (Hunk_AllocateTempMemoryHigh 0x5171B0) and the
+// deserializer 0x4DE8D0 re-parses the bytecode, registering the exports and re-resolving every string slot
+// and far call. A header we built on an earlier map is therefore only half the asset. Returning it bare (the
+// loader before this fix, GSC_ROT_FIX=0) went wrong in this order, live on mp_dome -> mp_alpha (smoke
+// rot-diag3/4):
+//   fetch #290 maps/mp/_tekno_entry -> built-cache HIT, no stack parked, ReadyHook not armed
+//   ready: 'maps/mp/_tekno_entry' not ours -> engine says 1      DB_AssetLoading 0x455A40: no pool entry for a
+//                                                               brand-new name = "still loading"
+//   -> the deserializer returns at 0x4DE8F2 without reading anything: an EMPTY script is registered, its
+//      required scripts (maps/mp/bots, 240 KB of them) are never fetched, the parent's deferred far call
+//      cannot be resolved ("fixup: skipped (no code base)")
+//   fetch #291 879 (maps/mp/gametypes/_menus, now the 7th fetch of the load instead of the 222nd)
+//   -> HANG: the game thread spins in DB_FindXAssetHeader's wait-for-pending-asset path
+//      (rets 004D4CDB Sleep(0) <- 004551A5 DB_LockXAssetInfo 0x455160 <- 00455939 in 0x455860), the fastfile
+//      loader thread in the same spin; never returns (the harness then sees "EXITED early" or no log growth).
+//   A same-map reload (no fastfile change) survives the empty script - which is why only a rotation showed it.
+// Also the engine patches operands IN PLACE (string ids at 0x4DEA20 / 0x4DEB0B / 0x4DEB5D, far-call
+// displacements at 0x4D6884): an inline function-name marker (0xFFFF) becomes an id <= 0x826A, which a
+// re-parse takes for a slot and so skips the name in the stack -> the stack cursor desynchronises. A re-fetch
+// must therefore: restore the pristine bytecode into the SAME block (every far call fixed up for the new map
+// resolves to the block the new map parses), park the stack again, arm ReadyHook.
+// GSC_ROT_FIX=0 in the environment restores the old behaviour (returns the bare header) for diagnosis.
+
+// ---- hang watchdog ---------------------------------------------------------------------------------------
+// A map load that stops making progress (no fetch, no raw read, no console line for 10 s) is a hang in
+// the engine's loader: snapshot EIP + the code addresses on the stack of every thread of this process.
+// Threads are suspended one at a time for GetThreadContext only; the lines are formatted afterwards.
+static volatile DWORD g_gameTid = 0; static int g_hangDumps = 0;
+static const char* ModuleOf(ULONG_PTR addr, unsigned* off)
+{
+    static char mod[MAX_PATH]; HMODULE hm = NULL;
+    *off = 0;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)addr, &hm) && hm)
+    { GetModuleFileNameA(hm, mod, MAX_PATH); mod[MAX_PATH - 1] = 0; char* b = strrchr(mod, '\\'); *off = (unsigned)(addr - (ULONG_PTR)hm); return b ? b + 1 : mod; }
+    return "?";
+}
+static DWORD WINAPI HangWatchThread(LPVOID p)
+{
+    (void)p; Sleep(30000);   // let the process come up
+    for (;;)
+    {
+        Sleep(1000);
+        if (!g_loadActive) continue;
+        DWORD idle = GetTickCount() - g_progressTick;
+        if (idle < 10000 || g_hangDumps >= 3) continue;
+        g_hangDumps++;
+        char lines[128][192]; int nl = 0; int this = GetCurrentThreadId(); DWORD pid = GetCurrentProcessId();
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if (snap != INVALID_HANDLE_VALUE)
+        {
+            THREADENTRY32 te; memset(&te, 0, sizeof(te)); te.dwSize = sizeof(te);
+            for (BOOL ok = Thread32First(snap, &te); ok && nl < 100; ok = Thread32Next(snap, &te))
+            {
+                if (te.th32OwnerProcessID != pid || te.th32ThreadID == (DWORD)this) continue;
+                HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+                if (!h) continue;
+                BOOL got = FALSE; CONTEXT c; memset(&c, 0, sizeof(c)); c.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+                DWORD rets[28]; int found = 0;   // innermost 28 code addresses on the stack (the first ones are the live frames)
+                if (SuspendThread(h) != (DWORD)-1)
+                {
+                    // only GetThreadContext + ReadProcessMemory (syscalls, no loader/heap lock) while the thread is held
+                    if (GetThreadContext(h, &c))
+                    {
+                        got = TRUE;
+                        // code addresses on the stack, innermost first (engine 0x401000-0x7C0000, TeknoMW3S 0x10000000+, our dll 0x68000000+)
+                        for (DWORD i = 0; i < 640 && found < 28; i++)
+                        {
+                            DWORD v; if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(c.Esp + i * 4), &v, 4, NULL)) break;
+                            if ((v >= 0x00401000 && v < 0x007C0000) || (v >= 0x10001000 && v < 0x10800000) || (v >= 0x68001000 && v < 0x68100000)) rets[found++] = v;
+                        }
+                    }
+                    ResumeThread(h);
+                }
+                if (got && nl < 100)
+                {
+                    unsigned off; const char* m = ModuleOf(c.Eip, &off);   // after the resume: takes the loader lock
+                    int n = _snprintf(lines[nl], 192, "tid %5lu eip=%08X (%s+0x%X) esp=%08X ebp=%08X rets:", te.th32ThreadID, c.Eip, m, off, c.Esp, c.Ebp);
+                    int k0 = 0;   // 12 addresses per line, continuation lines for the rest
+                    while (k0 < found)
+                    {
+                        int k = k0;
+                        for (; k < found && k - k0 < 12; k++) n += _snprintf(lines[nl] + n, 192 - n - 1, " %08X", rets[k]);
+                        nl++; k0 = k;
+                        if (k0 < found) n = _snprintf(lines[nl], 192, "HANG-cont:");
+                    }
+                }
+                CloseHandle(h);
+            }
+            CloseHandle(snap);
+        }
+        Log("HANG: map load #%ld: no progress for %lu ms (fetches %ld, built %d, ready='%s' isnew=%ld, pending stack %p/%lu) - %d thread snapshot(s)",
+            g_mapLoads, idle, g_hits, g_builtCount, g_readyName, g_readyIsNew, g_pendingStack, g_pendingStackLen, nl);
+        for (int i = 0; i < nl; i++) Log("HANG: %s", lines[i]);
+        g_progressTick = GetTickCount();
+    }
+    return 0;
+}
 
 // TeknoGSC hot-compile: compile custom_scripts\<name>.gsc in memory and cache <name> + .code.
 // Returns 1 when the pair now exists on disk (caller re-reads it the normal way).
@@ -313,18 +445,28 @@ static int WriteWaypointSelector(void)
     typedef const char* (__cdecl* DvarGetStringFn)(const char* name);
     // The map name, two sources, both accepted ONLY when they name a map of the table (garbage-proof):
     //   1. the "mapname" dvar_t read directly (rizin: Dvar_FindVar 0x51D290, +0x08 type byte, +0xC current
-    //      char* for a string dvar) - the Dvar_GetXxx wrappers returned garbage for it at this point of
-    //      the map load (smoke p8);
+    //      char* for a string dvar; the type byte of a string dvar is 7 - Dvar_RegisterString 0x51E210
+    //      pushes 7 into 0x51DEC0 - NOT 0, which is a bool: the earlier "== 0" test could never pass and
+    //      the dvar source was silently dead, smoke p8..p14 always logged dvar=''). The engine itself
+    //      reads this dvar for the map script (0x49F473..0x49F48C: Dvar_RegisterString -> [dvar+0xC]), so
+    //      on every map after the first it already names the NEW map when our scripts load.
     //   2. g_curMap: the last maps/mp/<name> script the engine fetched (HookFindAsset) that is a known map.
+    //      The map script is fetched AFTER our scripts (0x49F60e, after the gametype chain), so on a map
+    //      change this is still the PREVIOUS map when the selector is compiled: it is only the first map's
+    //      fallback, never allowed to override a valid dvar.
     const char* map = NULL; const char* file = NULL;
     __try
     {
         BYTE* dv = (BYTE*)DvarFindVarHookCore("mapname");
-        if (dv && dv[8] == 0) { const char* p = *(const char**)(dv + 0x0C); if (p && isalnum((unsigned char)p[0])) map = p; }
+        const char* p = (dv && dv[8] == 7) ? *(const char**)(dv + 0x0C) : NULL;
+        // diagnostic: what the dvar read really saw (pointer, type byte, string)
+        Log("waypoints: dvar ptr=%p type=%d str='%s'", dv, dv ? dv[8] : -1, (p && (ULONG_PTR)p > 0x10000 && isalnum((unsigned char)p[0])) ? p : "");
+        if (p && (ULONG_PTR)p > 0x10000 && isalnum((unsigned char)p[0]) && !strchr(p, '$') && strlen(p) < 40) map = p;
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { map = NULL; }
     //   3. the playlist: main\default.dspl's first entry "<map>,<ruleset>,<weight>" is the map the server
-    //      loads first (the engine reads it itself); the only early source, before the map script is fetched.
+    //      loads first (the engine reads it itself); the only early source on the very first map, before the
+    //      dvar is set and before the map script is fetched.
     char plMap[64] = "";
     {
         char exeDir[MAX_PATH]; GetModuleFileNameA(NULL, exeDir, MAX_PATH); exeDir[MAX_PATH - 1] = 0;
@@ -339,7 +481,7 @@ static int WriteWaypointSelector(void)
             if (k > 0 && q[0] == 'm') { memcpy(plMap, q, k); plMap[k] = 0; }
         }
     }
-    Log("waypoints: sources dvar='%s' curMap='%s' playlist='%s'", map ? map : "", g_curMap, plMap);
+    Log("waypoints: sources dvar='%s' curMap='%s' playlist='%s' (map load #%ld)", map ? map : "", g_curMap, plMap, g_mapLoads);
     for (int pass = 0; pass < 3 && !file; pass++)
     {
         const char* cand = pass == 0 ? map : (pass == 1 ? g_curMap : plMap);
@@ -379,6 +521,7 @@ static int TryHotCompile(const char* path, const char* engineName)
     HANDLE hg = CreateFileA(gscPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hg == INVALID_HANDLE_VALUE) return 0;   // no source: nothing to compile
     FILETIME srcTime; GetFileTime(hg, NULL, NULL, &srcTime); CloseHandle(hg);
+    Log("hotload: %s has a source -> cache mode %d", engineName, ReadCacheMode());
 
     // cached pair up to date? (only when caching is on)
     char stackPath[MAX_PATH], codePath[MAX_PATH];
@@ -390,12 +533,13 @@ static int TryHotCompile(const char* path, const char* engineName)
         if (hc != INVALID_HANDLE_VALUE)
         {
             FILETIME codeTime; int have = GetFileTime(hc, NULL, NULL, &codeTime); CloseHandle(hc);
-            if (have && CompareFileTime(&srcTime, &codeTime) <= 0) return 0;
+            if (have && CompareFileTime(&srcTime, &codeTime) <= 0) { Log("hotload: %s cache pair is up to date", engineName); return 0; }
         }
         if (g_hotDbg < 3) { g_hotDbg++; Log("hotload: %s source is newer than the cache -> recompiling", engineName); }
     }
 
     unsigned char *stk = NULL, *code = NULL; unsigned long stkLen = 0, codeLen = 0; char err[512];
+    Log("hotload: compiling %s begin", engineName);
     if (!g_hotCompile(gscPath, g_stockDir[0] ? g_stockDir : ".", 0, &stk, &stkLen, &code, &codeLen, err, sizeof(err)))
     {
         Log("hotload: %s: compile error: %s", engineName, err);
@@ -418,11 +562,36 @@ static int TryHotCompile(const char* path, const char* engineName)
     return ok;
 }
 
+// Is [ptr, ptr+len) committed? The header we hand the engine carries the rawfile pointer of the stock asset
+// that lent us its fastfile handle; the engine's DB_ReadRawFile inflates that many bytes from it (we overwrite
+// the destination). The pointer lives in the fastfile zone buffer of the map it was taken on - normally kept
+// loaded across maps, but a zone that moved would turn the inflate into an access violation inside zlib.
+static int IsReadable(LPCVOID ptr, DWORD len)
+{
+    if (!ptr || !len) return 0;
+    ULONG_PTR a = (ULONG_PTR)ptr, end = a + len;
+    while (a < end)
+    {
+        MEMORY_BASIC_INFORMATION mbi; memset(&mbi, 0, sizeof(mbi));
+        if (!VirtualQuery((LPCVOID)a, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return 0;
+        a = (ULONG_PTR)mbi.BaseAddress + mbi.RegionSize;
+    }
+    return 1;
+}
+static BYTE* HeapDup(LPCVOID src, DWORD len)
+{
+    if (!src || !len) return NULL;
+    BYTE* d = (BYTE*)HeapAlloc(g_heap, 0, len);
+    if (d) memcpy(d, src, len);
+    return d;
+}
+
 static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 {
     if (type != 0x27 || !nameSL) return g_orig(type, nameSL, wait);
     const char* name = (const char*)(ULONG_PTR)nameSL;
     InterlockedIncrement(&g_hits);
+    NoteProgress(); if (!g_gameTid) g_gameTid = GetCurrentThreadId();
     // the running map, dvar-free: the engine fetches maps/mp/<map> (the map script) on every map load.
     // WriteWaypointSelector() uses it when the "mapname" dvar is not readable yet.
     if (name && !_strnicmp(name, "maps/mp/", 8) && !strchr(name + 8, '/') && name[8] && name[8] == 'm' && name[9] == 'p' && name[10] == '_')
@@ -434,12 +603,27 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 #else
     if (g_hits <= 400) Log("fetch #%ld %s", g_hits, SafeName(name));
 #endif
-    // A brand-new script's stack names other scripts (maps\mp\bots\_bot_internal ...); while
-    // loading A the engine asks for B, and B's stack names A -> load cycle / hang. Scripts are
-    // all preloaded in dependency order, so during a load only answer for the script being loaded.
-    void* built = BuiltLookup(name);
-    if (g_builtDbg < 20) { g_builtDbg++; Log("fetch %s: built-cache has %d, hit=%d, names=[%s|%s|%s]", SafeName(name), g_builtCount, built ? 1 : 0, g_builtCount > 0 ? g_built[0].name : "", g_builtCount > 1 ? g_built[1].name : "", g_builtCount > 2 ? g_built[2].name : ""); }
-    if (built) return built;
+    // every map load starts with codescripts/delete ("1344"): count the loads, reset the per-load diagnostics
+    if (name && !strcmp(name, "1344"))
+    {
+        g_mapLoads++; g_builtDbg = 0; g_readyDbg = 0; g_hangDumps = 0; g_loadActive = 1;
+        Log("map load #%ld begins: built-cache %d entries, pending stack %p (%lu bytes), rot-fix %d", g_mapLoads, g_builtCount, g_pendingStack, g_pendingStackLen, g_rotFix);
+    }
+    if (!g_rotFix)
+    {
+        // diagnostic mode (GSC_ROT_FIX=0): the loader exactly as it was before the rotation fix - a script
+        // built on an earlier map is answered with its bare header: no stack parked, ReadyHook not armed.
+        void* built = BuiltLookup(name);
+        if (g_builtDbg < 12) { g_builtDbg++; Log("fetch %s: built-cache has %d, hit=%d, names=[%s|%s|%s]", SafeName(name), g_builtCount, built ? 1 : 0, g_builtCount > 0 ? g_builtTab[0].name : "", g_builtCount > 1 ? g_builtTab[1].name : "", g_builtCount > 2 ? g_builtTab[2].name : ""); }
+        if (built)
+        {
+            SptHeader* bh = (SptHeader*)built;
+            Log("built-cache HIT #%ld %s (OLD BEHAVIOUR) -> hdr %p (len=%u len2+1=%u code=%u data=%08X dataEnd=%08X) parked stack: %s",
+                g_hits, SafeName(name), bh, bh->len, bh->len2 + 1, bh->fieldC + 1, bh->data, bh->dataEnd, g_pendingStack ? "YES" : "NONE");
+            g_hitArmed = 3; g_hitArmLen = bh->len2 + 1;
+            return built;
+        }
+    }
     // (the old "another load is in flight" guard is gone: the engine legitimately asks for our
     //  scripts as required-dependencies while another of ours is being linked - blocking that
     //  was the "unknown function" crash. Real cycles cannot happen: the engine loads each script once.)
@@ -454,8 +638,8 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
         if (isNum && HotTokenName(strtoul(name, NULL, 10), resolved, sizeof(resolved)))
         {
             lookup = resolved;
-            if (g_idResolvedDbg < 40) { g_idResolvedDbg++; Log("fetch id %s -> %s", name, resolved); }
-            name = resolved;   // everything below (log, cache, console) speaks the engine path
+            if (g_idResolvedDbg < 600) { g_idResolvedDbg++; Log("fetch id %s -> %s", name, resolved); }
+            name = resolved;   // everything below (log, cache, console, built cache) speaks the engine path
             cameById = 1;
         }
     }
@@ -467,7 +651,7 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 
     // TeknoGSC: a pair next to the source (hand-built with pack_gsc.py, e.g. stock overrides) is
     // used as is. Otherwise the source is compiled (first time, when newer than the cache, or
-    // always if gsc_cache is 0) and the pair is read from <custom_scripts>\.cache\.
+    // always if gsc_cache 0) and the pair is read from <custom_scripts>\.cache\.
     char pairPath[MAX_PATH]; strncpy(pairPath, path, sizeof(pairPath) - 1); pairPath[sizeof(pairPath) - 1] = 0;
     {
         HANDLE hp = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
@@ -484,8 +668,10 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     }
 
     HANDLE h = CreateFileA(pairPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (h == INVALID_HANDLE_VALUE)
+    if (h == INVALID_HANDLE_VALUE && !(g_rotFix && BuiltFind(name)))
     {
+        // a stock script without a pair of ours (one of ours whose cache pair vanished is served from its
+        // built entry below, so it does not come here)
         void* o = g_orig(type, nameSL, wait);
         SptHeader* oh = (SptHeader*)o;
         if (oh && oh->len2 > 0 && oh->fieldC > 0 && (!g_templateHeader || oh->len2 > g_templateHeader->len2))
@@ -494,18 +680,106 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
             *g_templateHeader = *oh;
             Log("template header <- %s (len=%u len2=%u code=%u)", name, oh->len, oh->len2, oh->fieldC + 1);
         }
+        if (g_builtDbg < 12 && g_mapLoads > 1) { Log("fetch #%ld %s: no pair -> stock header %p", g_hits, SafeName(name), o); }
         return o;
     }
 
     DWORD size = 0;
-    BYTE* stackBlob = ReadWholeFile(h, &size);
-    CloseHandle(h);
-    if (!stackBlob) { Log("short read on %s", name); return g_orig(type, nameSL, wait); }
+    BYTE* stackBlob = (h == INVALID_HANDLE_VALUE) ? NULL : ReadWholeFile(h, &size);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    if (!stackBlob)
+    {
+        BuiltEntry* be = BuiltFind(name);
+        if (!be) { Log("short read on %s", name); return g_orig(type, nameSL, wait); }
+        Log("built-cache HIT #%ld %s: pair missing - serving the memory copy (stack %lu, code %lu)", g_hits, name, be->stackLen, be->codeLen);
+    }
 
     DWORD codeSize = 0; BYTE* code = NULL;
-    char cpath[MAX_PATH]; _snprintf(cpath, sizeof(cpath) - 1, "%s.code", pairPath);
-    HANDLE hc = CreateFileA(cpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (hc != INVALID_HANDLE_VALUE) { code = ReadWholeFile(hc, &codeSize); CloseHandle(hc); }
+    if (stackBlob)
+    {
+        char cpath[MAX_PATH]; _snprintf(cpath, sizeof(cpath) - 1, "%s.code", pairPath);
+        HANDLE hc = CreateFileA(cpath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hc != INVALID_HANDLE_VALUE) { code = ReadWholeFile(hc, &codeSize); CloseHandle(hc); }
+    }
+
+
+    // ---- re-fetch of a script we built on an earlier map load (map change, map_restart): re-deliver it.
+    // The engine dropped the previous map's scripts and reloads this one from the header: it streams len2+1
+    // stack bytes into fresh temp memory and re-parses the bytecode. So: pristine bytecode back into the
+    // block (it patches operands in place, and a re-parse of patched bytes desynchronises), the stack
+    // parked again for ReadRawFileHook, ReadyHook armed. Same header, same block address: every far call
+    // fixed up for this map resolves to the block this map parses.
+    if (g_rotFix)
+    {
+        BuiltEntry* b = BuiltFind(name);
+        if (b && b->hdr)
+        {
+            // the pair as it is NOW (maps/mp/bots_wp_cur is recompiled for the new map by TryHotCompile
+            // above); the memory copy when the pair vanished (cache cleared under us)
+            BYTE*  stk    = stackBlob ? stackBlob : b->stack;   DWORD stkLen = stackBlob ? size : b->stackLen;
+            BYTE*  cd     = code ? code : b->pristine;           DWORD cdLen  = code ? codeSize : b->codeLen;
+            const char* src = stackBlob ? "pair on disk" : "memory copy";
+            if (!stk || !stkLen || !cd || !cdLen)
+            {
+                Log("built-cache HIT #%ld %s: no bytecode to deliver (disk %p/%lu, memory %p/%lu) - rebuilding", g_hits, name, stackBlob, size, b->stack, b->stackLen);
+            }
+            else
+            {
+                int changed = (cdLen != b->codeLen || !b->pristine || memcmp(cd, b->pristine, cdLen) != 0);
+                BYTE* cb = b->code;
+                if (cdLen + 16 > b->codeCap)
+                {
+                    // the script grew between two map loads (source edited): a new block. The old one stays
+                    // mapped - it is unreachable once the engine dropped the previous map, and freeing it
+                    // could pull the ground from under a stale pointer.
+                    DWORD cap = CodeCapFor(cdLen + 16);
+                    BYTE* nb = AllocCodeNear((void*)(ULONG_PTR)b->hdr->data, cap);
+                    if (!nb) Log("built-cache HIT #%ld %s: code grew to %lu and VirtualAlloc failed - serving the previous block", g_hits, name, cdLen);
+                    else { BYTE* old = b->code; cb = nb; b->code = cb; b->codeCap = cap; Log("built-cache HIT #%ld %s: code grew %lu -> %lu, new block %p (old %p kept)", g_hits, name, b->codeLen, cdLen, cb, old); }
+                }
+                memset(cb, 0, b->codeCap); memcpy(cb, cd, cdLen);   // pristine bytecode: the engine re-parses and re-patches
+                if (changed) { if (b->pristine) HeapFree(g_heap, 0, b->pristine); b->pristine = HeapDup(cd, cdLen); b->codeLen = cdLen; }
+                if (b->stack) HeapFree(g_heap, 0, b->stack);
+                b->stack = HeapDup(stk, stkLen); b->stackLen = stkLen;
+                if (!IsReadable((LPCVOID)(ULONG_PTR)b->hdr->data, stkLen) && g_templateHeader)
+                {   // the stock asset the header borrowed its handle from is gone (zone reloaded elsewhere): borrow the current template's
+                    Log("built-cache HIT #%ld %s: rawfile handle %08X not readable for %lu bytes - using the template's %08X", g_hits, name, b->hdr->data, stkLen, g_templateHeader->data);
+                    b->hdr->data = g_templateHeader->data;
+                }
+                b->hdr->len     = stkLen;
+                b->hdr->len2    = stkLen - 1;
+                b->hdr->fieldC  = cdLen ? cdLen - 1 : 0;
+                b->hdr->dataEnd = (unsigned int)(ULONG_PTR)cb;
+                // park the stack for the engine's DB_ReadRawFile and answer "not loading" for this name
+                BYTE* parked = stackBlob ? stackBlob : HeapDup(stk, stkLen);
+                stackBlob = NULL;   // ownership moves to g_pendingStack
+                EnterCriticalSection(&g_lock);
+                if (g_pendingStack) HeapFree(g_heap, 0, g_pendingStack);
+                if (g_pendingCode)  HeapFree(g_heap, 0, g_pendingCode);
+                g_pendingStack = parked; g_pendingStackLen = stkLen;
+                strncpy(g_pendingName, name, sizeof(g_pendingName) - 1); g_pendingName[sizeof(g_pendingName) - 1] = 0;
+                g_pendingCode  = NULL;  g_pendingCodeLen  = 0;
+                g_pendingHeader = NULL; g_pendingCodeOver = TRUE;
+                strncpy(g_readyName, name, sizeof(g_readyName) - 1); g_readyName[sizeof(g_readyName) - 1] = 0;
+                g_readyIsNew = 1;
+                LeaveCriticalSection(&g_lock);
+                if (code) HeapFree(g_heap, 0, code);
+                InterlockedIncrement(&b->loads);
+                g_hitArmed = 3; g_hitArmLen = stkLen;
+                Log("built-cache HIT #%ld %s: re-delivered for map load #%ld (stack %lu/%s, code %lu%s, block %p, loads %ld) - stack parked, ReadyHook armed",
+                    g_hits, name, g_mapLoads, stkLen, src, cdLen, changed ? " CHANGED" : "", cb, b->loads);
+                return b->hdr;
+            }
+        }
+    }
+
+    if (!stackBlob)
+    {
+        // (a built entry whose pair vanished and whose memory copy is unusable: hand the engine its own answer)
+        void* o = g_orig(type, nameSL, wait);
+        Log("built-cache HIT #%ld %s: nothing to deliver - stock header %p", g_hits, name, o);
+        return o;
+    }
 
     SptHeader* orig = (SptHeader*)g_orig(type, nameSL, wait);
 
@@ -541,10 +815,10 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
         // the engine allocates len2+1 bytes and streams that many from the handle's
         // offset (whatever bytes those are - we overwrite the destination in ReadRawFileHook).
 
-
-        BYTE* cb = AllocCodeNear((void*)(ULONG_PTR)g_templateHeader->data, codeSize + 16);
+        DWORD cap = CodeCapFor(codeSize + 16);
+        BYTE* cb = AllocCodeNear((void*)(ULONG_PTR)g_templateHeader->data, cap);
         if (!cb) { Log("VirtualAlloc failed for %s", name); HeapFree(g_heap, 0, stackBlob); if (code) HeapFree(g_heap, 0, code); return orig; }
-        memset(cb, 0, codeSize + 16);
+        memset(cb, 0, cap);
         if (code) memcpy(cb, code, codeSize);     // cb[0] = OP_End marker; code at cb+1
 
         SptHeader* nh = (SptHeader*)HeapAlloc(g_heap, HEAP_ZERO_MEMORY, sizeof(SptHeader));
@@ -564,9 +838,23 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
         strncpy(g_readyName, name, sizeof(g_readyName) - 1); g_readyName[sizeof(g_readyName) - 1] = 0;
         g_readyIsNew = 1;
         LeaveCriticalSection(&g_lock);
+        // remember everything the next map load needs to serve this script again (see "map rotation"); a
+        // rebuild of an entry that could not be delivered any more replaces that entry instead of growing
+        BuiltEntry* b = BuiltFind(name);
+        if (!b && g_builtCount < 32) b = &g_builtTab[g_builtCount++];
+        if (b)
+        {
+            if (b->code && b->code != cb) Log("built-cache: entry %s rebuilt, block %p replaces %p", name, cb, b->code);
+            strncpy(b->name, name, 95); b->name[95] = 0;
+            b->hdr = nh; b->code = cb; b->codeCap = cap;
+            if (b->pristine) HeapFree(g_heap, 0, b->pristine); if (b->stack) HeapFree(g_heap, 0, b->stack);
+            b->pristine = HeapDup(code, codeSize); b->codeLen = codeSize;
+            b->stack = HeapDup(stackBlob, size); b->stackLen = size;
+            b->loads = 1;
+        }
+        else Log("built-cache full (32): %s is rebuilt from its pair on every map load", name);
         if (code) HeapFree(g_heap, 0, code);
-        if (g_builtCount < 32) { strncpy(g_built[g_builtCount].name, name, 95); g_built[g_builtCount].name[95] = 0; g_built[g_builtCount].hdr = nh; g_builtCount++; }
-        Log("NEW script %s (stack %lu/%u, code %lu) -> code block %p", name, size, nh->len2 + 1, codeSize, cb);
+        Log("NEW script %s (stack %lu/%u, code %lu, block %p cap %lu, map load #%ld) -> built-cache entry %d", name, size, nh->len2 + 1, codeSize, cb, cap, g_mapLoads, g_builtCount);
         ConPrint("[GSC] loaded %s (new script, %lu bytes)\n", name, codeSize);
         return nh;
     }
@@ -619,21 +907,23 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 }
 
 
-// ---- stock script dumper -------------------------------------------------------------------
-// Every stock script's stack flows through here on first load. Remember the last asset we looked
-// up (name + header) and, when its rawfile is read, write <root>/_stock/<name>.gscbin in gsc-tool's
-// container format ("GSC\0" compLen stackLen codeLen + zlib-stored(stack) + code). gsc-tool can
-// then use those as include targets so far calls into stock scripts carry the engine's real ids.
-// ---- Hook 3: the stack-map producer. ----
 static void __cdecl ReadRawFileHook(void* rawfile, void* dst, int len)
 {
     BYTE* blob = NULL; DWORD blen = 0;
+    NoteProgress();
     EnterCriticalSection(&g_lock);
     if (g_pendingStack) { blob = g_pendingStack; blen = g_pendingStackLen; g_pendingStack = NULL; g_pendingStackLen = 0; }
     LeaveCriticalSection(&g_lock);
 
     g_origReadRaw(rawfile, dst, len);   // keep the engine's file-position bookkeeping
 
+    if (!blob && g_hitArmed > 0 && (DWORD)len == g_hitArmLen)
+    {
+        // diagnostic: the engine streamed the stack of a script we just answered from the built cache - if
+        // nothing was parked, the engine keeps whatever the stock rawfile produced (a corrupt script)
+        g_hitArmed--;
+        Log("readraw: %d bytes streamed with NO stack parked (rawfile=%p, ready='%s') - engine keeps the rawfile bytes", len, rawfile, g_readyName);
+    }
     if (blob)
     {
         int n = (int)blen < len ? (int)blen : len;
