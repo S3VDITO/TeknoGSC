@@ -3,7 +3,7 @@
 // (https://github.com/ineedbots/iw5_bot_warfare - "feel free to use code ... give credit").
 // The data lines are byte-identical to upstream; only the entry changed: upstream's "main" is an
 // engine token on TeknoMW3 (gsc-tool emits a numeric slot, the engine resolves it to the stock
-// function), so it is load_waypoints() here. Loaded through maps\mp\bots_waypoints::bots_waypoints_load() only.
+// function), so it is load_waypoints() here. Loaded through maps\mp\bots_wp::bots_waypoints_load() only.
 // Format (read by maps\mp\bots_nav.gsc): level.waypoints[i].origin / .type / .children[],
 // some nodes also .angles / .jav_point / .childCount. Types: stand 154 / crouch 38 / claymore 15 / grenade 13 / climb 10 / javelin 6 / prone 1.
 // Helper renamed Mission -> wps_Mission: gsc-tool lowercases names and "mission" is a stock token (0x2717),

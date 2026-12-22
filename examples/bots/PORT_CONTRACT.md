@@ -9,7 +9,13 @@ movement primitives. Everything below is VERIFIED LIVE - do not deviate from it.
   the game loads (same name). `maps/mp/bots.gsc` is the entry (`bots_init`) and the join/spawn logic.
 * `maps/mp/bots_nav.gsc` - BW's heap + A* + nearest-node, already ported verbatim.
 * Waypoints: `maps/mp/<map>/wps_<map>.gsc`, BW format `level.waypoints[i].origin/.type/.children[]`,
-  entry `load_waypoints()`.
+  entry `load_waypoints()`. The running map's file is loaded through ONE far call into
+  `maps/mp/bots_wp_cur::load()` - the loader writes that script per map (hook_core.h
+  WriteWaypointSelector); never put 36 far calls into one script, the engine fixes up all of them at
+  load and the loader builds every target (script variable pool overflow). `bots_wp.gsc` = validate/report.
+* Weapon switches: NEVER `self switchtoweapon(...)` on a bot - the builtin aborts the calling thread
+  when the name is not in the ps+0x274 inventory. Use `setarchive( "botweapon", slot, "weapon_name" )`
+  (bots_killstreak.gsc bots_ks_switch wraps it); the engine performs the switch and notifies weapon_change.
 
 ## HARD rules (each one cost hours to learn)
 1. **Never name a function `init`, `main`, `target`, `aim`, `reload`, `connected`, `spawned`, `walk`,

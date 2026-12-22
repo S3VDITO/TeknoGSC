@@ -11,8 +11,9 @@ angles, jav_point or childCount. This tool copies those files for every installe
     examples/bots/<map>/wps_<file>.gsc                    source of truth (tracked in git)
     dist/custom_scripts/maps/mp/<map>/wps_<file>.gsc      byte-identical copy the game loads
 
-and regenerates the dispatcher examples/bots/bots_waypoints.gsc (+ dist copy) that maps
-getdvar("mapname") to one of them through a static if/else chain of fully qualified calls.
+and regenerates the validator examples/bots/bots_wp.gsc (+ dist copy). The map selector (which wps
+file the running map loads) is not a script here: the loader writes maps/mp/bots_wp_cur.gsc per map
+(hook_core.h WriteWaypointSelector) and bots.gsc makes exactly one far call into it.
 
 What changes vs upstream: the data lines are copied byte for byte, only the entry is rewritten.
 "main" is an engine token on TeknoMW3 (gsc-tool encodes a token name as a numeric slot and the
@@ -60,11 +61,10 @@ GSC_ENGINE_DIR = os.path.join(REPO_ROOT, "third_party", "gsc-tool", "src", "gsc"
 GSC_TOOL = os.path.join(REPO_ROOT, "tools", "gsc-tool.exe")
 DEFAULT_GAME_DIR = os.environ.get("TEKNO_MW3_DIR", r"C:\Games\Call of Duty - Modern Warfare 3")
 
-DISPATCHER = "bots_waypoints"
+DISPATCHER = "bots_wp"   # the generated validator script (bots_wp.gsc); the map selector is written by the loader at run time
 ENTRY = "load_waypoints"
 COLLISION_PREFIX = "wps_"
-DISPATCHER_FUNCS = ("bots_waypoints_load", "bots_waypoints_validate", "bots_waypoints_isorigin",
-                    "bots_waypoints_report")
+DISPATCHER_FUNCS = ("bots_wp_validate", "bots_wp_isorigin", "bots_wp_report")
 
 # MW3 multiplayer maps. Only used when no game directory can be scanned (then marked UNVERIFIED).
 MW3_STOCK = (
@@ -480,12 +480,12 @@ VALIDATE_TEXT = (
     "//   5. survivors are renumbered into a dense 0..n-1 array: bots_nav indexes level.waypoints\r\n"
     "//      without isdefined guards, a hole would be a script error there\r\n"
     "// Waypoint ids are array indices, so every removal is followed by the renumbering in 5.\r\n"
-    "bots_waypoints_validate()\r\n"
+    "bots_wp_validate()\r\n"
     "{\r\n"
     "\tif ( !isdefined( level.waypoints ) || !isdefined( level.waypoints.size ) )\r\n"
     "\t{\r\n"
     "\t\tlevel.waypoints = [];\r\n"
-    "\t\tlevel thread bots_waypoints_report( 0, 0, 0, 1 );\r\n"
+    "\t\tlevel thread bots_wp_report( 0, 0, 0, 1 );\r\n"
     "\t\treturn 0;\r\n"
     "\t}\r\n\r\n"
     "\tcount = level.waypoints.size;\r\n"
@@ -502,7 +502,7 @@ VALIDATE_TEXT = (
     "\t\t\tcontinue;\r\n"
     "\t\t}\r\n\r\n"
     "\t\twp = level.waypoints[i];\r\n\r\n"
-    "\t\tif ( !bots_waypoints_isorigin( wp ) )\r\n"
+    "\t\tif ( !bots_wp_isorigin( wp ) )\r\n"
     "\t\t{\r\n"
     "\t\t\tdropped++;\r\n"
     "\t\t\tcontinue;\r\n"
@@ -552,7 +552,7 @@ VALIDATE_TEXT = (
     "\tif ( !dropped )\r\n"
     "\t{\r\n"
     "\t\t// nothing removed (links cut in place need no renumbering) - the normal case\r\n"
-    "\t\tlevel thread bots_waypoints_report( count, dropped, cut, 1 );\r\n"
+    "\t\tlevel thread bots_wp_report( count, dropped, cut, 1 );\r\n"
     "\t\treturn count;\r\n"
     "\t}\r\n\r\n"
     "\t// 5: renumber into a dense array\r\n"
@@ -576,11 +576,11 @@ VALIDATE_TEXT = (
     "\t\t}\r\n"
     "\t}\r\n\r\n"
     "\tlevel.waypoints = kept;\r\n"
-    "\tlevel thread bots_waypoints_report( kept.size, dropped, cut, 1 );\r\n\r\n"
+    "\tlevel thread bots_wp_report( kept.size, dropped, cut, 1 );\r\n\r\n"
     "\treturn kept.size;\r\n"
     "}\r\n\r\n"
     "// origin must have three components. GSC cannot ask for a type, so only the three slots are checked.\r\n"
-    "bots_waypoints_isorigin( wp )\r\n"
+    "bots_wp_isorigin( wp )\r\n"
     "{\r\n"
     "\tif ( !isdefined( wp.origin ) )\r\n"
     "\t{\r\n"
@@ -590,7 +590,7 @@ VALIDATE_TEXT = (
     "}\r\n\r\n"
     "// ONE console line per map load. The printconsole dispatcher is installed a frame after bots_init\r\n"
     "// runs (see bots_init), so it has to come from a thread - the idiom of bots_objective_init.\r\n"
-    "bots_waypoints_report( nodes, dropped, cut, known )\r\n"
+    "bots_wp_report( nodes, dropped, cut, known )\r\n"
     "{\r\n"
     "\twait 1;\r\n\r\n"
     "\tmsg = \"waypoints \" + getdvar( \"mapname\" ) + \" \";\r\n\r\n"
@@ -611,31 +611,24 @@ VALIDATE_TEXT = (
 )
 
 
-def dispatcher_bytes(entries, skipped, commit, reserved):
-    """entries: [(map, filebase, nodes, helper_out)] sorted by map."""
-    for name in DISPATCHER_FUNCS + (ENTRY,):
+def validator_bytes(entries, skipped, commit, reserved):
+    """The generated bots_wp.gsc: graph validation + the one report line (validate / isorigin / report).
+    The map -> file selector is NOT here any more: bots.gsc makes ONE far call into maps/mp/bots_wp_cur,
+    which the loader writes per map (hook_core.h WriteWaypointSelector) - a script with 36 far calls made
+    the engine fix up, and the loader build, all 36 wps files at map start (script variable pool overflow)."""
+    for name in DISPATCHER_FUNCS:
         hit = is_reserved(name, reserved)
         if hit:
-            raise ImportError_("dispatcher function %s collides with a stock %s (%s)" % (name, hit[0], hit[2]))
-    for e in entries:
-        if is_reserved(e[3], reserved):
-            raise ImportError_("helper %s of %s is a reserved name" % (e[3], e[0]))
+            raise ImportError_("validator function %s collides with a stock %s (%s)" % (name, hit[0], hit[2]))
     total = sum(e[2] for e in entries)
     head = [
-        "// %s.gsc - waypoint dispatcher: loads the waypoint file that belongs to the current map." % DISPATCHER,
+        "// %s.gsc - waypoint graph validation + the one report line for the Bot Warfare port." % DISPATCHER,
         "// GENERATED by tools/import_waypoints.py from ineedbots/iw5_bot_warfare@%s - do not edit by hand," % commit,
         "// re-run the tool instead (python tools/import_waypoints.py --check tells you whether the files are current).",
         "//",
-        "// Bot Warfare keeps one waypoint file per map (maps\\mp\\<map>\\wps_<file>.gsc, entry %s()," % ENTRY,
-        "// data: level.waypoints[i].origin / .type / .children[] - see PORT_CONTRACT.md and bots_nav.gsc).",
-        "// GSC has no getfunction-by-name and cannot build a script path at run time, so mapname -> file is the",
-        "// static if/else chain of fully qualified calls below. The #include lines only let gsc-tool resolve the",
-        "// files at compile time: the TeknoGSC loader fetches a script on the first far call into it, so exactly",
-        "// ONE wps file is compiled and loaded per map, never all of them.",
-        "//",
-        "// Entry:   maps\\mp\\%s::bots_waypoints_load()  (from bots_init, once per map load)" % DISPATCHER,
-        "//          -> number of usable waypoints. Unknown map: level.waypoints = [] and 0.",
-        "//          bots_waypoints_validate() repairs the graph once; ONE console line per map load.",
+        "// Called from bots.gsc bots_wp_load() 2 s after the map's wps_<map>.gsc set level.waypoints",
+        "// (the map selector itself is the loader-written maps/mp/bots_wp_cur, see hook_core.h).",
+        "// Data: level.waypoints[i].origin / .type / .children[] - see PORT_CONTRACT.md and bots_nav.gsc.",
         "//",
         "// %d maps, %d waypoints:" % (len(entries), total),
         "//    map              file                     nodes",
@@ -645,28 +638,7 @@ def dispatcher_bytes(entries, skipped, commit, reserved):
         head.append("//")
         head.append("// Upstream waypoint files NOT wired here:")
         head += ["//    %-16s %s" % (m, r) for m, r in skipped]
-    includes = "".join("#include maps\\mp\\%s\\%s;\r\n" % (e[0], e[1]) for e in entries)
-    chain = "".join(
-        "%sif ( map == \"%s\" )\r\n\t{\r\n\t\tmaps\\mp\\%s\\%s::%s();\r\n\t}\r\n"
-        % ("\t" if k == 0 else "\telse ", e[0], e[0], e[1], ENTRY)
-        for k, e in enumerate(entries))
-    text = (
-        "\r\n".join(head) + "\r\n\r\n" + includes + "\r\n"
-        + "bots_waypoints_load()\r\n"
-        + "{\r\n"
-        + "\tlevel.waypoints = [];   // never carry a previous map's graph\r\n"
-        + "\tmap = getdvar( \"mapname\" );\r\n\r\n"
-        + chain
-        + "\telse\r\n"
-        + "\t{\r\n"
-        + "\t\t// no waypoint file for this map: 0 waypoints, bots.gsc decides what the bots do then\r\n"
-        + "\t\tlevel thread bots_waypoints_report( 0, 0, 0, 0 );\r\n"
-        + "\t\treturn 0;\r\n"
-        + "\t}\r\n\r\n"
-        + "\treturn bots_waypoints_validate();\r\n"
-        + "}\r\n\r\n"
-        + VALIDATE_TEXT
-    )
+    text = "\r\n".join(head) + "\r\n\r\n#include maps\\mp\\_utility;\r\n\r\n" + VALIDATE_TEXT
     return text.encode("ascii")
 
 
@@ -835,7 +807,7 @@ def main(argv=None):
                                 w.helper if not w.renamed else "%s->%s" % (w.helper, w.helper_out)))
             if not entries:
                 raise ImportError_("nothing selected")
-            outputs.append((DISPATCHER + ".gsc", dispatcher_bytes(entries, skipped, commit, reserved)))
+            outputs.append((DISPATCHER + ".gsc", validator_bytes(entries, skipped, commit, reserved)))
 
             if not args.quiet or args.list:
                 print("upstream %s @ %s: %d waypoint files, %d selected" % (UPSTREAM_URL, commit, len(upstream), len(entries)))

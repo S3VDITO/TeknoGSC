@@ -2,6 +2,15 @@
 
 ## Release builds
 
+* `v0.5.2` **BOTS - Bot Warfare ported, server-config controlled** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.5.2.zip`,
+  attached to the GitHub release): the dll, the port (aim / weapons / objectives / grenades / killstreaks /
+  chat), 36 waypoint files, `main\*.dsr` for dom / sd / koth / sab / ctf / tdm / ffa, the once-launcher,
+  `admin\Server.cfg.bots-snippet.txt`. Bots are **off by default** (`bots_add 0`); `seta bots_add N` in
+  `admin\Server.cfg` switches them on, changeable at run time (raise = add, lower = kick). Killstreaks live:
+  UAV consumed, Predator remote-steered, helicopter called (the dll feeds the client's weapon-select
+  field `usercmd+0x14`; GSC `switchtoweapon` aborts a bot's thread). Map rotation verified with bots.
+  Everything below is history.
+
 * `v0.5.0` **BOTS - Bot Warfare ported** - `dist\release-bots\` (zip `dist\TeknoGSC_v0.5.0.zip`): the dev dll +
   the Bot Warfare port (aim/skill, weapons, objectives, grenades, chat) + waypoints for 36 maps through
   the loader-written selector + `main\<gt>_default.dsr` for dom / sd / koth / sab / ctf + the once-launcher.
