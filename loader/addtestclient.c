@@ -502,6 +502,7 @@ void BotPump(void)
               // scoreboard listed twenty. Live 2026-12-23: "after a restart the old bots vanish and the
               // counter goes on from 11". Start the numbering over with the slots.
               g_autoSpawned = 0;
+              g_testClientCounter = 0;   // the NAME counter (bot%d in DoManualConnect) - this is the one the user saw as "bot11+"
           }
           prevTime = now;
           if (reloadAt >= 0 && now - reloadAt > RELOAD_SWEEP_MS) { reloadAt = -1; staleLo = staleHi = 0; }
