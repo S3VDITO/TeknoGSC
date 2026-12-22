@@ -83,6 +83,26 @@ infc_cfg_drafttime()
 	return var_1 + 0.0;
 }
 
+infc_cfg_zombiegun()
+{
+	var_0 = getdvar( "scr_infect_custom_zombiegun" );
+
+	if ( var_0 == "" )
+		return "iw5_p99";
+
+	return var_0;
+}
+
+infc_cfg_zombieattach()
+{
+	var_0 = getdvar( "scr_infect_custom_zombieattach" );
+
+	if ( var_0 == "" )
+		return "none";
+
+	return var_0;
+}
+
 // ================================================================================================
 // stock port - entry points (the bridge calls these by name, in the stock order)
 // ================================================================================================
@@ -249,6 +269,18 @@ infc_onspawnplayer()
 		{
 			self.maxhealth = var_0;
 			self.health = var_0;
+		}
+	}
+	else if ( self.team == "axis" )
+	{
+		// the zombie's pistol is a MELEE prop: no rounds, ever (clip and reserve). Human players
+		// would otherwise shoot with it; bots would otherwise stand and fire it.
+		var_1 = self getcurrentweapon();
+
+		if ( isdefined( var_1 ) && var_1 != "" && var_1 != "none" && var_1 != "throwingknife_mp" )
+		{
+			self setweaponammoclip( var_1, 0 );
+			self setweaponammostock( var_1, 0 );
 		}
 	}
 
@@ -614,8 +646,14 @@ infc_banner()
 
 infc_zombie_loadout( var_0 )
 {
-	level.infect_loadouts[var_0]["loadoutPrimary"] = "none";
-	level.infect_loadouts[var_0]["loadoutPrimaryAttachment"] = "none";
+	// CUSTOM: zombies carry a PISTOL WITH NO AMMO + a throwing knife. A gun-less bot ("none") has
+	// no weapon for the AI to reason about and stands still; an empty pistol gives it a real
+	// weapon entity (curweap != "none") while can_fire() stays false (clip 0), and the melee
+	// branch in bots_aim_think_target() makes it knife its victim. The clip is emptied in
+	// infc_onspawnplayer (loadout tables have no "0 rounds" field). scr_infect_custom_zombiegun
+	// names the pistol (default iw5_p99), scr_infect_custom_zombieattach an attachment ("none").
+	level.infect_loadouts[var_0]["loadoutPrimary"] = infc_cfg_zombiegun();
+	level.infect_loadouts[var_0]["loadoutPrimaryAttachment"] = infc_cfg_zombieattach();
 	level.infect_loadouts[var_0]["loadoutPrimaryAttachment2"] = "none";
 	level.infect_loadouts[var_0]["loadoutPrimaryBuff"] = "specialty_null";
 	level.infect_loadouts[var_0]["loadoutPrimaryCamo"] = "none";
