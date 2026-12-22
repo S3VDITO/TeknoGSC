@@ -64,7 +64,7 @@ CUSTOM INFECTED (new in v0.6.0) - the stock Infected rewritten as a GSC gametype
         scr_infect_custom_survivorhp   survivor max health                           (100)
         scr_infect_custom_zombiespeed  infected speed multiplier                     (1.5; stock 1.0)
         scr_infect_custom_drafttime    seconds before the first draft               (8)
-        scr_infect_custom_zombiegun    the infected's pistol, emptied - a prop       (iw5_p99; "none" = bare hands)
+        scr_infect_custom_zombiegun    a gun for the infected - DO NOT: it breaks the knife (none)
         scr_infect_custom_zombieattach its attachment                                ("none")
         scr_infect_custom_roguegun     the last survivor is armed with this           (ac130_105mm_mp; "none" = off)
         scr_infect_custom_rogueammo    rounds for it                                 (2)
@@ -72,7 +72,9 @@ CUSTOM INFECTED (new in v0.6.0) - the stock Infected rewritten as a GSC gametype
     * the infected never shoot - the knife is their weapon, and it KILLS (the victim goes into the
       command: usercmd+0x20); survivors shoot (they do not knife point-blank)
     * bots are never moved between teams mid-round (no balancing in infect)
-    * zombies run 1.5x, carry an empty pistol + a throwing knife
+    * zombies run 1.5x, carry nothing but the knife and a throwing knife - bare-handed IS the point:
+      with any firearm in the loadout the engine holds it and '+melee' is a pistol-whip that does
+      nothing; with none it draws the knife and the stab kills
   Verified live (mp_dome, 10 bots): chain conversions - an infected knifes a survivor, the converted
   bot knifes the next one; 0 script errors over 6+ minute runs.
 
@@ -89,11 +91,14 @@ CHANGES in v0.6.0
   * Bots in Infected: the knife kills (before: 205 swings, 0 kills - the victim was only shoved back;
     IW5 takes the knife target from usercmd+0x20 and the stock bot path zeroes it). Survivors shoot
     instead of knifing point-blank (before: 13 knife swings against 3 shots per survivor).
-  * The infected never fire whatever they hold; the zombie pistol's clip and reserve are emptied.
+  * The infected never fire and carry no firearm - the knife is their weapon and it is the one
+    melee that works for a bot (56dbf79 gave them an empty pistol; it disabled their knife, fixed).
   * No team balancing in infect - a switch there is a death + zombie respawn mid-round.
   * In-game lag: play-time logging cut from ~34 to ~5 lines/s. Every Log() is a synchronous disk write
     on the game thread, and the loader logged every script fetch, every far call and every bot command.
     Diagnostics are now opt-in: set TEKNO_GSC_TRACE=1 (or TEKNO_BOT_TRACE=1) in the server's environment.
+  * Survivors reload an empty clip instead of knifing (the melee path is the infected's only), and
+    the bots keep the gametype's class in infect (a 'changeclass' used to swap it for an empty one).
   * Bot dispatcher: every string argument is type-checked before it is read (a non-string raised a VM
     type error and left the interpreter cursor corrupt - the 0xc0000005 at iw5mp_server+0xDECA6 that
     the Windows Application log shows for the "silent" server deaths).
