@@ -567,7 +567,15 @@ static int TryHotCompile(const char* path, const char* engineName)
     }
     char gscPath[MAX_PATH]; _snprintf(gscPath, sizeof(gscPath) - 1, "%s.gsc", path);
     HANDLE hg = CreateFileA(gscPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (hg == INVALID_HANDLE_VALUE) return 0;   // no source: nothing to compile
+    if (hg == INVALID_HANDLE_VALUE)
+    {
+        // no source: drop any stale cached pair so a DELETED script cannot keep serving its old
+        // bytecode (a deleted custom gametype kept overriding the stock script from the cache).
+        char sp[MAX_PATH], cp[MAX_PATH];
+        if (CachePathFor(engineName, "", sp, sizeof(sp))) DeleteFileA(sp);
+        if (CachePathFor(engineName, ".code", cp, sizeof(cp))) DeleteFileA(cp);
+        return 0;   // no source: nothing to compile
+    }
     CloseHandle(hg);
     Log("hotload: %s has a source", engineName);
 
