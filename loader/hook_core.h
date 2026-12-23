@@ -855,6 +855,106 @@ static BYTE* HeapDup(LPCVOID src, DWORD len)
     return d;
 }
 
+// ---- PROTECTED POOL RESET v2 (the unlimited-rotations fix) ----
+// rizin-proven layout: 153600x16 MT entries at 0x1D87B00, two sections - child0
+// (entries 0..51199, header entry0: [+0]=free-tail, [+2]=free-head) and child1
+// (51200..153599, header entry51200). Free marker byte+6 == 0x18. Boot-time script
+// registrations (labels/functions) are variable entries that are NEVER re-created -
+// wiping them kills lookups ("Could not find label"). But map-load script registrations
+// leak the previous ones (~12k/rotation) -> "exceeded maximum number of child0/child1
+// script variables" after a few rotations.
+// v2: snapshot the WHOLE 16-byte entries at boot; at every later map load run the
+// ENGINE's own init pair (0x4D8730 rebuilds child0/child1 chains, 0x4D87B0 rebuilds the
+// MT chain - it only writes +0/+2/+6), then for each protected entry restore bytes
+// +0..+7 (its hash-chain links + type byte) and unlink it from the free chain by fixing
+// the neighbours. The allocators either pop the rebuilt chain or scan byte6==0x18 - both
+// skip restored entries. TEKNO_POOLSNAP=0 disables (0.5 = log only).
+static BYTE g_poolSnap[153600 * 16];   // full entry snapshots
+static BYTE g_poolProt[153600];        // 1 = protected (boot registration)
+static LONG g_poolSnapDone = 0;
+
+static void VarPoolsProtectedReset(void)
+{
+	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+	void (*chainReinit)(void) = (void (*)(void))0x4D8730;
+	void* mtReset = (void*)0x4D87B0;
+	DWORD prot0 = 0, prot1 = 0;
+	// 1) the engine rebuilds both free chains perfectly
+	chainReinit();
+	__asm
+	{
+		xor eax, eax
+		mov ecx, 0xC800
+		call dword ptr [mtReset]
+		mov eax, 0xC800
+		mov ecx, 0x19000
+		call dword ptr [mtReset]
+	}
+	// 2) restore protected entries and unlink them from the free chains
+	__try
+	{
+		for (DWORD i = 1; i < 153600; i++)
+		{
+			if (!g_poolProt[i]) continue;
+			BYTE* e = base + i * 16;
+			WORD prev = *(WORD*)(e + 0);   // free-chain neighbour (engine just built it)
+			WORD next = *(WORD*)(e + 2);
+			if (prev) *(WORD*)(base + (DWORD)prev * 16 + 2) = next;
+			if (next) *(WORD*)(base + (DWORD)next * 16 + 0) = prev;
+			if (i < 0xC800)
+			{
+				if (!prev) *(WORD*)(base + 2) = next;          // child0 head
+				if (!next) *(WORD*)(base + 0) = prev;          // child0 tail
+				prot0++;
+			}
+			else
+			{
+				if (!prev) *(WORD*)(base + (DWORD)0xC800 * 16 + 2) = next;   // child1 head
+				if (!next) *(WORD*)(base + (DWORD)0xC800 * 16 + 0) = prev;   // child1 tail
+				prot1++;
+			}
+			for (int k = 0; k < 8; k++) e[k] = g_poolSnap[i * 16 + k];   // links + name + type back
+		}
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { Log("poolsnap: restore pass fault"); return; }
+	*(DWORD*)(ULONG_PTR)0x1F3BB60 = 0;   // scan hints back to section starts
+	*(DWORD*)(ULONG_PTR)0x1F3BB68 = 0;
+	*(DWORD*)(ULONG_PTR)0x1F17B38 = prot0;
+	*(DWORD*)(ULONG_PTR)0x1F17B3C = prot1;
+	Log("poolsnap: protected reset done (prot %u/%u)", prot0, prot1);
+}
+
+// ---- HINT REWIND AT MAP LOAD (the rotation survival fix) ----
+// rizin-proven: the child0/child1 allocators scan FORWARD from hint counters
+// (0x1F3BB60/68) testing byte+6 == 0x18 (their own free marker) and never wrap, so
+// entries freed below the hint are invisible and every map load + bot-spawn burst
+// pushes the cursor up by ~10k(registrations)+~30k(17 bots spawning) until it hits
+// the 51200 child0 cap ("exceeded maximum number of child0 script variables").
+// Rewinding the hint to the first free entry makes the freed region reachable again.
+// The rewind target is validated by the allocator's OWN test, and the scan skips any
+// live entry itself, so this cannot hand out a live slot (the old mono-crash rewind
+// used a wrong test - u16==0 matched live entries). Doing it at the 1344 fetch puts
+// the cursor back BEFORE each rotation's spawn burst. TEKNO_NO_HINTREWIND=1 disables.
+static void VarPoolRewindAtLoad(void)
+{
+	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+	DWORD h0 = *(DWORD*)(ULONG_PTR)0x1F3BB60, h1 = *(DWORD*)(ULONG_PTR)0x1F3BB68;
+	if (h0 > 512)
+	{
+		DWORD f = 0;
+		__try { for (DWORD i = 1; i < h0 && i < 0xC800; i++) if (base[i * 16 + 6] == 0x18) { f = i; break; } }
+		__except (EXCEPTION_EXECUTE_HANDLER) { return; }
+		if (f && f < h0) { *(DWORD*)(ULONG_PTR)0x1F3BB60 = f; Log("varpool: load-rewind child0 %08X -> %d", h0, f); }
+	}
+	if (h1 > 90112)   // child1 hint is SECTION-RELATIVE (0..102400): ~88% of the section
+	{
+		DWORD f = 0;
+		__try { for (DWORD i = 0xC800; i < 153600; i++) if (base[i * 16 + 6] == 0x18) { f = i; break; } }
+		__except (EXCEPTION_EXECUTE_HANDLER) { return; }
+		if (f) { *(DWORD*)(ULONG_PTR)0x1F3BB68 = f - 0xC800; Log("varpool: load-rewind child1 %08X -> %d (entry %d)", h1, f - 0xC800, f); }
+	}
+}
+
 static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 {
     if (type != 0x27 || !nameSL) return g_orig(type, nameSL, wait);
@@ -872,10 +972,33 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
 #else
     if (g_hits <= 400) Log("fetch #%ld %s", g_hits, SafeName(name));
 #endif
-    // every map load starts with codescripts/delete ("1344"): count the loads, reset the per-load diagnostics
+    // every map load starts with codescripts/delete ("1344"): count the loads, reset the
+    // per-load diagnostics, and give the script-variable pools a full engine-native reset
     if (name && !strcmp(name, "1344"))
     {
         g_mapLoads++; g_builtDbg = 0; g_readyDbg = 0; g_hangDumps = 0; g_loadActive = 1;
+        if (GetEnvironmentVariableA("TEKNO_NO_HINTREWIND", NULL, 0) == 0) VarPoolRewindAtLoad();
+        if (!g_poolSnapDone)
+        {
+            // first map load: snapshot whatever is live - exactly the boot-time script/label registrations
+            BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+            DWORD prot = 0;
+            __try
+            {
+                memcpy(g_poolSnap, base, sizeof(g_poolSnap));
+                for (DWORD i = 1; i < 153600; i++) { g_poolProt[i] = (g_poolSnap[i * 16 + 6] != 0x18) ? 1 : 0; if (g_poolProt[i]) prot++; }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { }
+            InterlockedExchange(&g_poolSnapDone, 1);
+            Log("poolsnap: boot snapshot taken (%lu protected entries)", prot);
+        }
+        // poolsnap v2 still breaks label lookups at rotation (the registration hash chains are
+        // rebuilt by the engine in ways the snapshot cannot faithfully restore): OFF by default,
+        // enable only for experiments with TEKNO_POOLSNAP=1
+        else if (GetEnvironmentVariableA("TEKNO_POOLSNAP", NULL, 0) == 1)
+        {
+            VarPoolsProtectedReset();
+        }
         Log("map load #%ld begins: built-cache %d entries, pending stack %p (%lu bytes), rot-fix %d", g_mapLoads, g_builtCount, g_pendingStack, g_pendingStackLen, g_rotFix);
     }
     if (!g_rotFix)

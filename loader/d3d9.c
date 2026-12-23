@@ -52,6 +52,41 @@ typedef void* (WINAPI *D3D9CreateFn)(UINT);
 DWORD g_lastRawLen = 0;
 static HMODULE g_realD3d9 = NULL;
 
+// THE POOL WALL FIX (rizin-proven layout): the MT variable array at 0x1D87B00 is TWO
+// sections - child0: entries 0..51199 (cap 0xC800, hint [0x1F3BB60]), child1: entries
+// 51200..153599 (cap 0x25800, hint [0x1F3BB68]). Both allocators scan FORWARD from
+// their hint and never wrap, so freed entries below the hint are invisible and the
+// sections exhaust after a few rounds ("exceeded maximum number of child0/child1
+// script variables"). A full pool reset is impossible (stock script labels live in
+// the pools from boot - "Could not find label in script" crash), but a HINT REWIND
+// is safe: the rewind target is found with the allocator's OWN free test
+// (byte+6 == 0x18), so only genuinely free slots become reachable again. The old
+// mono-crash rewind used a wrong test (u16==0 matched live entries) - this one is
+// the engine's own criterion. TEKNO_NO_HINTREWIND=1 disables.
+static void VarPoolHintRewind(void)
+{
+	DWORD h0 = *(DWORD*)(ULONG_PTR)0x1F3BB60, h1 = *(DWORD*)(ULONG_PTR)0x1F3BB68;
+	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+	if (h0 > 0xB000)   // ~88% of the 51200 child0 section
+	{
+		DWORD f = 0;
+		__try {
+			for (DWORD i = 1; i < h0 && i < 0xC800; i++) if (base[i * 16 + 6] == 0x18) { f = i; break; }
+		} __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+		if (f && f < h0) { *(DWORD*)(ULONG_PTR)0x1F3BB60 = f; Log("varpool: REWIND child0 hint %08X -> %d (byte6==0x18 verified)", h0, f); }
+		else Log("varpool: child0 near cap, no free entries below the hint - genuinely full");
+	}
+	if (h1 > 0x24000)   // ~88% of the 102400 child1 section (cap 153600)
+	{
+		DWORD f = 0;
+		__try {
+			for (DWORD i = 0xC800; i < h1 && i < 0x25800; i++) if (base[i * 16 + 6] == 0x18) { f = i; break; }
+		} __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+		if (f && f < h1) { *(DWORD*)(ULONG_PTR)0x1F3BB68 = f; Log("varpool: REWIND child1 hint %08X -> %d (byte6==0x18 verified)", h1, f); }
+		else Log("varpool: child1 near cap, no free entries below the hint - genuinely full");
+	}
+}
+
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
     (void)param;
@@ -68,7 +103,7 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
         if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); }
 		static DWORD telemTick = 0;
-		if ((telemTick++ % 6) == 1) Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F3BB60, *(DWORD*)(ULONG_PTR)0x1F3BB68);   // REAL allocator hints (child0/child1, byte+6==0x18 = free; cap 51200 = 0xC800)
+		if ((telemTick++ % 6) == 1) { VarPoolHintRewind(); Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F3BB60, *(DWORD*)(ULONG_PTR)0x1F3BB68); }   // REAL hints + auto-rewind near the cap
         Sleep(tight < 10 ? 200 : 5000);   // tight first two seconds, then every 5 s forever
         if (tight < 100000) tight++;
     }

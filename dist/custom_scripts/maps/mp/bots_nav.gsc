@@ -13,6 +13,52 @@ bw_NewHeap( compare )
 	return heap_node;
 }
 
+// --- node pool --------------------------------------------------------------------------------
+// A* allocates a struct per visited waypoint; bots re-plan every couple of seconds and IW5
+// never frees a spawnstruct, so pathfinding alone exhausted the 51200-entry script-variable
+// pool within one round ("exceeded maximum number of child0 script variables" during the
+// prematch countdown). Pool and recycle the node structs instead.
+// the pool uses an explicit count: a GSC array never shrinks on "slot = undefined"
+// (size stays at the high-water mark), so a size-based pop/push would grow the array
+// by two entries per path search - a leak worse than the one it replaces.
+bots_nav_getnode()
+{
+	if ( !isdefined( level.bots_nav_nodepool ) )
+	{
+		level.bots_nav_nodepool = [];
+	}
+	if ( !isdefined( level.bots_nav_nodecount ) )
+	{
+		level.bots_nav_nodecount = 0;
+	}
+
+	if ( level.bots_nav_nodecount > 0 )
+	{
+		level.bots_nav_nodecount--;
+		node = level.bots_nav_nodepool[level.bots_nav_nodecount];
+		level.bots_nav_nodepool[level.bots_nav_nodecount] = undefined;   // same index reused on push
+		return node;
+	}
+
+	return spawnstruct();
+}
+
+bots_nav_freenode( node )
+{
+	if ( !isdefined( level.bots_nav_nodepool ) )
+	{
+		level.bots_nav_nodepool = [];
+	}
+	if ( !isdefined( level.bots_nav_nodecount ) )
+	{
+		level.bots_nav_nodecount = 0;
+	}
+
+	node.parent = undefined;
+	level.bots_nav_nodepool[level.bots_nav_nodecount] = node;
+	level.bots_nav_nodecount++;
+}
+
 ReverseHeapAStar( item, item2 )
 {
 	return item.f < item2.f;
@@ -225,7 +271,9 @@ AStarSearch( start, goal, team, greedy_path )
 		goalWp = _goalwp;
 	}
 
-	node = spawnstruct();
+	created = [];   // every struct this search allocated - freed before every return
+	node = bots_nav_getnode();
+	created[created.size] = node;
 	node.g = 0; // path dist so far
 	node.h = distancesquared( level.waypoints[startWp].origin, level.waypoints[goalWp].origin ); // herustic, distance to goal for path finding
 	node.f = node.h + node.g; // combine path dist and heru, use reverse heap to sort the priority queue by this attru
@@ -269,6 +317,11 @@ AStarSearch( start, goal, team, greedy_path )
 				path[path.size] = bestNode.index;
 
 				bestNode = bestNode.parent;
+			}
+
+			for ( ci = 0; ci < created.size; ci++ )
+			{
+				bots_nav_freenode( created[ci] );
 			}
 
 			return path;
@@ -334,7 +387,8 @@ AStarSearch( start, goal, team, greedy_path )
 			}
 			else
 			{
-				node = spawnstruct();
+				node = bots_nav_getnode();
+			created[created.size] = node;
 			}
 
 			node.parent = bestNode;
@@ -359,6 +413,11 @@ AStarSearch( start, goal, team, greedy_path )
 
 		// done with children, push onto closed
 		closed[bestNodeStr] = bestNode;
+	}
+
+	for ( ci = 0; ci < created.size; ci++ )
+	{
+		bots_nav_freenode( created[ci] );
 	}
 
 	return [];

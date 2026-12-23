@@ -402,7 +402,17 @@ infc_choosefirstinfected()
 
 	var_0 maps\mp\gametypes\_playerlogic::addtoalivecount();
 	var_0.pers["gamemodeLoadout"] = level.infect_loadouts["axis_initial"];
-	var_2 = spawn( "script_model", var_0.origin );
+	// IW5 never frees spawned entities: a fresh script_model per respawn leaks entries every
+	// conversion. Reuse the existing faux-spawn model and just move it.
+	if ( isdefined( var_0.setspawnpoint ) )
+	{
+		var_2 = var_0.setspawnpoint;
+	}
+	else
+	{
+		var_2 = spawn( "script_model", var_0.origin );
+	}
+	var_2.origin = var_0.origin;
 	var_2.angles = var_0.angles;
 	var_2.playerspawnpos = var_0.origin;
 	var_2.notti = 1;
@@ -567,7 +577,17 @@ infc_convert( var_0 )
 	infc_updateteamscores();
 	var_0 maps\mp\gametypes\_playerlogic::addtoalivecount();
 	var_0.pers["gamemodeLoadout"] = level.infect_loadouts["axis_initial"];
-	var_1 = spawn( "script_model", var_0.origin );
+	// IW5 never frees spawned entities: a fresh script_model per respawn leaks entries every
+	// conversion. Reuse the existing faux-spawn model and just move it.
+	if ( isdefined( var_0.setspawnpoint ) )
+	{
+		var_1 = var_0.setspawnpoint;
+	}
+	else
+	{
+		var_1 = spawn( "script_model", var_0.origin );
+	}
+	var_1.origin = var_0.origin;
 	var_1.angles = var_0.angles;
 	var_1.playerspawnpos = var_0.origin;
 	var_1.notti = 1;
@@ -627,7 +647,17 @@ infc_setinitialtonormalinfected()
 		wait 0.05;
 
 	self.pers["gamemodeLoadout"] = level.infect_loadouts["axis"];
-	var_0 = spawn( "script_model", self.origin );
+	// IW5 never frees spawned entities: a fresh script_model per respawn leaks entries every
+	// conversion. Reuse the existing faux-spawn model and just move it.
+	if ( isdefined( self.setspawnpoint ) )
+	{
+		var_0 = self.setspawnpoint;
+	}
+	else
+	{
+		var_0 = spawn( "script_model", self.origin );
+	}
+	var_0.origin = self.origin;
 	var_0.angles = self.angles;
 	var_0.playerspawnpos = self.origin;
 	var_0.notti = 1;

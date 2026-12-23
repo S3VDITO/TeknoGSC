@@ -127,14 +127,34 @@ static int HashSourceTree(fs::path const& srcPath, fs::path const& customDir, fs
     HashStr(h, fs::path{ srcPath }.generic_string());
     HashBytes(h, data.data(), data.size());
     // scan #include / #inline lines (the preprocessor resolves them against custom\ then stock\)
+    // GSC comments are stripped first: "#include" MENTIONED in a comment (bots_grenade/chat/
+    // killstreak headers all had "No #include in bots.gsc is needed") made the scanner see a
+    // phantom include that never resolves, HotSourceHash returned 0, and those scripts
+    // recompiled on EVERY map load (compile churn -> script-variable pool churn).
     std::string text(data.data(), data.size());
+    std::string scan;
+    scan.reserve(text.size());
+    {
+        bool line_comment = false, block_comment = false; char q = 0;
+        for (size_t k = 0; k < text.size(); ++k)
+        {
+            char c = text[k], n = (k + 1 < text.size()) ? text[k + 1] : '\0';
+            if (q) { scan += c; if (c == '\\' && n) { scan += n; ++k; } else if (c == q) q = 0; continue; }
+            if (line_comment) { if (c == '\n') { line_comment = false; scan += c; } continue; }
+            if (block_comment) { if (c == '*' && n == '/') { block_comment = false; ++k; } continue; }
+            if (c == '/' && n == '/') { line_comment = true; ++k; continue; }
+            if (c == '/' && n == '*') { block_comment = true; ++k; continue; }
+            if (c == '"' || c == '\'') q = c;
+            scan += c;
+        }
+    }
     size_t pos = 0;
-    while ((pos = text.find('#', pos)) != std::string::npos)
+    while ((pos = scan.find('#', pos)) != std::string::npos)
     {
         pos++;
-        size_t lineEnd = text.find('\n', pos);
-        if (lineEnd == std::string::npos) lineEnd = text.size();
-        std::string line = text.substr(pos, lineEnd - pos);
+        size_t lineEnd = scan.find('\n', pos);
+        if (lineEnd == std::string::npos) lineEnd = scan.size();
+        std::string line = scan.substr(pos, lineEnd - pos);
         pos = lineEnd;
         size_t k = 0; while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) k++;
         size_t w0 = k;

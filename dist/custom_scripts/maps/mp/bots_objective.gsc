@@ -289,7 +289,14 @@ bots_set_goal( origin, radius, keepid )
 		self.bots_goal_seq = 0;
 	}
 
-	goal = spawnstruct();
+	// IW5 never frees a spawnstruct (see below): a fresh struct per goal leaked thousands of
+	// entries per round. Reuse the per-bot struct - the old walk thread dies on the "new_goal"
+	// endon before the fields are rewritten, and bots_goal_is compares seq, not identity.
+	if ( !isdefined( self.bots_goal ) )
+	{
+		self.bots_goal = spawnstruct();
+	}
+	goal = self.bots_goal;
 	goal.origin = origin;
 	goal.radius = radius;
 	goal.time = gettime();

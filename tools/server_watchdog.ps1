@@ -53,13 +53,23 @@ while ($true) {
         Stop-Server; Start-Sleep 3; Start-Server; $startAt = Get-Date
         continue
     }
-    # pool-death detection: the engine's Com_Error lands in the hook log
+    # pool management: the script-variable pool never frees (engine design), so it only
+    # grows. Restart PROACTIVELY at ~88% so the round never dies mid-game, and reactively
+    # if the wall is hit anyway. child0 cap 51200, child1 cap 102400 (section-relative).
     $hook = "$Game\gsc_hook.log"
+    $restart = $false; $why = ""
     if (Test-Path $hook) {
         $tail = Get-Content $hook -Tail 40 -ErrorAction SilentlyContinue
-        if ($tail -match "exceeded maximum number of child") {
-            Say "script-variable pool exhausted (the 51200 wall) - clean restart"
-            Stop-Server; Start-Sleep 3; Start-Server
+        if ($tail -match "exceeded maximum number of child") { $restart = $true; $why = "pool exhausted" }
+        else {
+            foreach ($line in ($tail | Where-Object { $_ -match "varpool: hdr ([0-9A-Fa-f]{8}) ([0-9A-Fa-f]{8})" })) {
+                if ($line -match "varpool: hdr ([0-9A-Fa-f]{8}) ([0-9A-Fa-f]{8})") {
+                    $c0 = [Convert]::ToInt32($matches[1], 16); $c1 = [Convert]::ToInt32($matches[2], 16)
+                    if ($c0 -gt 45000) { $restart = $true; $why = "child0 at $c0/51200" }
+                    elseif ($c1 -gt 90000) { $restart = $true; $why = "child1 at $c1/102400" }
+                }
+            }
         }
     }
+    if ($restart) { Say "pool threshold: $why - clean restart between rounds"; Stop-Server; Start-Sleep 3; Start-Server }
 }

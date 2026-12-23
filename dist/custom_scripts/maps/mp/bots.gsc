@@ -1248,7 +1248,14 @@ bots_target_loop()
 		// BW: a newly seen enemy gets a createTargetObj + a "new_enemy" notify
 		newenemy = ( !isdefined( self.bot_target ) || !isdefined( self.bot_target.entity ) || self.bot_target.entity != best );
 
-		self.bot_target = spawnstruct();
+		// IW5 NEVER frees a spawnstruct (see bots_objective.gsc "no structs, no threads"): one struct
+		// per target update leaked thousands of entries per round and exhausted the 51200-entry
+		// script-variable pool ("exceeded maximum number of child0 script variables"). Create once,
+		// update the fields in place instead.
+		if ( !isdefined( self.bot_target ) )
+		{
+			self.bot_target = spawnstruct();
+		}
 		self.bot_target.entity = best;
 		self.bot_target.origin = best.origin;
 		self.bot_target.last_seen = now;
