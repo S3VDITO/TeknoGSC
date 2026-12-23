@@ -5,6 +5,21 @@
 #include <stdio.h>
 #include "hook_core.h"
 
+static void RawCrashWrite(const char* fmt, ...)
+{
+    // VEH-safe: no critical section, no async ring, no Log() - direct append, CRT formatter only
+    // (the crashed thread may be holding g_logLock; Log() here would deadlock or drop the line)
+    if (!g_log || g_log == INVALID_HANDLE_VALUE) return;
+    static char buf[512];
+    va_list ap; va_start(ap, fmt);
+    int n = _vsnprintf(buf, sizeof(buf) - 2, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    buf[n++] = 13; buf[n++] = 10;   // CR LF
+    DWORD w; SetFilePointer(g_log, 0, NULL, FILE_END); WriteFile(g_log, buf, n, &w, NULL);
+    FlushFileBuffers(g_log);
+}
+
 static void LogCrash(PEXCEPTION_POINTERS ep, const char* tag)
 {
     CONTEXT* c = ep->ContextRecord;
@@ -13,7 +28,7 @@ static void LogCrash(PEXCEPTION_POINTERS ep, const char* tag)
     DWORD kind = ep->ExceptionRecord->NumberParameters >= 1 ? ep->ExceptionRecord->ExceptionInformation[0] : 9;
     Log("%s code=0x%08X eip=0x%08X %s @0x%08X", tag, code, c->Eip,
         kind == 0 ? "read" : kind == 1 ? "write" : kind == 8 ? "exec" : "?", (unsigned)bad);
-    Log("%s eax=0x%08X ecx=0x%08X edx=0x%08X ebx=0x%08X esp=0x%08X ebp=0x%08X esi=0x%08X edi=0x%08X",
+    RawCrashWrite("%s eax=0x%08X ecx=0x%08X edx=0x%08X ebx=0x%08X esp=0x%08X ebp=0x%08X esi=0x%08X edi=0x%08X",
         tag, c->Eax, c->Ecx, c->Edx, c->Ebx, c->Esp, c->Ebp, c->Esi, c->Edi);
 
     // walk the stack and print anything that looks like a code address (return addresses)
@@ -28,15 +43,41 @@ static void LogCrash(PEXCEPTION_POINTERS ep, const char* tag)
             if (n > 400) break;
         }
     }
-    Log("%s stack code addrs (innermost first): %s", tag, line);
+    RawCrashWrite("%s stack code addrs (innermost first): %s", tag, line);
 
     // module of eip
     HMODULE hm; char mod[MAX_PATH] = "?";
     if (GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c->Eip, &hm) && hm)
         GetModuleFileNameA(hm, mod, MAX_PATH);
-    Log("%s module: %s (eip offset 0x%X)", tag, mod, (unsigned)(c->Eip - (DWORD)hm));
+    RawCrashWrite("%s module: %s (eip offset 0x%X)", tag, mod, (unsigned)(c->Eip - (DWORD)hm));
+    // full-memory minidump: the ground truth for post-mortem analysis (who stomped what)
+    {
+        typedef BOOL (WINAPI *MdwFn)(HANDLE, DWORD, HANDLE, int, void*, void*, void*);
+        HMODULE dh = LoadLibraryA("dbghelp.dll");
+        MdwFn mdw = dh ? (MdwFn)GetProcAddress(dh, "MiniDumpWriteDump") : NULL;
+        if (mdw)
+        {
+            char exeDir2[MAX_PATH]; GetModuleFileNameA(NULL, exeDir2, MAX_PATH);
+            char* sl2 = strrchr(exeDir2, '\\'); if (sl2) *sl2 = 0;
+            static int dumpN = 0; char dmpPath[MAX_PATH];
+            _snprintf(dmpPath, sizeof(dmpPath) - 1, "%s\\crash_%d.dmp", exeDir2, ++dumpN);
+            HANDLE df = CreateFileA(dmpPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+            if (df != INVALID_HANDLE_VALUE)
+            {
+                struct { DWORD ThreadId; PEXCEPTION_POINTERS ExceptionPointers; BOOL ClientPointers; } mei;
+                mei.ThreadId = GetCurrentThreadId(); mei.ExceptionPointers = ep; mei.ClientPointers = FALSE;
+                // MiniDumpWithFullMemory = 0x2 (+ handle data 0x4)
+                BOOL ok = mdw(GetCurrentProcess(), GetCurrentProcessId(), df, 0x2 | 0x4, &mei, NULL, NULL);
+                CloseHandle(df);
+                RawCrashWrite("%s minidump: %s (%s)", tag, dmpPath, ok ? "ok" : "failed");
+            }
+            if (dh) FreeLibrary(dh);
+        }
+    }
     if (g_log && g_log != INVALID_HANDLE_VALUE) FlushFileBuffers(g_log);
 }
+
+static HMODULE g_selfModule = NULL;
 
 static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
 {
@@ -45,9 +86,13 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
         return EXCEPTION_CONTINUE_SEARCH;
 
     CONTEXT* c = ep->ContextRecord;
-    // first-chance AV inside our own DLL: let SEH (__try) handle it
-    HMODULE me = NULL; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c->Eip, &me);
-    if (me && ep->ExceptionRecord->ExceptionFlags == 0 && (ULONG_PTR)c->Eip >= (ULONG_PTR)me && (ULONG_PTR)c->Eip < (ULONG_PTR)me + 0x100000) return EXCEPTION_CONTINUE_SEARCH;
+    // first-chance AV inside OUR OWN d3d9.dll: let SEH (__try) handle it.
+    // BUGFIX: the old check did GetModuleHandleEx(EIP) and tested [module, module+0x100000) -
+    // for a fault inside the EXE that returned the exe base 0x400000, and 0x400000..0x500000
+    // covers the engine's first .text megabyte (the whole script VM, 0x4DECxx crashes!): every
+    // such AV was silently skipped, never logged, never dumped. Compare against OUR module only.
+    if (ep->ExceptionRecord->ExceptionFlags == 0 && g_selfModule &&
+        (ULONG_PTR)c->Eip >= (ULONG_PTR)g_selfModule && (ULONG_PTR)c->Eip < (ULONG_PTR)g_selfModule + 0x100000) return EXCEPTION_CONTINUE_SEARCH;
     // Stack overflow: there is no room for formatting below. Use a static buffer + WriteFile only.
     static char so[160];
     if (code == EXCEPTION_STACK_OVERFLOW)
@@ -63,7 +108,7 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
     // up, no game). GSC_CRASH_CONTINUE=1 hands it back to the engine instead (diagnosis only).
     if (GetEnvironmentVariableA("GSC_CRASH_CONTINUE", NULL, 0) > 0)
     {
-        Log("CRASH: GSC_CRASH_CONTINUE=1 -> handing the exception back to the engine");
+        RawCrashWrite("CRASH: GSC_CRASH_CONTINUE=1 -> handing the exception back to the engine");
         return EXCEPTION_CONTINUE_SEARCH;
     }
     TerminateProcess(GetCurrentProcess(), 1);
@@ -73,6 +118,7 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
 void InstallCrashCatch(void)
 {
     ULONG g = 64 * 1024; SetThreadStackGuarantee(&g);   // reserve room for the handler on overflow
+    GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)&InstallCrashCatch, &g_selfModule);
     AddVectoredExceptionHandler(1, VehHandler);
-    Log("crashcatch: VEH installed");
+    Log("crashcatch: VEH installed (self module %p)", (void*)g_selfModule);
 }
