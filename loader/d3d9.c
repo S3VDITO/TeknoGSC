@@ -52,38 +52,6 @@ typedef void* (WINAPI *D3D9CreateFn)(UINT);
 DWORD g_lastRawLen = 0;
 static HMODULE g_realD3d9 = NULL;
 
-// The pool allocator walks FORWARD from the hint counters (0x1F17B38/3C) and never looks
-// back: freed entries behind the hint are invisible to it (measured live: at the crash
-// ~39k entries below the hint were free, the scan still died at the 51200 cap). When a
-// hint nears the cap, rewind it to a VERIFIED-free entry - validated by the allocator's
-// own free test (u16 child-count == 0), so this is safe by construction. Both hints get
-// distinct free entries (child0 and child1 allocators must not collide).
-static void VarPoolRewind(void)
-{
-	DWORD h1 = *(DWORD*)(ULONG_PTR)0x1F17B38, h2 = *(DWORD*)(ULONG_PTR)0x1F17B3C;
-	DWORD hmax = h1 > h2 ? h1 : h2;
-	if (hmax < 0xB000) return;   // plenty of room: leave the allocator alone
-	DWORD f1 = 0, f2 = 0;
-	__try
-	{
-		for (DWORD i = 1; i < hmax; i++)
-		{
-			BYTE* e = (BYTE*)(ULONG_PTR)(0x1D87B00 + (ULONG_PTR)i * 16);
-			if (*(WORD*)(e + 2) != 0) continue;
-			if (!f1) { f1 = i; continue; }
-			if (!f2) { f2 = i; break; }
-		}
-	}
-	__except (EXCEPTION_EXECUTE_HANDLER) { Log("varpool: rewind scan fault"); return; }
-	if (!f1) { Log("varpool: rewind skipped - no free entries under the hint (pool genuinely full)"); return; }
-	if (h1 >= 0xB000 && f1 < h1) { *(DWORD*)(ULONG_PTR)0x1F17B38 = f1; Log("varpool: REWIND child0 hint %08X -> %d", h1, f1); }
-	if (h2 >= 0xB000 && f2 && f2 < h2) { *(DWORD*)(ULONG_PTR)0x1F17B3C = f2; Log("varpool: REWIND child1 hint %08X -> %d", h2, f2); }
-}
-
-// varpool telemetry: the allocation counters (0x1F17B38/3C) only move forward - freed
-// entries are never reused - so at 17 bots the pool exhausts after 1-2 rotations
-// ("exceeded maximum number of child0/child1 script variables"). This curve gives the
-// exact per-round rate for the pool-expansion fix.
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
     (void)param;
@@ -100,7 +68,7 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
         if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); }
 		static DWORD telemTick = 0;
-		if ((telemTick++ % 6) == 1) { VarPoolRewind(); Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F17B38, *(DWORD*)(ULONG_PTR)0x1F17B3C); }   // pool fill curve + reuse
+		if ((telemTick++ % 6) == 1) Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F3BB60, *(DWORD*)(ULONG_PTR)0x1F3BB68);   // REAL allocator hints (child0/child1, byte+6==0x18 = free; cap 51200 = 0xC800)
         Sleep(tight < 10 ? 200 : 5000);   // tight first two seconds, then every 5 s forever
         if (tight < 100000) tight++;
     }

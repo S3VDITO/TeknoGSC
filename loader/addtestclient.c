@@ -401,7 +401,7 @@ static void DoManualConnect(int slot)
 // advancing past prematch start), one per second. No GSC involvement. The count is the engine dvar
 // "bots_add" (default AUTO_BOTS, see BotTargetCount).
 #define AUTO_BOTS        0    // default of dvar bots_add (0 = off until Server.cfg sets it)
-#define AUTO_START_TIME  15000    // svs.time ms: ~15s of running frames (past prematch start)
+#define AUTO_START_TIME  3000     // svs.time ms: bots start connecting right away (prematch window is held open by the GSC)
 // join pacing is a DVAR now: seta bots_join_ms 3000 (a slow fill spreads the spawn-time
 // variable churn after rotations; 0/missing = 1000)
 static int JoinIntervalMs(void)
@@ -469,6 +469,14 @@ void BotPump(void)
     // the stock random test-client generator must stay off (botcmd.c): a config re-exec can bring it back
     BotCmd_StockGeneratorOff();
     BotBrowserPingFix();   // belt-and-braces: the CalcPings hook covers it, this catches missed frames
+    // live-bot count for the whole pump (the auto-fill gate reads it below)
+    int liveBots = 0;
+    {   // same test as the auto-spawn block: claimed slot whose client_t is not CS_FREE
+        BYTE* c_ = (BYTE*)SVS_CLIENTS;
+        int mx_ = *(int*)SVS_MAXCLIENTS; if (mx_ > 64) mx_ = 64;
+        for (int i = 0; i < mx_; i++)
+            if (g_isBot[i] && *(int*)(c_ + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+    }
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);
@@ -603,12 +611,14 @@ void BotPump(void)
               }
           }
         }
-        if (now > AUTO_START_TIME && now - g_lastSpawnTime > JoinIntervalMs())
+        // initial fill runs at FRAME pace (one connect per tick - 17 bots in under a second);
+// the interval pacing applies only to REFILLS (post-rotation / dropped bots)
+if (now > AUTO_START_TIME && (liveBots == 0 || now - g_lastSpawnTime > JoinIntervalMs()))
         {
             BYTE* clients = (BYTE*)SVS_CLIENTS;
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
             int target = BotTargetCount(maxc);
-            int liveBots = 0;   // every claimed slot that is not CS_FREE: connected, connecting, primed, zombie
+            liveBots = 0;       // recounted here: the hoisted count is from the frame top
             int humans = 0;     // real players: seat taken, not one of ours
             for (int i = 0; i < maxc; i++)
             {

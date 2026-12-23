@@ -237,7 +237,7 @@ static int ButtonBit(const char* name, int* pulse)
         {"holdbreath", BTN_HOLDBREATH, 0},
         {"frag", BTN_FRAG, 0}, {"smoke", BTN_SMOKE, 0}, {"flash", BTN_SMOKE, 0},
         {"sprint", BTN_SPRINT, 0}, {"speed", BTN_SPRINT, 0},
-        {"gostand", BTN_GOSTAND, 1}, {"gocrouch", BTN_CROUCH, 0}, {"goprone", BTN_PRONE, 0}, {"prone", BTN_PRONE, 0},
+        {"gostand", BTN_GOSTAND, 1}, {"gocrouch", BTN_CROUCH, 0}, {"goprone", BTN_PRONE, 0}, {"prone", BTN_PRONE, 0}, {"crouch", BTN_CROUCH, 0},
     };
     *pulse = 0;
     for (int i = 0; i < sizeof(T) / sizeof(T[0]); i++) if (!_stricmp(name, T[i].n)) { *pulse = T[i].p; return T[i].b; }
