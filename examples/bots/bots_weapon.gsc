@@ -877,6 +877,11 @@ bots_weapon_fire( target, aimpos )
 	if ( !isdefined( aimpos ) )
 	{
 		aimpos = target gettagorigin( "j_head" );
+
+		if ( target.sessionstate != "playing" || !maps\mp\_utility::isreallyalive( target ) )
+		{
+			aimpos = target getorigin();   // no skeleton: aim at the body, skip the tag spam
+		}
 	}
 
 	dist = distancesquared( self getorigin(), target getorigin() );   // BW self.bot.target.dist: squared

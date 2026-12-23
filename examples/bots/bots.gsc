@@ -940,6 +940,10 @@ bots_aim()
 			continue;
 		}
 
+		if ( target.sessionstate != "playing" || !maps\mp\_utility::isreallyalive( target ) )
+		{
+			continue;   // no skeleton yet: gettagorigin would spam AimTarget_GetTagPos
+		}
 		slot = self getentitynumber();
 		eye = self geteye();
 		aimpos = target gettagorigin( "j_head" );
@@ -1159,6 +1163,10 @@ bots_target_loop()
 
 		// BW (1619-1621): sighttracepassed( myEye, bone, false, undefined ) then bullettrace - ignore NOTHING
 		// (not the target): the trace has to reach the bone, not pass through it
+		if ( player.sessionstate != "playing" || !maps\mp\_utility::isreallyalive( player ) )
+		{
+			continue;   // no skeleton: skip the sight trace to the head
+		}
 		head = player gettagorigin( "j_head" );
 		visible = sighttracepassed( myeye, head, false, undefined );
 		diag_headz += head[ 2 ];
