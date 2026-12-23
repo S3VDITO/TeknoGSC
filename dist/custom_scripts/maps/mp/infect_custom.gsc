@@ -513,6 +513,16 @@ infc_cfg_rogueammo()
 	return var_0;
 }
 
+infc_cfg_roguestock()
+{
+	var_0 = getdvarint( "scr_infect_custom_roguestock" );
+
+	if ( var_0 <= 0 )
+		return 9999;   // stock parity: the howitzer is a GUN, not a single firework
+
+	return var_0;
+}
+
 infc_last_rogue_reward()
 {
 	self endon( "disconnect" );
@@ -529,7 +539,7 @@ infc_last_rogue_reward()
 	self.infc_rogue_gun = var_0;
 	self maps\mp\_utility::_giveweapon( var_0 );
 	self setweaponammoclip( var_0, infc_cfg_rogueammo() );
-	self setweaponammostock( var_0, 0 );   // the rounds are the limit: no reserve
+	self setweaponammostock( var_0, infc_cfg_roguestock() );   // scr_infect_custom_roguestock (default 9999 = stock parity; a one-shell howitzer is a firework, not a gun)
 	self switchtoweapon( var_0 );
 	iprintlnbold( "^1" + self.name + " ^7is the FINAL ROGUE - armed with the 105 mm!" );
 	setarchive( "printconsole", "INFECT: final rogue " + self.name + " gun=" + var_0 + " clip=" + ( self getweaponammoclip( var_0 ) ) );

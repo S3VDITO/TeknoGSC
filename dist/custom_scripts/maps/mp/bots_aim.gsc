@@ -855,25 +855,6 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 	// the fire gate. INFECT ZOMBIES ONLY: a SURVIVOR whose shotgun runs dry also has can_fire()
 	// false, and he must reload, not knife - with this block open to everyone the survivors spent
 	// the round knifing (live: 93 knife swings against 3 shots for one survivor).
-// The bone query needs a skeleton: a dead / connecting / freshly-kicked entity has none -
-// gettagorigin then prints "AimTarget_GetTagPos cannot find tag" spam and returns a garbage
-// point (bots stare at nothing). Falls back to the entity origin: slightly lower aim, no spam.
-bots_aim_tagpos( target, bone )
-{
-	if ( !isdefined( target ) || !isdefined( target.sessionstate ) || target.sessionstate != "playing" || !maps\mp\_utility::isreallyalive( target ) )
-	{
-		return target getorigin();
-	}
-
-	pos = target gettagorigin( bone );
-
-	if ( !isdefined( pos ) || ( pos[ 0 ] == 0 && pos[ 1 ] == 0 && pos[ 2 ] == 0 ) )
-	{
-		return target getorigin();
-	}
-
-	return pos;
-}
 
 	if ( !self bots_aim_can_fire( curweap ) && self bots_infect_zombie() )
 	{
@@ -1945,4 +1926,24 @@ bots_aim_knife_target( target )
 	wait 1;
 
 	self.bots_aim_knifing_target = undefined;
+}
+
+// The bone query needs a skeleton: a dead / connecting / freshly-kicked entity has none -
+// gettagorigin then prints "AimTarget_GetTagPos cannot find tag" spam and returns a garbage
+// point (bots stare at nothing). Falls back to the entity origin: slightly lower aim, no spam.
+bots_aim_tagpos( target, bone )
+{
+	if ( !isdefined( target ) || !isdefined( target.sessionstate ) || target.sessionstate != "playing" || !maps\mp\_utility::isreallyalive( target ) )
+	{
+		return target getorigin();
+	}
+
+	pos = target gettagorigin( bone );
+
+	if ( !isdefined( pos ) || ( pos[ 0 ] == 0 && pos[ 1 ] == 0 && pos[ 2 ] == 0 ) )
+	{
+		return target getorigin();
+	}
+
+	return pos;
 }
