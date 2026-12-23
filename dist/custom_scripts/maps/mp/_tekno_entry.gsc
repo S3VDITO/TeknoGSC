@@ -13,5 +13,4 @@ start()
 	// class and drives them (patrol, targeting, aim/fire). No InfinityScript plugin.
 	// (The release build is compiled with TEKNO_NO_BOTS and ships an EMPTY start().)
 	thread maps\mp\bots::bots_init();
-	thread maps\mp\botfill::botfill_init();   // 17 bots + humans take the open seat (botfill.gsc)
 }
