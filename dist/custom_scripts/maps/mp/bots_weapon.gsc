@@ -236,6 +236,64 @@ bots_weapon_spawn()
 	self thread bots_weapon_stance();           // BW stance + stance_loop
 	self thread bots_weapon_watch();            // NOT BW: trigger release for callers that forget stopfire
 	self thread bots_weapon_release_on_death(); // contract rule 7: a dead bot must not hold fire
+	self thread bots_weapon_recovery_watch();   // NOT BW: ladder/mantle weapon-loss recovery
+}
+
+// NOT BW: WEAPON-LOSS RECOVERY. After ladders/mantles the engine sometimes commits weapon 0
+// ("bare hands" seen live on dome ladders) and never re-raises it. Track the last real
+// weapon; when an alive bot holds "none" for over a second, re-give it and re-select it
+// through the dll botweapon path (the dispatcher holds cmd+0x14 until the engine commits).
+bots_weapon_recovery_watch()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+
+	for ( ;; )
+	{
+		wait 1;
+
+		if ( !isdefined( self.sessionstate ) || self.sessionstate != "playing" )
+		{
+			continue;
+		}
+
+		cur = self getcurrentweapon();
+
+		if ( isdefined( cur ) && cur != "none" && cur != "" )
+		{
+			self.bots_last_real_weap = cur;
+			self.bots_none_since = -1;
+			continue;
+		}
+
+		if ( !isdefined( self.bots_none_since ) || self.bots_none_since < 0 )
+		{
+			self.bots_none_since = gettime();   // arm: the engine gets a second to re-raise on its own
+			continue;
+		}
+
+		if ( gettime() - self.bots_none_since < 1000 )
+		{
+			continue;
+		}
+
+		self.bots_none_since = -1;
+		weap = undefined;
+
+		if ( isdefined( self.bots_last_real_weap ) && self.bots_last_real_weap != "none" && self.bots_last_real_weap != "" )
+		{
+			weap = self.bots_last_real_weap;
+		}
+
+		if ( !isdefined( weap ) )
+		{
+			continue;   // never held a weapon this life: not the ladder bug
+		}
+
+		slot = self getentitynumber();
+		self giveweapon( weap );
+		setarchive( "botweapon", slot, weap );   // dll path: held until the engine commits it
+	}
 }
 
 // BW resetBotVars(), the weapon / stance / sprint part
