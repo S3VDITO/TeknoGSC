@@ -52,6 +52,10 @@ typedef void* (WINAPI *D3D9CreateFn)(UINT);
 DWORD g_lastRawLen = 0;
 static HMODULE g_realD3d9 = NULL;
 
+// varpool telemetry: the allocation counters (0x1F17B38/3C) only move forward - freed
+// entries are never reused - so at 17 bots the pool exhausts after 1-2 rotations
+// ("exceeded maximum number of child0/child1 script variables"). This curve gives the
+// exact per-round rate for the pool-expansion fix.
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
     (void)param;
@@ -67,6 +71,8 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
     {
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
         if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); }
+		static DWORD telemTick = 0;
+		if ((telemTick++ % 6) == 1) Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F17B38, *(DWORD*)(ULONG_PTR)0x1F17B3C);   // pool fill curve
         Sleep(tight < 10 ? 200 : 5000);   // tight first two seconds, then every 5 s forever
         if (tight < 100000) tight++;
     }

@@ -402,7 +402,17 @@ static void DoManualConnect(int slot)
 // "bots_add" (default AUTO_BOTS, see BotTargetCount).
 #define AUTO_BOTS        0    // default of dvar bots_add (0 = off until Server.cfg sets it)
 #define AUTO_START_TIME  15000    // svs.time ms: ~15s of running frames (past prematch start)
-#define AUTO_SPACING     1000     // ms between connects
+// join pacing is a DVAR now: seta bots_join_ms 3000 (a slow fill spreads the spawn-time
+// variable churn after rotations; 0/missing = 1000)
+static int JoinIntervalMs(void)
+{
+	int n = 0;
+	if ( DvarFindVar( "bots_join_ms" ) ) n = ((DvarGetIntFn)0x51D370)( "bots_join_ms" );
+	if ( n == 0 ) n = 1000;
+	if ( n < 200 ) n = 200;
+	if ( n > 30000 ) n = 30000;
+	return n;
+}
 static int  g_autoSpawned = 0;
 static int  g_lastSpawnTime = -1000000;
 
@@ -593,7 +603,7 @@ void BotPump(void)
               }
           }
         }
-        if (now > AUTO_START_TIME && now - g_lastSpawnTime > AUTO_SPACING)
+        if (now > AUTO_START_TIME && now - g_lastSpawnTime > JoinIntervalMs())
         {
             BYTE* clients = (BYTE*)SVS_CLIENTS;
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;

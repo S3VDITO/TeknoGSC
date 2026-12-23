@@ -657,7 +657,41 @@ bots_movetowards( goal, arrive )
 		// shoot at, a last-seen look, an after-target burst, a knife) - never fight over setplayerangles.
 		if ( isdefined( self.bots_engaged ) && self.bots_engaged )
 		{
-			setarchive( "botmovement", slot, 0, 0 );
+			// BW walk_loop strafe(), finally ported: when the fight is on, MOVE. Standing still
+// is a coffin - an infect zombie needs one knife swing on a standing target. Lateral
+// flips at the skill preset rate (behavior.strafe), and when the target is inside knife
+// range, back off while firing (the human kiting pattern).
+			pick = 0;
+			strafe_rate = 30;   // fallback when the skill struct is not ready yet
+			if ( isdefined( self.bots_skill ) && isdefined( self.bots_skill.behavior ) && isdefined( self.bots_skill.behavior.strafe ) )
+			{
+				strafe_rate = self.bots_skill.behavior.strafe;
+			}
+			if ( randomint( 100 ) < strafe_rate )
+			{
+				pick = randomint( 2 ) * 2 - 1;   // -1 or +1 lateral
+			}
+			back = 0;
+			if ( isdefined( self.bot_target ) && isdefined( self.bot_target.entity ) )
+			{
+				d2 = distancesquared( self getorigin(), self.bot_target.entity getorigin() );
+				if ( isdefined( d2 ) && d2 < 10000 )
+				{
+					back = 1;   // knife range: back off while shooting
+				}
+			}
+			if ( back )
+			{
+				setarchive( "botmovement", slot, -127, pick * 127 );
+			}
+			else if ( pick )
+			{
+				setarchive( "botmovement", slot, 0, pick * 127 );
+			}
+			else
+			{
+				setarchive( "botmovement", slot, 0, 0 );
+			}
 			wait 0.1;
 			continue;
 		}

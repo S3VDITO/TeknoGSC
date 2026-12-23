@@ -944,7 +944,11 @@ bots_aim_think_target( obj, aimspeed, curweap, eyePos, angles, adsAmount )
 
 	if ( isdefined( self.bots_aim_knifing_target ) && self.bots_aim_knifing_target == target )
 	{
-		self thread bots_aim_lookat( target gettagorigin( "j_spine4" ), 0.05 );
+		face = bots_aim_tagpos( target, "j_spine4" );
+		if ( isdefined( face ) )
+		{
+			self thread bots_aim_lookat( face, 0.05 );
+		}
 	}
 	else if ( !nadeAimOffset && conedot > BOTS_AIM_SNAP_DOT && lengthsquared( aimoffset ) < 0.05 )
 	{
