@@ -645,6 +645,14 @@ bots_movetowards( goal, arrive )
 
 	while ( distancesquared( self getorigin(), goal ) > arrive2 )
 	{
+		// the dodge burst owns the movement keys while it runs (damage reaction, bots_dodge.gsc):
+		// yield completely so the strafe flips are not overwritten back to stand-still
+		if ( isdefined( self.bots_dodging ) && self.bots_dodging )
+		{
+			wait 0.05;
+			continue;
+		}
+
 		// BW killWalkOnEvents: the aim layer owns the view whenever it is engaged (a target it can
 		// shoot at, a last-seen look, an after-target burst, a knife) - never fight over setplayerangles.
 		if ( isdefined( self.bots_engaged ) && self.bots_engaged )
@@ -868,6 +876,7 @@ bots_think()
 	self thread bots_weapon_spawn();          // Bot Warfare weapon handling (reload / stance / fire discipline)
 	self thread maps\mp\bots_objective::bots_objective_spawn();   // Bot Warfare objectives (dom / koth / sd / camp / follow)
 	self thread maps\mp\bots_grenade::bots_grenade_spawn();    // Bot Warfare grenades (frag / smoke, throw-back, flee)
+	self thread maps\mp\bots_dodge::bots_dodge_spawn();   // damage reaction: dodge burst on taking hits (bots_dodge.gsc)
 	self thread maps\mp\bots_chat::bots_chat_spawn();    // Bot Warfare chat (quickmessages on kill / death / grenade ...)
 	self thread maps\mp\bots_killstreak::bots_ks_spawn();    // Bot Warfare killstreaks (use earned streaks, steer predator / gunners, crates)
 	self thread bots_aim_release();
