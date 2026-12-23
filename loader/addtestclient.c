@@ -142,6 +142,83 @@ static int g_testClientCounter = 0;
 LONG g_isBot[64];                     /* shared with botcmd.c (EnterWorld step + usercmd) */
 volatile LONG g_botNeedsEnter[64];    /* shared with botcmd.c: 1 = SV_ClientEnterWorld pending */
 
+// ---- random unique bot names (the duplicate-bot1 fix + the random-nick feature) ------------
+// Old naming: a global counter bot1..botN, reset to 0 on every map reload. On a map change the
+// old roster is dropped ASYNCHRONOUSLY (the reclaim sweep runs up to 45 s), so a surviving old
+// bot1 and a freshly connected bot1 lived side by side (seen live: two bot1 rows in `status`).
+// Now: a random tag from the pool, assigned ONLY if no live slot holds it (g_slotNameIdx).
+// Every name keeps the lowercase substring "bot" - the GSC bot detector relies on it
+// (examples/bots/bots.gsc:115 issubstr( self.name, "bot" )).
+// custom_scripts\bot_names.txt (one per line, <=14 chars) overrides the built-in pool.
+static const char* const g_botTags[] = {
+    "Vasily", "Cheeki", "Petro", "Ivan", "Sanya", "Tolik", "Gena", "Boris", "Misha", "Zhenya",
+    "Oleg", "Pasha", "Dima", "Serega", "Vova", "Kolya", "Lyosha", "Grisha", "Fedya", "Stas",
+    "Yura", "Slava", "Kostya", "Vitalik", "Ruslan", "Marat", "Timur", "Savva", "Senya", "Ignat",
+    "Breeki", "Kvass", "Sputnik", "Medved", "Taranka", "Pelmeshka", "Kefir", "Zefir", "Solyanka", "Ukrop",
+};
+#define BOT_TAG_COUNT (int)(sizeof(g_botTags) / sizeof(g_botTags[0]))
+static int g_slotNameIdx[64];          /* 0 = none; else 1-based index into g_botTags */
+static char g_customNames[64][16];     /* custom_scripts\bot_names.txt */
+static int g_customNameCount = -1;     /* -1 = not loaded yet */
+
+void BotReleaseName(int slot)
+{
+    if (slot >= 0 && slot < 64) g_slotNameIdx[slot] = 0;
+}
+
+static void LoadCustomNames(void)
+{
+    g_customNameCount = 0;
+    char path[MAX_PATH]; _snprintf(path, sizeof(path) - 1, "%s\\bot_names.txt", g_root);
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char buf[2048]; DWORD rd = 0; ReadFile(h, buf, sizeof(buf) - 1, &rd, NULL); CloseHandle(h); buf[rd] = 0;
+    char* ctx = NULL; char* line = strtok_s(buf, "\r\n", &ctx);
+    while (line && g_customNameCount < 64)
+    {
+        while (*line == ' ' || *line == '\t') line++;
+        if (*line && *line != '/' && *line != ';')
+        {
+            _snprintf(g_customNames[g_customNameCount], 15, "%s", line);
+            g_customNames[g_customNameCount][14] = 0;
+            g_customNameCount++;
+        }
+        line = strtok_s(NULL, "\r\n", &ctx);
+    }
+    Log("addtestclient: custom bot_names.txt: %d name(s)", g_customNameCount);
+}
+
+// name for a new bot in `slot`: random, never equal to a name a LIVE slot already holds, and
+// always containing "bot" (the GSC detector). Fallback: the classic bot<counter>.
+static void PickBotName(int slot, char* out, int cap)
+{
+    static LONG seeded = 0;
+    if (InterlockedCompareExchange(&seeded, 1, 0) == 0)
+        srand(GetTickCount() ^ GetCurrentProcessId() ^ (DWORD)(ULONG_PTR)&g_slotNameIdx[0]);
+    if (g_customNameCount < 0) LoadCustomNames();
+
+    int poolCount = g_customNameCount > 0 ? g_customNameCount : BOT_TAG_COUNT;
+    for (int attempt = 0; attempt < 40; attempt++)
+    {
+        int idx = rand() % poolCount;
+        int taken = 0;
+        for (int i = 0; i < 64; i++) if (i != slot && g_isBot[i] && g_slotNameIdx[i] == idx + 1) { taken = 1; break; }
+        if (!taken)
+        {
+            g_slotNameIdx[slot] = idx + 1;
+            if (g_customNameCount > 0) _snprintf(out, cap - 1, "%s", g_customNames[idx]);
+            else _snprintf(out, cap - 1, "bot_%s", g_botTags[idx]);
+            out[cap - 1] = 0;
+            return;
+        }
+    }
+    // pool exhausted (more live bots than names - practically impossible with 40 names): the
+    // classic numbered fallback, still contains "bot"
+    int n = ++g_testClientCounter;
+    _snprintf(out, cap - 1, "bot%d", n);
+    out[cap - 1] = 0;
+}
+
 // IS THIS SLOT REALLY FREE? "state == CS_FREE" alone was not enough: a human connecting is
 // handed the slot by SV_DirectConnect but keeps state 0 for a few frames (challenge, loading),
 // and the pump - scanning every frame - claimed that same slot in between. Two clients in one
@@ -163,40 +240,20 @@ volatile LONG g_mapEpoch = 0;        /* bumped by botcmd.c BotCmd_Reassert = the
 volatile LONG g_reclaimEpoch = 0;   /* bumped by the dispatcher on setarchive("botreclaim") = bots_init() runs on a new map: drop every slot */
 extern void BotCmd_StockGeneratorOff(void);   /* botcmd.c: force the stock testClients_* generator off */
 extern void BotCmd_ClearSlot(int num);        /* botcmd.c: forget a slot's script input */
+extern void GscAddTestClient(void);           /* botcmd.c re-asserts slot 331 too (hardening R3) */
 static volatile LONG g_returnSlot = -1;   // slot whose entity the next builtin call hands to GSC
 static volatile LONG g_botPendingClaim = -1;   // slot the builtin claimed; connect runs next frame
 static volatile LONG g_botQport = 27600;       // unique per bot (SV_DirectConnect dup check)
 
 
-// Bot keeper: a bot never sends packets, so nothing in the engine ever refreshes its
-// slot clocks (SV_CheckTimeouts would kick it). Refresh the timeouts for bot slots.
-// Runs on its own thread, only touching client struct fields (no detours, no VM).
-static DWORD WINAPI BotKeeperThread(LPVOID param)
-{
-    for (;;)
-    {
-        Sleep(50);
-        BYTE* clients = (BYTE*)SVS_CLIENTS;
-        int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
-        int now = *(int*)SVS_TIME;
-        for (int i = 0; i < maxc; i++)
-        {
-            if (!g_isBot[i]) continue;
-            BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-            int st = *(int*)cl;
-            if (st == 0 || st == 1) { g_isBot[i] = 0; continue; }   // dropped/zombie: forget it
-            *(int*)(cl + 0x2146C) = now;
-            *(int*)(cl + 0x21464) = now;
-            *(int*)(cl + 0x21468) = now;
-            // reliable command overflow fix (master131's ResetReliableCmd, offsets identical
-            // in 1.4.382 - FUN_004EB0B0: sendSeq +0x20E70, ackSeq +0x20E74, kick at diff 0x81):
-            // bots never ACK, so keep ackSeq == sendSeq -> pending reliable commands are
-            // discarded instead of accumulating to the overflow kick.
-            *(int*)(cl + 0x20E74) = *(int*)(cl + 0x20E70);
-        }
-    }
-    return 0;
-}
+// Bot keeper duty (hardening R3): a bot never sends packets, so nothing in the engine ever
+// refreshes its slot clocks (SV_CheckTimeouts would kick it) and never ACKs its reliable
+// commands (overflow kick at sendSeq-ackSeq >= 0x81).
+// The old BotKeeperThread did this from its OWN thread - unlocked writes into live client_t
+// fields racing the game thread, UB-adjacent (the commit history shows live crashes of exactly
+// this class). Every duty moved INTO CheckTimeoutsHook (botcmd.c), which already runs on the
+// game thread once per frame inside SV_Frame: clocks, ackSeq, zombie-slot forget. The keeper
+// thread is gone.
 
 // Passive ClientBegin hook: kept from v1. SV_DirectConnect itself calls SV_ClientBegin,
 // and the SV_BotUsercmd hook (botcmd.c) performs the deferred SV_ClientEnterWorld for
@@ -218,6 +275,8 @@ static const char* __cdecl ClientBeginHook(int clientNum, unsigned short seq)
 static void InstallClientBeginHook(void)
 {
     BYTE* fn = (BYTE*)SV_CLIENT_BEGIN;
+    static const BYTE EXPECT[] = { 0x81, 0xEC, 0x04, 0x04, 0x00, 0x00, 0x53, 0x55, 0x56, 0x57 };
+    if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("addtestclient: SV_ClientBegin prologue mismatch - hook NOT installed"); return; }
     static const int PROLOGUE = 10;   // 81 EC 04 04 00 00 | 53 55 56 57
     memcpy(g_clientBeginStub, fn, PROLOGUE);
     g_clientBeginStub[PROLOGUE] = 0xE9;
@@ -235,16 +294,9 @@ static void InstallClientBeginHook(void)
 // (protocol/checksum/statver) are filled by the engine's own functions, so the
 // values are always exactly what THIS exe expects. \steamid\-1 marks the bot
 // (lands at client+0x452B8, the xuid field).
-static void BuildUserinfo(char* dst, size_t cap, int n)
-{
-    _snprintf(dst, cap,
-        "\\name\\bot%d\\cl_guid\\00000000000000000000000000000000\\xuid\\%016I64x"
-        "\\rate\\25000\\snaps\\20\\cl_punkbuster\\0\\cl_anonymous\\0"
-        "\\weap\\1\\cl_allowdownload\\0\\sex\\male\\personality\\0\\purity\\0"
-        "\\cl_voice\\0\\team\\axis\\steamid\\-1\\bot\\1",
-        n, (unsigned long long)(0x110000100000000ULL + (unsigned)n));
-    dst[cap - 1] = 0;
-}
+// (BuildUserinfo removed: the userinfo is built inline in DoManualConnect, so the random
+// name and the slot name field are always identical)
+
 
 // SV_BotFrame prologue hook - the connect happens HERE: game thread, inside SV_Frame,
 // with no GSC VM frame active (SV_DirectConnect -> SV_ClientBegin -> GSC "begin" ->
@@ -270,6 +322,8 @@ static void DoManualConnect(int slot)
     int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
     BYTE* cl = clients + (size_t)slot * CLIENT_STRIDE;
     if (*(int*)(cl + CL_STATE) != 0) return;   // taken meanwhile
+    char botname[16];
+    PickBotName(slot, botname, sizeof(botname));
     int n = ++g_testClientCounter;
 
     // "stats already set" - the step the Steam AddTestClient addon does and we did not.
@@ -284,7 +338,17 @@ static void DoManualConnect(int slot)
     memset(cl + 0x44CB1, 0, 0x600);          // trailing block (ends right before the xuid)
 
     char userinfo[1024];
-    BuildUserinfo(userinfo, sizeof(userinfo), n);
+    {
+        // \name\bot_%s - random unique tag (hardening: the duplicate-bot1 fix). The userinfo is
+        // built here rather than by BuildUserinfo so the name and the slot name stay identical.
+        _snprintf(userinfo, sizeof(userinfo),
+            "\\name\\%s\\cl_guid\\00000000000000000000000000000000\\xuid\\%016I64x"
+            "\\rate\\25000\\snaps\\20\\cl_punkbuster\\0\\cl_anonymous\\0"
+            "\\weap\\1\\cl_allowdownload\\0\\sex\\male\\personality\\0\\purity\\0"
+            "\\cl_voice\\0\\team\\axis\\steamid\\-1\\bot\\1",
+            botname, (unsigned long long)(0x110000100000000ULL + (unsigned)n));
+        userinfo[sizeof(userinfo) - 1] = 0;
+    }
 
     // SV_GetUserinfo reads client+0x670 (the live userinfo string)
     memset(cl + 0x670, 0, 0x400);
@@ -313,7 +377,7 @@ static void DoManualConnect(int slot)
     memset(cl + 0x21428, 0, 0x10);
     // The engine's own copy at EnterWorld left the slot unnamed in sv status; write it here too so
     // the slot is named from the first frame (identical text, harmless if the engine rewrites it).
-    _snprintf((char*)(cl + 0x21428), 0x0F, "bot%d", n);
+    _snprintf((char*)(cl + 0x21428), 0x0F, "%s", botname);
     memset(cl + 0x41C94, 0, 0x40);                     // keep the netadr tail clean, no text in it
 
     // mirror the tail of SV_DirectConnect for a slot that never sent a packet:
@@ -330,7 +394,7 @@ static void DoManualConnect(int slot)
     g_isBot[slot] = 1;
     g_botNeedsEnter[slot] = 2;   // 2 = SV_ClientBegin pending, then 1 = EnterWorld pending
     g_returnSlot = slot;
-    Log("addtestclient: manual connect slot %d as bot%d -> state 3 (ClientBegin deferred)", slot, n);
+    Log("addtestclient: manual connect slot %d as '%s' (ClientBegin deferred)", slot, botname);
 }
 
 // Auto test clients: the dll itself connects the bots once the server is running frames (svs.time
@@ -371,6 +435,8 @@ static void __cdecl CalcPingsHook(void)
 void InstallCalcPingsHook(void)
 {
     BYTE* fn = (BYTE*)0x4EC1E0;   // 83 EC 40 | 53 | 33 DB (SUB ESP,0x40; PUSH EBX; XOR EBX,EBX)
+    static const BYTE EXPECT[] = { 0x83, 0xEC, 0x40, 0x53, 0x33, 0xDB };
+    if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("addtestclient: SV_CalcPings prologue mismatch - hook NOT installed"); return; }
     // PROLOGUE must be 6, not 8: the next instruction is a rel32 cmp dword [0x49EB68C],ebx which
     // cannot be copied into the stub (an 8-byte copy cuts it mid-encoding -> wild jump -> crash,
     // seen live: C0000005 from SV_Frame on the first frame).
@@ -446,7 +512,7 @@ void BotPump(void)
               {
                   if (!g_isBot[i]) continue;
                   BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
-                  BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0);
+                  BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0); BotReleaseName(i);
                   memset(cl, 0, CLIENT_STRIDE); dropped++;
               }
               Log("addtestclient: botreclaim: dropped %d stale bot slot(s) of the previous map -> reconnect", dropped);
@@ -520,7 +586,7 @@ void BotPump(void)
                   if (sess == SESSION_PLAYING) continue;             // ... the engine re-entered it: keep
                   BotCmd_ClearSlot(i);
                   InterlockedExchange(&g_botNeedsEnter[i], 0);
-                  InterlockedExchange(&g_isBot[i], 0);
+                  InterlockedExchange(&g_isBot[i], 0); BotReleaseName(i);
                   memset(cl, 0, CLIENT_STRIDE);                      // a fresh slot, like at startup
                   if (i < 32) staleLo &= ~(1L << i); else staleHi &= ~(1L << (i - 32));
                   Log("addtestclient: map reload: bot slot %d not playing after reload (sessionState %d) -> reclaimed for reconnect", i, sess);
@@ -553,7 +619,7 @@ void BotPump(void)
                     {
                         BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
                         Log("addtestclient: slot %d stuck in state %d for %d ms -> reclaimed", i, st, now - stuckAt[i]);
-                        BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0);
+                        BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0); BotReleaseName(i);
                         memset(cl, 0, CLIENT_STRIDE); stuckAt[i] = 0;
                     }
                 }
@@ -621,7 +687,7 @@ static void InstallBotFrameHook(void)
 
 // The builtin handler: void __cdecl (void). Claims a free slot; the connect itself is
 // deferred to the SV_BotFrame hook. Returns the new player's entity once it is active.
-static void __cdecl GscAddTestClient(void)
+void __cdecl GscAddTestClient(void)
 {
     // IMPORTANT: the engine/Tekno ALSO routes the server-frame init site (call site 0x49F613,
     // original target 0x47B700 = this table slot) through this handler - outside any GSC call
@@ -641,7 +707,7 @@ static void __cdecl GscAddTestClient(void)
     {
         if (!g_isBot[i]) continue;
         int st = *(int*)(clients + (size_t)i * CLIENT_STRIDE);
-        if (st == 0) { g_isBot[i] = 0; continue; }                 // dropped
+        if (st == 0) { g_isBot[i] = 0; BotReleaseName(i); continue; }   // dropped
         if (st == 3 || st == 1) { pending = i; continue; }         // waiting for the deferred EnterWorld
         liveBots++; if (firstBot < 0) firstBot = i;
     }
@@ -690,17 +756,16 @@ static void __cdecl GscAddTestClient(void)
 // Replace the stub in the builtin table once the engine has filled it.
 int InstallAddTestClientHook(void)
 {
+    // conditional write (hardening R2): the poll calls this ~once a second forever; a VirtualProtect
+    // + write of the same value every time is churn the engine's table-rebuild window does not need
     DWORD* slot = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_ADDTESTCLIENT * 4);
-    DWORD op; VirtualProtect(slot, 4, PAGE_READWRITE, &op);
-    *slot = (DWORD)(void*)GscAddTestClient;
-    VirtualProtect(slot, 4, op, &op);
-    { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
-    static LONG keeperStarted = 0;
-    if (InterlockedCompareExchange(&keeperStarted, 1, 0) == 0)
+    if (*slot != (DWORD)(void*)GscAddTestClient)
     {
-        CreateThread(NULL, 0, BotKeeperThread, NULL, 0, NULL);
-        Log("addtestclient: keeper thread started");
+        DWORD op; VirtualProtect(slot, 4, PAGE_READWRITE, &op);
+        *slot = (DWORD)(void*)GscAddTestClient;
+        VirtualProtect(slot, 4, op, &op);
     }
+    { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
     InstallBotFrameHook();   // per-frame pump host (SV_BotFrame ticks every frame; the load
                              // crash it showed earlier only happened with GSC pairs present)
     return (int)*slot;

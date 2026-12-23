@@ -9,6 +9,9 @@
 #include <fstream>
 #include <cstring>
 #include <cstdio>
+#include <memory>
+#include <unordered_set>
+#include <algorithm>
 
 #include "xsk/stdinc.hpp"
 #include "xsk/gsc/context.hpp"
@@ -25,10 +28,19 @@ static bool     g_ready = false;
 // include lookup, in order: <custom_scripts>/<name> (other custom .gsc sources live there),
 // then <custom_scripts>/stock/<tokenid>.gscbin, then <custom_scripts>/stock/<name>.gscbin.
 // The compiler asks for "<name>.gsc" first (load_include) and falls back to the .gscbin itself.
+// storage whose pointers were handed to the compiler; drained when the next compile starts
+static std::vector<std::shared_ptr<std::vector<xsk::u8>>> g_gscbinKeepAlive;
+
 static gsc::context::fs_callback make_fs_read(fs::path const& customDir, fs::path const& stockDir)
 {
-    return [&customDir, &stockDir](gsc::context const* ctx, std::string const& name) -> std::pair<gsc::buffer, std::vector<xsk::u8>>
+    // capture by VALUE + shared_ptr for the gscbin bytecode: the callback outlives this call
+    // (ctx->init keeps it) - the old [&] capture plus `new std::vector` leaked one vector per
+    // stock-include read and dangled if the caller's paths went out of scope (hardening R4).
+    auto dirs = std::make_shared<std::pair<fs::path, fs::path>>(customDir, stockDir);
+    return [dirs](gsc::context const* ctx, std::string const& name) -> std::pair<gsc::buffer, std::vector<xsk::u8>>
     {
+        auto const& customDir = dirs->first;
+        auto const& stockDir = dirs->second;
         auto const rel = fs::path{ name }.replace_extension("").generic_string();   // "maps/mp/_utility"
         std::vector<fs::path> candidates;
         candidates.push_back(customDir / fs::path{ rel + ".gsc" });
@@ -47,13 +59,17 @@ static gsc::context::fs_callback make_fs_read(fs::path const& customDir, fs::pat
         auto const ext = path.extension().string();
 
         if (ext == ".gsc" || ext == ".gsh")
-            return { gsc::buffer{}, data };
+            return { gsc::buffer{}, std::move(data) };
 
         gsc::asset s;
         s.deserialize(data);
         auto stk = xsk::utils::zlib::decompress(s.buffer, s.length);
-        auto* owned = new std::vector<xsk::u8>(std::move(s.bytecode));
-        return { { owned->data(), owned->size() }, stk };
+        auto owned = std::make_shared<std::vector<xsk::u8>>(std::move(s.bytecode));
+        gsc::buffer buf{ owned->data(), owned->size() };
+        // keep the storage alive as long as the compiler may hold the pointer; freed on the next
+        // HotSourceHash/HotCompile call (the context that used it is gone by then)
+        g_gscbinKeepAlive.push_back(std::move(owned));
+        return { buf, stk };
     };
 }
 
@@ -78,6 +94,113 @@ static gsc::iw5_pc::context* TokenCtx()
     static gsc::iw5_pc::context* ctx = nullptr;
     if (!ctx) ctx = new gsc::iw5_pc::context(gsc::instance::server, gsc::system::pc32);
     return ctx;
+}
+
+// ---- hardening R4: content digest of a source + its include closure ---------------------------
+// FNV-1a 64 over: a salt (bump on any compiler/loader change), then the source bytes, then for
+// every resolved #include/#inline: its resolved path + content bytes. Custom .gsc/.gsh includes
+// are recursed (visited set guards cycles); stock .gscbin includes hash path+size+mtime (their
+// content is constant per game install). Returns 0 when the closure cannot be resolved (the
+// compile will fail anyway, so there is nothing to cache).
+#define HOTCACHE_SALT "tekno-gsc-tool-1.6.2.364-iw5pc-loader-r4"
+static void HashBytes(unsigned long long& h, const void* p, size_t n)
+{
+    const unsigned char* b = (const unsigned char*)p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+}
+static void HashStr(unsigned long long& h, std::string const& s) { HashBytes(h, s.data(), s.size()); HashBytes(h, "\0", 1); }
+static bool ReadFileBytes(fs::path const& p, std::vector<char>& out)
+{
+    std::error_code ec;
+    auto sz = fs::file_size(p, ec); if (ec) return false;
+    std::ifstream f(p, std::ios::binary); if (!f) return false;
+    out.resize((size_t)sz);
+    f.read(out.data(), (std::streamsize)sz);
+    return (size_t)f.gcount() == (size_t)sz;
+}
+static int HashSourceTree(fs::path const& srcPath, fs::path const& customDir, fs::path const& stockDir,
+                          unsigned long long& h, std::unordered_set<std::string>& visited, int depth)
+{
+    if (depth > 12) return 0;
+    std::vector<char> data;
+    if (!ReadFileBytes(srcPath, data)) return 0;
+    HashStr(h, fs::path{ srcPath }.generic_string());
+    HashBytes(h, data.data(), data.size());
+    // scan #include / #inline lines (the preprocessor resolves them against custom\ then stock\)
+    std::string text(data.data(), data.size());
+    size_t pos = 0;
+    while ((pos = text.find('#', pos)) != std::string::npos)
+    {
+        pos++;
+        size_t lineEnd = text.find('\n', pos);
+        if (lineEnd == std::string::npos) lineEnd = text.size();
+        std::string line = text.substr(pos, lineEnd - pos);
+        pos = lineEnd;
+        size_t k = 0; while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) k++;
+        size_t w0 = k;
+        while (k < line.size() && (isalnum((unsigned char)line[k]) || line[k] == '_')) k++;
+        std::string word = line.substr(w0, k - w0);
+        if (word != "include" && word != "inline") continue;
+        while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) k++;
+        size_t p0 = k;
+        while (k < line.size() && (isalnum((unsigned char)line[k]) || line[k] == '_' || line[k] == '\\' || line[k] == '/' || line[k] == ':')) k++;
+        if (k == p0) continue;
+        std::string incPath = line.substr(p0, k - p0);
+        std::string rel = incPath;
+        std::replace(rel.begin(), rel.end(), '\\', '/');
+        std::string relKey = rel;
+        std::transform(relKey.begin(), relKey.end(), relKey.begin(), [](unsigned char c) { return (char)tolower(c); });
+        if (!visited.insert(relKey).second) continue;
+        // resolve exactly like make_fs_read: custom/rel.gsc, stock/<tokenid>.gscbin, stock/rel.gscbin, stock/rel.gsh
+        fs::path found;
+        std::vector<fs::path> cand;
+        cand.push_back(customDir / fs::path{ rel + ".gsc" });
+        try
+        {
+            auto id = TokenCtx()->token_id(rel);
+            if (id > 0) cand.push_back(stockDir / fs::path{ std::to_string(id) + ".gscbin" });
+        }
+        catch (...) {}
+        cand.push_back(stockDir / fs::path{ rel + ".gscbin" });
+        cand.push_back(stockDir / fs::path{ rel + ".gsh" });
+        for (auto const& c : cand) { std::error_code ec; if (fs::exists(c, ec)) { found = c; break; } }
+        if (found.empty()) return 0;   // unresolved include: compile will fail; hash cannot be trusted
+        std::error_code ec;
+        auto ext = found.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)tolower(c); });
+        if (ext == ".gsc" || ext == ".gsh")
+        {
+            if (!HashSourceTree(found, customDir, stockDir, h, visited, depth + 1)) return 0;
+        }
+        else
+        {
+            // stock gscbin: path + size + mtime (content is install-constant)
+            HashStr(h, found.generic_string());
+            auto sz = fs::file_size(found, ec); if (ec) return 0;
+            auto t = fs::last_write_time(found, ec); if (ec) return 0;
+            auto tcount = t.time_since_epoch().count();
+            HashBytes(h, &sz, sizeof(sz)); HashBytes(h, &tcount, sizeof(tcount));
+        }
+    }
+    return 1;
+}
+
+extern "C" int HotSourceHash(const char* gscPath, const char* workdir, unsigned long long* outHash)
+{
+    if (!gscPath || !workdir || !outHash) return 0;
+    try
+    {
+        fs::path stockDir{ workdir }, customDir = stockDir.parent_path();
+        // free the previous compile's include storage before a new walk/compile
+        g_gscbinKeepAlive.clear();
+        unsigned long long h = 1469598103934665603ULL;
+        HashStr(h, HOTCACHE_SALT);
+        std::unordered_set<std::string> visited;
+        if (!HashSourceTree(fs::path{ gscPath }, customDir, stockDir, h, visited, 0)) return 0;
+        *outHash = h;
+        return 1;
+    }
+    catch (...) { return 0; }
 }
 
 // The engine asks for stock scripts by their token id, passed as a decimal string ("987" =
@@ -106,6 +229,8 @@ extern "C" int HotCompile(const char* gscPath, const char* workdir, int noTokenS
 
     try
     {
+        // the previous compile's context (and its include storage) is gone by now
+        g_gscbinKeepAlive.clear();
         auto ctx = std::make_unique<gsc::iw5_pc::context>(gsc::instance::server, gsc::system::pc32);
         ctx->set_no_token_slots(noTokenSlots != 0);
         // workdir = <custom_scripts>/stock ; custom .gsc sources sit one level up

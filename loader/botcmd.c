@@ -19,10 +19,12 @@ static void InstallCheckTimeoutsHook(void);
 #define CLIENT_STRIDE 0x78688
 #define MAX_BOTS 64
 #define GSC_BUILTIN_TABLE 0x1BF84E4
+#define GSC_ID_ADDTESTCLIENT 331   // the real addtestclient builtin (addtestclient.c owns the handler)
 #define GSC_ID_SETRANK  364   // method, Tekno stub -> self setrank("botaction", ...)
 #define GSC_ID_SETARCHIVE 333   // function, Tekno stub -> setarchive("printconsole", s)
 static void __cdecl GscBotDispatch(void);
 #define GSC_METHOD_TABLE 0x1BF84E4   // methods live in the SAME table (A[363]=iprintlnbold handler proves it)
+extern void GscAddTestClient(void);   // addtestclient.c (non-static since hardening R3): slot 331 re-asserts with the others
 
 // --- VM API (Ghidra: FUN_004de1b0 / 004dd9a0 / 004dd930 / 004ddb70 / 004ddd10 -> 004a6750) ---
 typedef int  (__cdecl *Scr_GetNumParamFn)(void);
@@ -321,10 +323,10 @@ static LONG g_botFrameLogs = 0;
 static void __cdecl SvBotUsercmdBody(void* client)
 {
     if (InterlockedIncrement(&g_botFrameLogs) < 6) Log("botcmd: SV_BotUsercmd client=%p (slot %d, state %d)", client, (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE), ((BYTE*)client >= (BYTE*)SVS_CLIENTS && (BYTE*)client < (BYTE*)SVS_CLIENTS + 64 * CLIENT_STRIDE) ? *(int*)client : -999);
-    // The engine rebuilds the GSC builtin table on every FastFile (re)load, which wipes our two
-    // dispatcher slots; re-assert them every frame (two compares when nothing changed).
-    { DWORD* m = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */; DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
-      if (*m != (DWORD)(void*)GscBotDispatch || *f != (DWORD)(void*)GscBotDispatch) { extern void BotCmd_Reassert(void); BotCmd_Reassert(); } }
+    // The engine rebuilds the GSC builtin table on every FastFile (re)load, which wipes our three
+    // dispatcher slots; re-assert them every frame (three compares when nothing changed).
+    { DWORD* a = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_ADDTESTCLIENT * 4); DWORD* m = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */; DWORD* f = (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4);
+      if (*m != (DWORD)(void*)GscBotDispatch || *f != (DWORD)(void*)GscBotDispatch || *a != (DWORD)(void*)GscAddTestClient) { extern void BotCmd_Reassert(void); BotCmd_Reassert(); } }
     int num = (int)(((BYTE*)client - (BYTE*)SVS_CLIENTS) / CLIENT_STRIDE);
     if (num >= 0 && num < 64 && g_isBot[num])
     {
@@ -456,6 +458,8 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
 static void InstallExecUsercmdHook(void)
 {
     BYTE* fn = (BYTE*)SV_EXEC_USERCMD;
+    static const BYTE EXPECT[] = { 0x53, 0x8B, 0x5C, 0x24, 0x0C };
+    if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("botcmd: SV_ExecUsercmd prologue mismatch - hook NOT installed"); return; }
     static const int PROLOGUE = 5;   // 53 | 8B 5C 24 0C  (push ebx; mov ebx,[esp+0xC]) = exactly 5 bytes
     memcpy(g_execStub, fn, PROLOGUE);
     g_execStub[PROLOGUE] = 0xE9;
@@ -471,6 +475,8 @@ static void InstallExecUsercmdHook(void)
 static void InstallBotUsercmdHook(void)
 {
     BYTE* fn = (BYTE*)SV_BOT_USERCMD;
+    static const BYTE EXPECT[] = { 0x83, 0xEC, 0x2C, 0x83, 0xBF, 0x24, 0x14, 0x02, 0x00, 0x00 };
+    if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("botcmd: SV_BotUsercmd prologue mismatch - hook NOT installed"); return; }
     static const int PROLOGUE = 10;   // 83 EC 2C | 83 BF 24 14 02 00 00
     memcpy(g_stub, fn, PROLOGUE);
     g_stub[PROLOGUE] = 0xE9;
@@ -576,8 +582,10 @@ static void __cdecl GscBotDispatch(void)
     // other call is the stock setrank, which Tekno stubbed to a bare 'ret' anyway.
     if (np < 1) { Scr_AddUndefined(); return; }
     {
-        // VM value types (Ghidra FUN_004dd7b0 / FUN_004dd9a0): 1 = object/entity, 2 = string (returned
-        // by builtins), 6 = const/literal string (as pushed by OP_GetString). Ints are type 3.
+// VM value types (Ghidra FUN_004dd7b0 / FUN_004dd9a0, confirmed by the live type guards):
+// 1 = object/entity, 2 = string, 3 = int, 5 = float, 6 = int as returned by Scr_GetInt's own
+// check (0x4DE1C0 Scr_AddInt stores 6 - NOT "const string", the old comment here was wrong).
+// The SCR_GET_TYPE guards below are the authority; this comment just mirrors them.
         int t0 = SCR_GET_TYPE(0);
         if (np <= 0 || t0 != 2) { if (g_logCalls < 400) { g_logCalls++; Log("botcmd: non-string arg0 (type %d, np %d) -> stock stub", t0, np); } Scr_AddUndefined(); return; }
     }
@@ -673,6 +681,9 @@ static void __cdecl GscBotDispatch(void)
     }
     // not a bot slot: still one value for the caller (see above)
     Scr_AddUndefined();
+    // hardening R2: an unknown op must be VISIBLE (capped) - a silent fall-through hid a
+    // mis-typed script call for a whole debugging session once
+    { static LONG s_unk = 0; if (InterlockedIncrement(&s_unk) <= 10) Log("botcmd: op '%s' not handled (np %d) -> undefined", op, np); }
 }
 
 // Method-call builtins live in the SAME table (ids overlap the function range; the VM distinguishes
@@ -707,9 +718,10 @@ void BotCmd_Reassert(void)
 {
     static LONG g_slotsLogged = 0;
     DWORD op;
-    DWORD* targets[2] = { (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4) };
+    DWORD* targets[3] = { (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_ADDTESTCLIENT * 4), (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETRANK * 4)   /* A[364]: the REAL method slot (the old 0x1BD8BF8+0x826C*4 address was 0x710 bytes past it -> our dispatcher never ran) */, (DWORD*)(GSC_BUILTIN_TABLE + GSC_ID_SETARCHIVE * 4) };
+    void* ours[3] = { (void*)GscAddTestClient, (void*)GscBotDispatch, (void*)GscBotDispatch };
     int wiped = 0;
-    for (int k = 0; k < 2; k++) if (*targets[k] != (DWORD)(void*)GscBotDispatch) { VirtualProtect(targets[k], 4, PAGE_EXECUTE_READWRITE, &op); Log("botcmd: re-asserted slot %d (was %08X)", k, *targets[k]); *targets[k] = (DWORD)(void*)GscBotDispatch; VirtualProtect(targets[k], 4, op, &op); wiped = 1; }
+    for (int k = 0; k < 3; k++) if (*targets[k] != (DWORD)ours[k]) { VirtualProtect(targets[k], 4, PAGE_EXECUTE_READWRITE, &op); Log("botcmd: re-asserted slot %d (was %08X)", k, *targets[k]); *targets[k] = (DWORD)ours[k]; VirtualProtect(targets[k], 4, op, &op); wiped = 1; }
     // a wiped table means the engine loaded a FastFile: that is the map-reload signal the pump uses.
     // ONLY on a real re-assert: this runs every poll frame, bumping it unconditionally made the pump see a
     // "reload" every pass and sweep every not-yet-playing bot slot 8 s later (p3-decisive: 0 shots).
@@ -730,15 +742,38 @@ extern void BotPump(void);
 static void __cdecl CheckTimeoutsHook(void)
 {
     BotPump();   // deferred connect + EnterWorld for bot slots (game thread, outside any VM)
+    // Bot-keeper duty (hardening R3, game thread - the old BotKeeperThread did this from its own
+    // thread, racing the game thread with unlocked client_t writes):
+    //   - refresh the timeout clocks (bots never send packets, SV_CheckTimeouts would kick them)
+    //   - keep ackSeq == sendSeq (bots never ACK; reliable-cmd overflow kick at diff 0x81)
+    //   - forget dropped/zombie slots (state 0/1) INCLUDING their script input - today a reused
+    //     slot inherited a stale g_cmd (buttons held down forever)
     BYTE* clients = (BYTE*)SVS_CLIENTS; int maxc = *(int*)SVS_MAXCLIENTS; if (maxc > 64) maxc = 64;
     int now = *(int*)SVS_TIME;
     for (int i = 0; i < maxc; i++)
-        if (g_isBot[i]) { BYTE* cl = clients + (size_t)i * CLIENT_STRIDE; if (*(int*)cl != 0) { *(int*)(cl + 0x21464) = now; *(int*)(cl + 0x21468) = now; *(int*)(cl + 0x2146C) = now; *(int*)(cl + 0x21470) = 0; } }
+    {
+        if (!g_isBot[i]) continue;
+        BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+        int st = *(int*)cl;
+        if (st == 0 || st == 1)
+        {
+            BotCmd_ClearSlot(i); InterlockedExchange(&g_botNeedsEnter[i], 0); InterlockedExchange(&g_isBot[i], 0); extern void BotReleaseName(int); BotReleaseName(i);
+            continue;
+        }
+        *(int*)(cl + 0x21464) = now;
+        *(int*)(cl + 0x21468) = now;
+        *(int*)(cl + 0x2146C) = now;
+        *(int*)(cl + 0x21470) = 0;
+        *(int*)(cl + 0x20E74) = *(int*)(cl + 0x20E70);   // ackSeq = sendSeq (reliable overflow fix)
+    }
     ((CheckTimeoutsFn)g_ctStub)();
 }
 static void InstallCheckTimeoutsHook(void)
 {
-    BYTE* fn = (BYTE*)0x4EC300;   // 83 EC 08 | A1 60 D9 75 05   (SUB ESP,8; MOV EAX,[svs.time])
+    BYTE* fn = (BYTE*)0x4EC300;   // expected bytes verified against the live binary in BinaryGateVerify();
+                                  // check them here too so a late patch attempt can never copy garbage
+    static const BYTE EXPECT[] = { 0x83, 0xEC, 0x08, 0xA1, 0x60, 0xD9, 0x75, 0x05 };
+    if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("botcmd: SV_CheckTimeouts prologue mismatch - hook NOT installed"); return; }
     static const int PROLOGUE = 8;
     memcpy(g_ctStub, fn, PROLOGUE);
     g_ctStub[PROLOGUE] = 0xE9;

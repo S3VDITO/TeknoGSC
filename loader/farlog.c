@@ -30,6 +30,8 @@ static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
 void InstallFarLog(void)
 {
     BYTE* fn = (BYTE*)SCR_FARFN;
+    { static const BYTE EXPECT[] = { 0x83, 0xEC, 0x18, 0x56, 0x8B, 0x74, 0x24, 0x20 };
+      if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("farlog: SCR_FarFn prologue mismatch - hook NOT installed"); return; } }
     static const int PROLOGUE = 8;   // 83 EC 18 | 56 | 8B 74 24 20 | 57
     memcpy(g_stub, fn, PROLOGUE);
     g_stub[PROLOGUE] = 0xE9;

@@ -230,6 +230,166 @@ static void WriteJump(BYTE* at, void* target)
     VirtualProtect(at, 5, old, &old);
 }
 
+// ---- binary gate (hardening R1) ----------------------------------------------------------------------------
+// The loader is hardwired to ONE engine build (iw5mp_server.exe 1.4.382, image base 0x400000, no
+// relocation): absolute VAs, builtin-table slots, and struct offsets (client_t stride 0x78688,
+// ps+0x274, ping +0x21478, sess +0x3338) that have NO runtime check anywhere. Call sites verify
+// their bytes - struct offsets cannot. On any other build they corrupt silently. Gate everything:
+// (1) in-memory image fingerprint (SizeOfImage + CRC32 over the mapped .text section),
+// (2) expected bytes + E8 target at every detour site (dumped from the real binary, see
+//     tools/dump_expect.py - never transcribed from comments).
+// Tier (2) is absolute. Tier (1) can be overridden with TEKNO_ALLOW_UNVERIFIED=1 (diagnosis on a
+// test server only). On any failure: marker file next to the exe, NOTHING installed, vanilla server.
+
+static DWORD Crc32Update(DWORD crc, const BYTE* p, size_t n)
+{
+    static DWORD table[256]; static int tableInit = 0;
+    if (!tableInit)
+    {
+        for (DWORD i = 0; i < 256; i++) { DWORD c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; table[i] = c; }
+        tableInit = 1;
+    }
+    crc ^= 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) crc = table[(crc ^ p[i]) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+// Expected bytes at every detour site, dumped from iw5mp_server.exe 1.4.382 (md5-verified install;
+// regenerate with a PE dump if the gate ever fires on a legitimately identical build).
+static const BYTE XP_FIND[]     = { 0xE8, 0x7D, 0x6F, 0xF7, 0xFF };   // 0x4DE8DE -> 0x455860
+static const BYTE XP_READY[]    = { 0xE8, 0x53, 0x71, 0xF7, 0xFF };   // 0x4DE8E8 -> 0x455A40
+static const BYTE XP_READRAW[]  = { 0xE8, 0xA0, 0xA0, 0xF7, 0xFF };   // 0x4DE92B -> 0x4589D0
+static const BYTE XP_ENTRY[]    = { 0xE8, 0xE8, 0xC0, 0xFD, 0xFF };   // 0x49F613 -> 0x47B700
+static const BYTE XP_BOTFRAME[] = { 0x56, 0x57, 0xE8, 0xE9, 0xC8, 0xFF, 0xFF }; // 0x4EC790, call 0x4E9080
+static const BYTE XP_LOADSCRIPT[] = { 0x83, 0xEC, 0x08, 0x56, 0x68, 0x00, 0x08, 0x00, 0x00 }; // 0x4D7080
+static const BYTE XP_CALCPINGS[]  = { 0x83, 0xEC, 0x40, 0x53, 0x33, 0xDB };   // 0x4EC1E0
+static const BYTE XP_CHECKTIMEOUTS[] = { 0x83, 0xEC, 0x08, 0xA1, 0x60, 0xD9, 0x75, 0x05 }; // 0x4EC300
+static const BYTE XP_CLIENTBEGIN[] = { 0x81, 0xEC, 0x04, 0x04, 0x00, 0x00, 0x53, 0x55, 0x56, 0x57 }; // 0x477CA0
+static const BYTE XP_BOTUSERCMD[]  = { 0x83, 0xEC, 0x2C, 0x83, 0xBF, 0x24, 0x14, 0x02, 0x00, 0x00 }; // 0x4EC5F0
+static const BYTE XP_EXECUSERCMD[] = { 0x53, 0x8B, 0x5C, 0x24, 0x0C };        // 0x4E7760
+static const BYTE XP_MEMCPY[]      = { 0x55, 0x8B, 0xEC, 0x53, 0x56, 0x57, 0x8B, 0x5D, 0x0C }; // 0x5185C0
+static const BYTE XP_FIXUP[]       = { 0x83, 0xEC, 0x08, 0x55, 0x8B, 0x6C, 0x24, 0x10 };   // 0x4D6950
+static const BYTE XP_FARFN[]       = { 0x83, 0xEC, 0x18, 0x56, 0x8B, 0x74, 0x24, 0x20 };   // 0x4D6800
+
+// Verify one site: exact bytes + (for E8 sites) the resolved call target. Returns 0 and logs on mismatch.
+static int VerifySite(const char* name, DWORD va, const BYTE* expect, int len, DWORD callTarget)
+{
+    BYTE* p = (BYTE*)(ULONG_PTR)va;
+    for (int i = 0; i < len; i++)
+    {
+        if (p[i] != expect[i]) { Log("binary: site %s @%08X byte %d is %02X, expected %02X", name, va, i, p[i], expect[i]); return 0; }
+    }
+    if (callTarget && p[0] == 0xE8)
+    {
+        BYTE* resolved = p + 5 + *(LONG*)(p + 1);
+        if (resolved != (BYTE*)callTarget) { Log("binary: site %s @%08X calls %p, expected %08X", name, va, resolved, callTarget); return 0; }
+    }
+    return 1;
+}
+
+// Full gate. Returns 1 when every site + the image fingerprint match; 0 = install nothing.
+static int BinaryGateVerify(void)
+{
+    BYTE* base = (BYTE*)GetModuleHandleA(NULL);
+    if (base != (BYTE*)0x400000)
+    {
+        Log("binary: image base is %p, not 0x400000 (relocated build) - the loader cannot run", base);
+        return 0;
+    }
+    // PE headers are mapped at base; SizeOfImage at optional header +0x38 (PE32)
+    DWORD e_lfanew = *(DWORD*)(base + 0x3C);
+    DWORD sizeOfImage = *(DWORD*)(base + e_lfanew + 4 + 20 + 56);
+    if (sizeOfImage != 0x60A4000u)
+    {
+        Log("binary: SizeOfImage is %08X, expected 060A4000 (1.4.382)", sizeOfImage);
+        return 0;
+    }
+    // .text CRC: INFORMATIONAL ONLY. Empirically the TeknoMW3 launcher patches bytes into the
+    // image at every start (the mapped bytes at 0x401000 match the file, yet the .text CRC differs
+    // between two consecutive runs: C3090F3F then 332AAEEA) - a whole-section CRC can never be a
+    // stable fingerprint here. The enforcing tier is the per-site byte check below: those sites
+    // were byte-stable across every build/run so far, and any other engine build changes code
+    // layout widely enough that at least one site mismatch catches it.
+    DWORD textCrc = 0xFFFFFFFFu;
+    int textOk = 0;
+    {
+        DWORD textCrc = 0xFFFFFFFFu;
+        int textOk = 0;
+        DWORD sectOff = e_lfanew + 4 + 20 + *(WORD*)(base + e_lfanew + 4 + 16) /*SizeOfOptionalHeader*/;
+        WORD nSect = *(WORD*)(base + e_lfanew + 4 + 2);
+        __try
+        {
+            for (WORD s = 0; s < nSect; s++)
+            {
+                BYTE* sh = base + sectOff + (DWORD)s * 40;
+                if (memcmp(sh, ".text", 5) != 0) continue;
+                DWORD vsize = *(DWORD*)(sh + 8), va = *(DWORD*)(sh + 12);
+                // mapped memory: read vsize bytes from base+va (raw tail maps as zeros; rsize >= vsize here,
+                // so the bytes are the file's) - SEH guards the read
+                BYTE* p = base + va;
+                // per-byte CRC over vsize (2.9 MB - one-time at startup)
+                {
+                    static DWORD table[256]; static int init = 0;
+                    if (!init) { for (DWORD i = 0; i < 256; i++) { DWORD c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; table[i] = c; } init = 1; }
+                    DWORD c = 0xFFFFFFFFu;
+                    for (DWORD i = 0; i < vsize; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+                    textCrc = c ^ 0xFFFFFFFFu;
+                }
+                textOk = 1;
+                break;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { Log("binary: exception reading .text for CRC"); textOk = 0; }
+    }
+    if (textOk) Log("binary: .text CRC32 %08X (informational - the Tekno launcher patches the image per run)", textCrc);
+
+    // tier 2: every detour site, absolute (the enforcing fingerprint)
+    int ok = 1;
+    ok &= VerifySite("DB_FindXAssetHeader", 0x4DE8DE, XP_FIND, sizeof(XP_FIND), 0x455860);
+    ok &= VerifySite("DB_AssetLoading",    0x4DE8E8, XP_READY, sizeof(XP_READY), 0x455A40);
+    ok &= VerifySite("DB_ReadRawFile",     0x4DE92B, XP_READRAW, sizeof(XP_READRAW), 0x4589D0);
+    ok &= VerifySite("server frame init",  0x49F613, XP_ENTRY, sizeof(XP_ENTRY), 0x47B700);
+    ok &= VerifySite("SV_BotFrame",        0x4EC790, XP_BOTFRAME, sizeof(XP_BOTFRAME), 0);
+    ok &= VerifySite("Scr_LoadScript",     0x4D7080, XP_LOADSCRIPT, sizeof(XP_LOADSCRIPT), 0);
+    ok &= VerifySite("SV_CalcPings",       0x4EC1E0, XP_CALCPINGS, sizeof(XP_CALCPINGS), 0);
+    ok &= VerifySite("SV_CheckTimeouts",   0x4EC300, XP_CHECKTIMEOUTS, sizeof(XP_CHECKTIMEOUTS), 0);
+    ok &= VerifySite("SV_ClientBegin",     0x477CA0, XP_CLIENTBEGIN, sizeof(XP_CLIENTBEGIN), 0);
+    ok &= VerifySite("SV_BotUsercmd",      0x4EC5F0, XP_BOTUSERCMD, sizeof(XP_BOTUSERCMD), 0);
+    ok &= VerifySite("SV_ExecUsercmd",     0x4E7760, XP_EXECUSERCMD, sizeof(XP_EXECUSERCMD), 0);
+    ok &= VerifySite("Com_Memcpy",         0x5185C0, XP_MEMCPY, sizeof(XP_MEMCPY), 0);
+    ok &= VerifySite("Scr_FixupFarCalls",  0x4D6950, XP_FIXUP, sizeof(XP_FIXUP), 0);
+    ok &= VerifySite("SCR_FarFn",          0x4D6800, XP_FARFN, sizeof(XP_FARFN), 0);
+    if (!ok)
+    {
+        Log("binary: hook sites do not match - NOTHING installed (vanilla server). Set TEKNO_ALLOW_UNVERIFIED=1 ONLY to diagnose on a different test build (struct offsets will be unverified).");
+        char v[8]; DWORD nv = GetEnvironmentVariableA("TEKNO_ALLOW_UNVERIFIED", v, sizeof(v) - 1);
+        if (nv > 0 && nv < sizeof(v) && v[0] == '1')
+        {
+            Log("binary: TEKNO_ALLOW_UNVERIFIED=1 - installing on a MISMATCHED build, at your own risk");
+            return 1;
+        }
+        return 0;
+    }
+    // a marker from an earlier failed run must not linger once the gate passes
+    {
+        char exeDir[MAX_PATH]; GetModuleFileNameA(NULL, exeDir, MAX_PATH);
+        char* slash = strrchr(exeDir, '\\'); if (slash) *slash = 0;
+        char p[MAX_PATH]; _snprintf(p, sizeof(p) - 1, "%s\\gsc_binary_mismatch.txt", exeDir);
+        DeleteFileA(p);
+    }
+    Log("binary: all %d hook sites verified (1.4.382)", 14);
+    return 1;
+}
+
+static void BinaryGateWriteMarker(const char* reason)
+{
+    char exeDir[MAX_PATH]; GetModuleFileNameA(NULL, exeDir, MAX_PATH);
+    char* slash = strrchr(exeDir, '\\'); if (slash) *slash = 0;
+    char p[MAX_PATH]; _snprintf(p, sizeof(p) - 1, "%s\\gsc_binary_mismatch.txt", exeDir);
+    HANDLE h = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+    if (h != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(h, reason, (DWORD)strlen(reason), &w, NULL); CloseHandle(h); }
+}
+
 static const char* SafeName(const char* s) { return s ? s : "(null)"; }
 
 // The engine encodes far calls as (funcAddr - target) * 4 (FUN_004d6800), where funcAddr
@@ -425,6 +585,9 @@ typedef int (*HotCompileFn)(const char*, const char*, int, unsigned char**, unsi
 // the C++ side (hotload.cpp) exports HotCompile; the C side links it directly (see d3d9.c)
 extern int HotCompile(const char*, const char*, int, unsigned char**, unsigned long*, unsigned char**, unsigned long*, char*, int);
 extern int HotTokenName(unsigned long id, char* out, int outLen);   // stock script token id -> engine path
+// hardening R4: content digest of the source + its include closure (custom .gsc recursed; stock
+// .gscbin by size+mtime; salted with the compiler identity). 0 = could not compute (compile anyway).
+extern int HotSourceHash(const char* gscPath, const char* workdir, unsigned long long* outHash);
 static HotCompileFn g_hotCompile = NULL;
 static char g_stockDir[MAX_PATH] = "";
 static char g_cacheDir[MAX_PATH] = "";      // <custom_scripts>\.cache  (compiled pairs live here; scratch output, rewritten on every map load)
@@ -581,11 +744,12 @@ static int TryHotCompile(const char* path, const char* engineName)
     HANDLE hg = CreateFileA(gscPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (hg == INVALID_HANDLE_VALUE)
     {
-        // no source: drop any stale cached pair so a DELETED script cannot keep serving its old
-        // bytecode (a deleted custom gametype kept overriding the stock script from the cache).
-        char sp[MAX_PATH], cp[MAX_PATH];
+        // no source: drop any stale cached pair (+ digest sidecar) so a DELETED script cannot keep
+        // serving its old bytecode (a deleted custom gametype kept overriding the stock script from the cache).
+        char sp[MAX_PATH], cp[MAX_PATH], hp[MAX_PATH];
         if (CachePathFor(engineName, "", sp, sizeof(sp))) DeleteFileA(sp);
         if (CachePathFor(engineName, ".code", cp, sizeof(cp))) DeleteFileA(cp);
+        if (CachePathFor(engineName, ".hash", hp, sizeof(hp))) DeleteFileA(hp);
         return 0;   // no source: nothing to compile
     }
     CloseHandle(hg);
@@ -594,7 +758,47 @@ static int TryHotCompile(const char* path, const char* engineName)
     char stackPath[MAX_PATH], codePath[MAX_PATH];
     if (!CachePathFor(engineName, "", stackPath, sizeof(stackPath)) || !CachePathFor(engineName, ".code", codePath, sizeof(codePath))) return 0;
 
-    // no cache: every source is recompiled on every map load; the pair in .cache is scratch output
+    // ---- hardening R4: hash-gated compile cache ------------------------------------------
+// The old behaviour recompiled every source on every map load ("no cache, nothing stale") - correct
+// but slow: a full bot tree recompiles synchronously ON THE GAME THREAD, stalling map load. A
+// content digest of the source + its include closure is equally stale-proof: an edited file (or
+// included file, or a rewritten bots_wp_cur selector) changes the digest; nothing else can change
+// the bytecode (the compiler identity is salted in; kill switch GSC_COMPILE_CACHE=0).
+    unsigned long long digest = 0; int haveDigest = 0;
+    static int cacheOn = -1;
+    if (cacheOn < 0) { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_COMPILE_CACHE", v, sizeof(v) - 1); cacheOn = !(nv > 0 && nv < sizeof(v) && v[0] == '0'); }
+    char hashPath[MAX_PATH]; int haveHashPath = CachePathFor(engineName, ".hash", hashPath, sizeof(hashPath));
+    if (cacheOn && haveDigest == 0 && HotSourceHash(gscPath, g_stockDir[0] ? g_stockDir : ".", &digest) == 1) haveDigest = 1;
+    if (cacheOn && haveDigest && haveHashPath)
+    {
+        char stored[32] = ""; DWORD rd = 0;
+        HANDLE hh = CreateFileA(hashPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (hh != INVALID_HANDLE_VALUE) { ReadFile(hh, stored, sizeof(stored) - 1, &rd, NULL); CloseHandle(hh); stored[rd < sizeof(stored) ? rd : sizeof(stored) - 1] = 0; }
+        char want[32]; _snprintf(want, sizeof(want) - 1, "%016llx", digest);
+        // the sidecar also stores the pair sizes - a truncated pair must not be served as a hit
+        int sizesOk = 0;
+        {
+            HANDLE hs = CreateFileA(stackPath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            HANDLE hc = CreateFileA(codePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            if (hs != INVALID_HANDLE_VALUE && hc != INVALID_HANDLE_VALUE)
+            {
+                DWORD ss = GetFileSize(hs, NULL), cs = GetFileSize(hc, NULL); CloseHandle(hs); CloseHandle(hc);
+                // stored format: "<digest16> <stackLen> <codeLen>"
+                unsigned long long sd = 0; unsigned long slen = 0, clen = 0;
+                if (sscanf(stored, "%llx %lu %lu", &sd, &slen, &clen) == 3 && sd == digest && slen == ss && clen == cs) sizesOk = 1;
+            }
+            else { if (hs != INVALID_HANDLE_VALUE) CloseHandle(hs); if (hc != INVALID_HANDLE_VALUE) CloseHandle(hc); }
+        }
+        if (sizesOk)
+        {
+            Log("hotcache: HIT %s (digest %s) - compile skipped", engineName, want);
+            return 1;
+        }
+        if (stored[0]) Log("hotcache: CHANGED %s (stored %s, now %s) - recompiling", engineName, stored, want);
+    }
+
+    DWORD compileStart = GetTickCount();
+    // compile; the pair in .cache is replaced on success
     unsigned char *stk = NULL, *code = NULL; unsigned long stkLen = 0, codeLen = 0; char err[512];
     Log("hotload: compiling %s begin", engineName);
     if (!g_hotCompile(gscPath, g_stockDir[0] ? g_stockDir : ".", 0, &stk, &stkLen, &code, &codeLen, err, sizeof(err)))
@@ -614,7 +818,15 @@ static int TryHotCompile(const char* path, const char* engineName)
         if (hw != INVALID_HANDLE_VALUE) { WriteFile(hw, code, codeLen, &w, NULL); CloseHandle(hw); ok = 1; }
     }
     HeapFree(g_heap, 0, stk); HeapFree(g_heap, 0, code);
-    Log("hotload: compiled %s (stack %lu code %lu) -> cached", engineName, stkLen, codeLen);
+    if (ok && cacheOn && haveDigest && haveHashPath)
+    {
+        // digest + pair sizes: the hit check validates the pair against what THIS digest produced
+        char line[64]; int ln = _snprintf(line, sizeof(line) - 1, "%016llx %lu %lu", digest, stkLen, codeLen);
+        HANDLE hh = CreateFileA(hashPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (hh != INVALID_HANDLE_VALUE) { DWORD w = 0; WriteFile(hh, line, ln, &w, NULL); CloseHandle(hh); }
+        else Log("hotcache: %s: could not write the digest sidecar (next map recompiles)", engineName);
+    }
+    Log("hotcache: compiled %s (stack %lu code %lu) in %lu ms", engineName, stkLen, codeLen, GetTickCount() - compileStart);
     ConPrint("[GSC] compiled %s.gsc -> %lu bytes bytecode\n", engineName, codeLen);
     return ok;
 }

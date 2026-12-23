@@ -28,6 +28,8 @@ static int __cdecl FixupHook(int* codeptrFix, char flag)
 void InstallFixupFix(void)
 {
     BYTE* fn = (BYTE*)SCR_FIXUP;
+    { static const BYTE EXPECT[] = { 0x83, 0xEC, 0x08, 0x55, 0x8B, 0x6C, 0x24, 0x10 };
+      if (memcmp(fn, EXPECT, sizeof(EXPECT)) != 0) { Log("fixup: Scr_FixupFarCalls prologue mismatch - hook NOT installed"); return; } }
     static const int PROLOGUE = 8;   // 83 EC 08 | 55 | 8B 6C 24 10
     memcpy(g_stub, fn, PROLOGUE);
     g_stub[PROLOGUE] = 0xE9;

@@ -22,7 +22,9 @@ Works with the stock TeknoMW3 dedicated server (`iw5mp_server.exe` via `TeknoMW3
 1. Grab `TeknoGSC_vX.Y.Z.zip` from [Releases](https://github.com/S3VDITO/TeknoGSC/releases) (the `release-bots` package).
 2. Back up the game folder. Copy `d3d9.dll` next to `iw5mp_server.exe` (dedicated server only — never into the client), `custom_scripts/` and `main/*.dsr` into the game folder.
 3. `admin/Server.cfg`: `seta sv_maxclients 14` and **`seta bots_add 10`** — bots are **off by default**, this line switches them on. Every other dvar is optional: `admin/Server.cfg.bots-snippet.txt` lists them all (team, balancing, skill, streaks, chat, grenades, debug).
-4. Start with `Start-Dedicated-Server-Once.bat`. `gsc_hook.log` (next to the exe) shows the bots: `BOTS: waypoints mp_dome 209 nodes`, `BOTS: join bot1`, `BOTS: spawn`, `BOTS: fired`, `BOTS: ks bot6 missile steer`...
+4. Start with `Start-Dedicated-Server-Once.bat`. `gsc_hook.log` (next to the exe) shows the bots: `BOTS: waypoints mp_dome 209 nodes`, `BOTS: join bot_Vasily`, `BOTS: spawn`, `BOTS: fired`, `BOTS: ks bot_Oleg missile steer`...
+
+   Bots get **random unique nicknames** (`bot_Vasily`, `bot_Sputnik`, ...) - always containing the `bot` substring the script detector relies on, never duplicated among the live bots (a `custom_scripts/bot_names.txt` file, one name per line, overrides the built-in pool).
 
 Gametypes: `war`, `dm`, `dom`, `sd`, `koth` (hq), `sab`, `ctf` — pick one in `main/default.dspl` (`mp_dome,dom_default,1`). Maps: every stock and DLC map has waypoints. Map rotation works; bots rejoin on the next map. Change `bots_add` at any time from the console: raise it to add bots (one per second), lower it to kick the surplus.
 
@@ -46,7 +48,7 @@ Gametypes: `war`, `dm`, `dom`, `sd`, `koth` (hq), `sab`, `ctf` — pick one in `
 
 1. Put the **source** at `<game>\custom_scripts\<engine path>.gsc`, e.g. `custom_scripts/maps/mp/yourmod/thing.gsc`. The folder layout mirrors the engine's script paths. Only `.gsc` files live there.
 2. Start it from `custom_scripts/maps/mp/_tekno_entry.gsc`: add `thread maps\mp\yourmod\thing::thing_init();`
-3. Restart the server (or change the map). The first time the engine asks for the script, the loader compiles it. Edit the file and restart - **every source is recompiled on every map load** (no script cache, nothing stale can ever be served, a changed `#include` graph always takes effect).
+3. Restart the server (or change the map). The first time the engine asks for the script, the loader compiles it. Edit the file and restart - it is recompiled immediately. The loader keeps a **content-hash compile cache**: a source (and its whole `#include` closure) compiles only when its digest changes, so map loads are fast and *nothing stale can ever be served* - an edited file or include always changes the hash. Kill switch: `GSC_COMPILE_CACHE=0` recompiles every source on every map load, the old way.
 
 ```gsc
 // custom_scripts/maps/mp/yourmod/thing.gsc

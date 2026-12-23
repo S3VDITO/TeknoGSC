@@ -5,6 +5,39 @@
 #include <stdio.h>
 #include "hook_core.h"
 
+static void LogCrash(PEXCEPTION_POINTERS ep, const char* tag)
+{
+    CONTEXT* c = ep->ContextRecord;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    ULONG_PTR bad = ep->ExceptionRecord->NumberParameters >= 2 ? (ULONG_PTR)ep->ExceptionRecord->ExceptionInformation[1] : 0;
+    DWORD kind = ep->ExceptionRecord->NumberParameters >= 1 ? ep->ExceptionRecord->ExceptionInformation[0] : 9;
+    Log("%s code=0x%08X eip=0x%08X %s @0x%08X", tag, code, c->Eip,
+        kind == 0 ? "read" : kind == 1 ? "write" : kind == 8 ? "exec" : "?", (unsigned)bad);
+    Log("%s eax=0x%08X ecx=0x%08X edx=0x%08X ebx=0x%08X esp=0x%08X ebp=0x%08X esi=0x%08X edi=0x%08X",
+        tag, c->Eax, c->Ecx, c->Edx, c->Ebx, c->Esp, c->Ebp, c->Esi, c->Edi);
+
+    // walk the stack and print anything that looks like a code address (return addresses)
+    DWORD* sp = (DWORD*)c->Esp;
+    char line[512]; int n = 0;
+    for (int i = 0; i < 96 && (DWORD)sp + i * 4 < 0x001FFFFF; i++)
+    {
+        DWORD v = sp[i];
+        if (v >= 0x00401000 && v < 0x007C0000)
+        {
+            n += _snprintf(line + n, sizeof(line) - n - 1, "%s0x%08X", n ? " " : "", v);
+            if (n > 400) break;
+        }
+    }
+    Log("%s stack code addrs (innermost first): %s", tag, line);
+
+    // module of eip
+    HMODULE hm; char mod[MAX_PATH] = "?";
+    if (GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c->Eip, &hm) && hm)
+        GetModuleFileNameA(hm, mod, MAX_PATH);
+    Log("%s module: %s (eip offset 0x%X)", tag, mod, (unsigned)(c->Eip - (DWORD)hm));
+    if (g_log && g_log != INVALID_HANDLE_VALUE) FlushFileBuffers(g_log);
+}
+
 static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode;
@@ -23,33 +56,16 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
         if (g_log && g_log != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(g_log, so, n, &w, NULL); FlushFileBuffers(g_log); }
         TerminateProcess(GetCurrentProcess(), 2);
     }
-    ULONG_PTR bad = ep->ExceptionRecord->NumberParameters >= 2 ? (ULONG_PTR)ep->ExceptionRecord->ExceptionInformation[1] : 0;
-    DWORD kind = ep->ExceptionRecord->NumberParameters >= 1 ? ep->ExceptionRecord->ExceptionInformation[0] : 9;
-    Log("CRASH code=0x%08X eip=0x%08X %s @0x%08X", code, c->Eip,
-        kind == 0 ? "read" : kind == 1 ? "write" : kind == 8 ? "exec" : "?", (unsigned)bad);
-    Log("CRASH eax=0x%08X ecx=0x%08X edx=0x%08X ebx=0x%08X esp=0x%08X ebp=0x%08X esi=0x%08X edi=0x%08X",
-        c->Eax, c->Ecx, c->Edx, c->Ebx, c->Esp, c->Ebp, c->Esi, c->Edi);
-
-    // walk the stack and print anything that looks like a code address (return addresses)
-    DWORD* sp = (DWORD*)c->Esp;
-    char line[512]; int n = 0;
-    for (int i = 0; i < 96 && (DWORD)sp + i * 4 < 0x001FFFFF; i++)
+    LogCrash(ep, "CRASH");
+    // hardening R5: the VEH sees FIRST-chance exceptions - a TerminateProcess here preempts the
+    // engine's own SEH recovery paths (fastfile streaming). Default (kept): terminate, because an
+    // unhandled AV otherwise leaves the documented "alive but dead" zombie (log frozen, process
+    // up, no game). GSC_CRASH_CONTINUE=1 hands it back to the engine instead (diagnosis only).
+    if (GetEnvironmentVariableA("GSC_CRASH_CONTINUE", NULL, 0) > 0)
     {
-        DWORD v = sp[i];
-        if (v >= 0x00401000 && v < 0x007C0000)
-        {
-            n += _snprintf(line + n, sizeof(line) - n - 1, "%s0x%08X", n ? " " : "", v);
-            if (n > 400) break;
-        }
+        Log("CRASH: GSC_CRASH_CONTINUE=1 -> handing the exception back to the engine");
+        return EXCEPTION_CONTINUE_SEARCH;
     }
-    Log("CRASH stack code addrs (innermost first): %s", line);
-
-    // module of eip
-    HMODULE hm; char mod[MAX_PATH] = "?";
-    if (GetModuleHandleEx(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)c->Eip, &hm) && hm)
-        GetModuleFileNameA(hm, mod, MAX_PATH);
-    Log("CRASH module: %s (eip offset 0x%X)", mod, (unsigned)(c->Eip - (DWORD)hm));
-    if (g_log && g_log != INVALID_HANDLE_VALUE) FlushFileBuffers(g_log);
     TerminateProcess(GetCurrentProcess(), 1);
     return EXCEPTION_CONTINUE_SEARCH;
 }

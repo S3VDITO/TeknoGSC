@@ -29,31 +29,16 @@ extern void DumpStringList(void);
 extern void DumpStringListLate(void);
 extern void InstallConLog(void);
 extern void InstallStockDump(void);
-extern void InstallSlFnFix(void);
+extern void InstallFixupFix(void);
 extern void InstallFarLog(void);
 extern void InstallComErrorLog(void);
 extern void InstallScrErrorLog(void);
 extern void InstallSysErrorLog(void);
-extern void InstallNameToIdLog(void);
-extern void InstallReadScriptIdLog(void);
-extern void InstallReadFnIdLog(void);
-extern void InstallFixupFix(void);
-extern void InstallVmErrorLog(void);
-extern void InstallLongjmpLog(void);
-extern void DumpBuiltinTable(void);
+extern void InstallExitLog(void);
 extern void InstallCase3Log(void);
 extern void InstallCanonLog(void);
 extern void InstallStackDump(void);
-extern void InstallExitLog(void);
 extern void InstallSlFnLog(void);
-extern void InstallFarFnLog(void);
-extern void InstallFarFnLog(void);
-extern void InstallReqLog(void);
-extern void InstallReqLog2(void);
-extern void InstallErrLog(void);
-extern void ConLog_Enable(int on);
-extern void InstallSlFnLog(void);
-extern void InstallFarFnLog(void);
 extern void InstallFarFnLog(void);
 extern void InstallReqLog(void);
 extern void InstallReqLog2(void);
@@ -69,35 +54,27 @@ static HMODULE g_realD3d9 = NULL;
 
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
+    (void)param;
     LogStartWriter();   // the async log writer: started here, never from DllMain (see hook_core.h LogRaw)
-    for (int i = 0; i < 600; i++)   // up to ~60s after process start
+#ifndef TEKNO_NO_BOTS
+    // The engine fills the GSC builtin table during startup (FUN_004A2DA0), i.e. AFTER DllMain, and
+    // REBUILDS it on every FastFile load - at any minute of the server's life, not just the first
+    // ten. The old poll gave up after ~10 min (a later map load wiped slot 331 for good). Since
+    // every write is now conditional (only when the slot differs), polling forever at 5 s costs
+    // three compares per wake - and the per-frame SV_BotUsercmd check covers the gap (hardening R2).
+    int tight = 0;
+    for (;;)
     {
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
-        // The engine fills the GSC builtin table during startup (FUN_004A2DA0), i.e. AFTER
-        // DllMain; keep re-asserting our handler for a while in case the table is rebuilt.
-#ifndef TEKNO_NO_BOTS
-        // dev build: the bot machinery (test-client pump + GSC input dispatcher). The release
-        // build (TEKNO_NO_BOTS) is the plain GSC loader and never installs any of it.
-        if (m) { int r = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r); InstallBotCmd(); }
-        for (int k = 0; k < 50; k++) { Sleep(200); InstallAddTestClientHook(); InstallBotCmd(); }
-        // Keep-alive: the engine rebuilds the builtin table on every FastFile load, so re-assert
-        // our slots for ~10 min after start (the bot pump re-arms them too).
-        // DumpStringListLate / DumpBuiltinTable are one-off reverse-engineering aids for
-        // tools/pack_gsc.py and are OPT-IN (TEKNO_GSC_DUMP=1 in the server's environment):
-        // DumpStringListLate walks ids 1..0x7FFF through 0x4D7990, which REGISTERS a string for
-        // every unknown id -> ~32k index allocations in one go -> the script index pool (65536
-        // slots) overflows -> "MT_AllocIndex: failed allocation of -344 bytes" and the server
-        // dies ~25 s after start on every map, with or without infect (smoke p7 had it as -339).
-        int dump = GetEnvironmentVariableA("TEKNO_GSC_DUMP", NULL, 0) > 0;
-        for (int k = 0; k < 600; k++) { Sleep(1000); InstallAddTestClientHook(); if (dump && k == 25) DumpStringListLate(); if (dump && k == 3) DumpBuiltinTable(); }
-#else
-        // release (TEKNO_NO_BOTS): no bot hooks; the dumps are opt-in the same way
-        int dump = GetEnvironmentVariableA("TEKNO_GSC_DUMP", NULL, 0) > 0;
-        for (int k = 0; k < 30; k++) { Sleep(1000); if (dump && k == 25) DumpStringListLate(); if (dump && k == 3) DumpBuiltinTable(); }
-#endif
-        break;
-        Sleep(100);
+        if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); }
+        Sleep(tight < 10 ? 200 : 5000);   // tight first two seconds, then every 5 s forever
+        if (tight < 100000) tight++;
     }
+#else
+    // release (TEKNO_NO_BOTS): no bot hooks; just wait out the startup so the "TeknoMW3S.dll never
+    // appeared" note below is meaningful (the dll loads within the first seconds)
+    for (int k = 0; k < 30; k++) { Sleep(1000); if (GetModuleHandleA("TeknoMW3S.dll")) break; }
+#endif
     if (!GetModuleHandleA("TeknoMW3S.dll")) Log("tekno: TeknoMW3S.dll never appeared in this process");
     return 0;
 }
@@ -145,6 +122,18 @@ static void EarlyInstall(void)
     }
     g_log = CreateFileA(logPath, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
 
+    // ---- hardening R1: binary gate. The loader is hardwired to iw5mp_server.exe 1.4.382 (absolute
+    // VAs, builtin-table slots, struct offsets with no runtime check). On any other build: marker
+    // file + nothing installed (vanilla server). TEKNO_ALLOW_UNVERIFIED=1 overrides the CRC tier only.
+    if (!BinaryGateVerify())
+    {
+        BinaryGateWriteMarker("TeknoGSC: this iw5mp_server.exe does not match the verified 1.4.382 build "
+                              "(see gsc_hook.log). Hooks NOT installed - the server runs vanilla. "
+                              "Set TEKNO_ALLOW_UNVERIFIED=1 in the environment to override at your own risk.");
+        Log("early: hooks NOT installed (binary gate) - vanilla server");
+        return;
+    }
+
     // Install is defined in gsc_hook.c; to keep this proxy self-contained we
     // re-implement the (identical) two detours here.
     BYTE* base = (BYTE*)GetModuleHandleA(NULL);
@@ -191,7 +180,9 @@ static void EarlyInstall(void)
 #endif
     InstallExitLog();
     if (GetEnvironmentVariableA("GSC_HOOK_DUMP", NULL, 0) > 0) { InstallStockDump(); }
-    InstallMemDiag();   // TEMP: catch the bad memcpy
+    // hardening R5: the memcpy NULL-guard is a live-proven workaround (bot netchan) and stays on;
+    // its readable-scan is opt-in via TEKNO_MEMDIAG=1 (the VirtualQuery per copy costs frames)
+    InstallMemDiag();
     // GSC_ROT_FIX=0 in the environment puts HookFindAsset back on its pre-rotation behaviour (a script built on
     // an earlier map is answered with its bare header) - diagnosis only, see "map rotation" in hook_core.h.
     { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_ROT_FIX", v, sizeof(v) - 1); if (nv > 0 && nv < sizeof(v)) { v[nv] = 0; g_rotFix = atoi(v) != 0; } }
