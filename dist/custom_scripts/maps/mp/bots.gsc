@@ -814,7 +814,13 @@ bots_dowalk( goal, dist )
 
 	// initAStar
 	astar = maps\mp\bots_nav::AStarSearch( self getorigin(), goal, team, false );
-	current = astar.size - 1;
+	// the path lives in a reused per-bot buffer: the count is delivered separately (a GSC
+	// array size never shrinks, so size would include stale high-water slots)
+	if ( !isdefined( self.bots_astar_count ) )
+	{
+		self.bots_astar_count = 0;
+	}
+	current = self.bots_astar_count - 1;
 
 	if ( current >= 0 && team != undefined )
 	{
@@ -884,7 +890,7 @@ bots_cleanup_astar( astar, team )
 	self endon( "spawned_player" );
 	self waittill( "kill_goal" );
 
-	for ( i = astar.size - 1; i >= 0; i-- )
+	for ( i = self.bots_astar_count - 1; i >= 0; i-- )
 	{
 		if ( isdefined( astar[i] ) )
 		{

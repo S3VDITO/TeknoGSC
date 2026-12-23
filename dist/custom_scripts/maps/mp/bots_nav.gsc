@@ -230,8 +230,12 @@ RemoveWaypointUsage( wp, team )
 AStarSearch( start, goal, team, greedy_path )
 {
 	open = bw_NewHeap( ::ReverseHeapAStar ); // heap
-	openset = []; // set for quick lookup
-	closed = []; // set for quick lookup
+	// generation marker: per-waypoint _nav_* fields replace the old openset/closed string
+	// arrays (up to ~400 fresh array entries per search x every replan was the biggest leak).
+	level.bots_nav_gen = ( isdefined( level.bots_nav_gen ) ? level.bots_nav_gen + 1 : 1 );
+	gen = level.bots_nav_gen;
+	created = [];
+	cc = 0;
 
 	startWp = getNearestWaypoint( start );
 
@@ -273,7 +277,8 @@ AStarSearch( start, goal, team, greedy_path )
 
 	created = [];   // every struct this search allocated - freed before every return
 	node = bots_nav_getnode();
-	created[created.size] = node;
+	created[cc] = node;
+	cc++;
 	node.g = 0; // path dist so far
 	node.h = distancesquared( level.waypoints[startWp].origin, level.waypoints[goalWp].origin ); // herustic, distance to goal for path finding
 	node.f = node.h + node.g; // combine path dist and heru, use reverse heap to sort the priority queue by this attru
@@ -297,7 +302,13 @@ AStarSearch( start, goal, team, greedy_path )
 		// check if we made it to the goal
 		if ( bestNode.index == goalWp )
 		{
-			path = [];
+			// per-bot reusable buffer: a fresh array per search leaked a full path every replan
+			if ( !isdefined( self.bots_astar_buf ) )
+			{
+				self.bots_astar_buf = [];
+			}
+			path = self.bots_astar_buf;
+			pc = 0;
 
 			while ( isdefined( bestNode ) )
 			{
@@ -314,15 +325,18 @@ AStarSearch( start, goal, team, greedy_path )
 				}
 
 				// construct path
-				path[path.size] = bestNode.index;
+				path[pc] = bestNode.index;
+				pc++;
 
 				bestNode = bestNode.parent;
 			}
 
-			for ( ci = 0; ci < created.size; ci++ )
+			for ( ci = 0; ci < cc; ci++ )
 			{
 				bots_nav_freenode( created[ci] );
 			}
+
+			self.bots_astar_count = pc;
 
 			return path;
 		}
@@ -361,16 +375,16 @@ AStarSearch( start, goal, team, greedy_path )
 			newg = bestNode.g + distancesquared( wp.origin, childWp.origin ) * penalty; // bots on same team's path are more expensive
 
 			// check if this child is in open or close with a g value less than newg
-			inopen = isdefined( openset[childStr] );
+			inopen = ( childWp._nav_gen == gen && childWp._nav_open == 1 );
 
-			if ( inopen && openset[childStr].g <= newg )
+			if ( inopen && childWp._nav_node.g <= newg )
 			{
 				continue;
 			}
 
-			inclosed = isdefined( closed[childStr] );
+			inclosed = ( childWp._nav_gen == gen && childWp._nav_closed == 1 );
 
-			if ( inclosed && closed[childStr].g <= newg )
+			if ( inclosed && childWp._nav_node.g <= newg )
 			{
 				continue;
 			}
@@ -379,16 +393,17 @@ AStarSearch( start, goal, team, greedy_path )
 
 			if ( inopen )
 			{
-				node = openset[childStr];
+				node = childWp._nav_node;
 			}
 			else if ( inclosed )
 			{
-				node = closed[childStr];
+				node = childWp._nav_node;
 			}
 			else
 			{
 				node = bots_nav_getnode();
-			created[created.size] = node;
+				created[cc] = node;
+				cc++;
 			}
 
 			node.parent = bestNode;
@@ -400,22 +415,27 @@ AStarSearch( start, goal, team, greedy_path )
 			// check if in closed, remove it
 			if ( inclosed )
 			{
-				closed[childStr] = undefined;
+				childWp._nav_closed = 0;
 			}
 
 			// check if not in open, add it
 			if ( !inopen )
 			{
 				open HeapInsert( node );
-				openset[childStr] = node;
+				childWp._nav_gen = gen;
+				childWp._nav_node = node;
+				childWp._nav_open = 1;
 			}
 		}
 
 		// done with children, push onto closed
-		closed[bestNodeStr] = bestNode;
+		wp._nav_gen = gen;
+		wp._nav_node = bestNode;
+		wp._nav_open = 0;
+		wp._nav_closed = 1;
 	}
 
-	for ( ci = 0; ci < created.size; ci++ )
+	for ( ci = 0; ci < cc; ci++ )
 	{
 		bots_nav_freenode( created[ci] );
 	}
