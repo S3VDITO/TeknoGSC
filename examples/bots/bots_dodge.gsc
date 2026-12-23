@@ -20,6 +20,7 @@ bots_dodge_spawn()
 	slot = self getentitynumber();
 	setarchive( "botaction", slot, "-crouch" );
 	setarchive( "botaction", slot, "-gostand" );
+	setarchive( "botmovement", slot, 0, 0 );   // a burst that died mid-dodge leaves fwd/right held: the respawned bot would auto-run into a wall
 
 	self.bots_dodging = false;
 	self thread bots_dodge_watch();

@@ -609,8 +609,16 @@ void BotPump(void)
             int maxc = *(int*)SVS_MAXCLIENTS; if (maxc < 1 || maxc > 64) maxc = 18;
             int target = BotTargetCount(maxc);
             int liveBots = 0;   // every claimed slot that is not CS_FREE: connected, connecting, primed, zombie
+            int humans = 0;     // real players: seat taken, not one of ours
             for (int i = 0; i < maxc; i++)
-                if (g_isBot[i] && *(int*)(clients + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+            {
+                int st = *(int*)(clients + (size_t)i * CLIENT_STRIDE);
+                if (g_isBot[i] && st != 0) liveBots++;
+                if (!g_isBot[i] && st != 0) humans++;
+            }
+            // botfill: humans take the open seat - the bot count shrinks by the human count,
+            // and ONE seat always stays free for the next human (botfill drop below kicks)
+            if (humans > 0 && target > maxc - humans - 1) target = maxc - humans - 1;
             // A claimed slot that never reaches "playing" (after a map change one re-armed slot can sit in
             // CS_PRIMED for good) must not be treated as a free seat: the old count of state-5 slots saw
             // "9/10", connected an 11th bot, the script kicked the surplus, repeat - an endless
@@ -657,6 +665,31 @@ void BotPump(void)
                     Log("addtestclient: auto test client %d (live %d/%d, svs.time %d)", ++g_autoSpawned, liveBots + 1, target, now);
                     DoManualConnect(i);
                     break;
+                }
+            }
+            else if (liveBots > target)
+            {
+                // botfill (the humans-aware fill): a human took a seat -> drop ONE bot (the highest
+                // slot, deterministic), one per second. The drop is the PROVEN reclaim primitive
+                // (game thread, brute client_t reset) - deliberately NOT the GSC kick(entnum):
+                // a GSC kick inside the running VM killed the kicked bot's script threads mid-frame
+                // and corrupted the VM cursor (live: 0x4DECA6 crash on the first human join).
+                int kickSlot = -1;
+                for (int i = maxc - 1; i >= 0; i--)
+                {
+                    if (!g_isBot[i]) continue;
+                    BYTE* cl = clients + (size_t)i * CLIENT_STRIDE;
+                    if (*(int*)cl == 0) { continue; }   // already gone
+                    kickSlot = i;
+                    break;
+                }
+                if (kickSlot >= 0 && now - g_lastSpawnTime > 1000)
+                {
+                    BYTE* cl = clients + (size_t)kickSlot * CLIENT_STRIDE;
+                    g_lastSpawnTime = now;
+                    Log("addtestclient: botfill drop slot %d (live %d > target %d, humans on)", kickSlot, liveBots, target);
+                    BotCmd_ClearSlot(kickSlot); InterlockedExchange(&g_botNeedsEnter[kickSlot], 0); InterlockedExchange(&g_isBot[kickSlot], 0); BotReleaseName(kickSlot);
+                    memset(cl, 0, CLIENT_STRIDE);
                 }
             }
         }
