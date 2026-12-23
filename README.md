@@ -26,6 +26,11 @@ Works with the stock TeknoMW3 dedicated server (`iw5mp_server.exe` via `TeknoMW3
 
    Bots get **random unique nicknames** (`bot_Vasily`, `bot_Sputnik`, ...) - always containing the `bot` substring the script detector relies on, never duplicated among the live bots (a `custom_scripts/bot_names.txt` file, one name per line, overrides the built-in pool).
 
+### Botfill - the server is always full
+
+Set `seta bots_add 17` (or any number): the server keeps that many bots connected and **always leaves one seat open for humans**. When a real player joins, one bot is kicked (clean engine kick through `bots_manage`); when they leave, a fresh bot joins within a second (new random nickname). Implemented as a tiny watcher script (`maps/mp/botfill.gsc`, threaded from `_tekno_entry`) that translates the live human count into the `bots_add` dvar - both sides (the dll pump that connects and `bots_manage` that kicks the surplus) are the proven mechanisms, no new engine interaction.
+
+
 Gametypes: `war`, `dm`, `dom`, `sd`, `koth` (hq), `sab`, `ctf` — pick one in `main/default.dspl` (`mp_dome,dom_default,1`). Maps: every stock and DLC map has waypoints. Map rotation works; bots rejoin on the next map. Change `bots_add` at any time from the console: raise it to add bots (one per second), lower it to kick the surplus.
 
 **Bots are visible in the in-game server browser and count as players.** The Tekno client patch hides every browser row with ping `999` (the fake-client convention), so bots used to be subtracted from the player count. The loader hooks the engine's ping calculation (`SV_CalcPings`) and gives bots a real-looking ping (50), so the browser — and any LOOP0000 banner — counts them like humans. The in-game scoreboard (Tab) is a different code path and still shows 999.

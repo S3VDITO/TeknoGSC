@@ -114,7 +114,7 @@ static int BotTargetCount(int maxc)
     int n = 0;
     if (DvarFindVar(BOTS_ADD_DVAR)) n = ((DvarGetIntFn)0x51D370)(BOTS_ADD_DVAR);
     if (n < 0) n = 0;
-    int cap = maxc - 2; if (cap < 0) cap = 0;
+    int cap = maxc - 1; if (cap < 0) cap = 0;   // ONE seat reserved for humans; botfill.gsc translates the live human count into bots_add (join -> one bot leaves)
     return n > cap ? cap : n;
 }
 
