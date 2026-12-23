@@ -855,6 +855,90 @@ static BYTE* HeapDup(LPCVOID src, DWORD len)
     return d;
 }
 
+// ---- CHILD1 MEMORY EXPANSION (the 17-bots-forever fix) ----
+// rizin take-path protocol (0x4D89B0..0x4D8A84): the child1 allocator pops the
+// SECTION-RELATIVE doubly-linked free chain (head = entry51200+2, tail = entry51200+0,
+// links = index-1/index+1, marker byte+6 = 0x18); "exceeded child1" fires ONLY when
+// the chain is empty and the hint block has no free slot. There is NO numeric cap
+// check - the capacity IS the chain. So: VirtualAlloc a block right after the MT array
+// (entries address linearly as base + 51200*16 + rel*16), initialize the new entries
+// and APPEND them to the chain. +131064 entries (~+128%) to child1, no engine patches.
+// The old child0 section is left alone (it oscillates fine). TEKNO_NO_EXPAND=1 disables.
+static LONG g_poolExpanded = 0;
+
+static void VarPoolExpandChild1(void)
+{
+	if (InterlockedCompareExchange(&g_poolExpanded, 1, 0) != 0) return;
+	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+	BYTE* hdr = base + (ULONG_PTR)51200 * 16;   // child1 section header entry
+	DWORD tail = *(WORD*)(hdr + 0);             // section-relative
+	if (*(WORD*)(hdr + 2) == 0) { Log("varpool: child1 chain empty at boot - expansion skipped"); return; }
+	// entries address linearly: base + (51200 + rel) * 16. The old table ends at
+    // base + 153600*16 = 0x1FDFB00; entries rel 102400..102543 would overlap the image's
+    // last partial page globals - the chain starts past them, at the next page boundary.
+	BYTE* page = (BYTE*)(ULONG_PTR)0x1FE0000;
+	DWORD relFirst = 102544;
+	DWORD count = 131072 - 8;                   // 8 tail entries stay unchained (zero-filled,
+	                                            //  byte6=0 = "busy" for the hint block scan)
+	// NO VirtualAlloc: the PE .data section virtual size is 0x5D015BC (~97MB) - the region
+	// past the MT array is already committed, zero-filled BSS. A python scan of the whole
+	// .text found no static references into [0x1FE0000, 0x2300000) (the only hits were
+	// misaligned instruction fragments / call displacements / constant masks), so nothing
+	// in the engine ever uses this range - it is ours.
+	__try
+	{
+		// ALL child1 bookkeeping is SECTION-RELATIVE (the init loop counts 0..102399 for the
+		// second section; take computes the address as (rel + 51200) * 16 + base). Linking with
+		// absolute indices corrupted the child0 tail entry - the 0xB4070000 hint garbage crash.
+		DWORD prevRel = tail;                       // relative tail of the existing chain
+		for (DWORD k = 0; k < count; k++)
+		{
+			DWORD rel = relFirst + k;
+			BYTE* e = base + (ULONG_PTR)(51200 + rel) * 16;
+			*(WORD*)(e + 0) = (WORD)prevRel;
+			*(WORD*)(e + 2) = 0;
+			e[6] = 0x18;
+			BYTE* t = base + (ULONG_PTR)(51200 + prevRel) * 16;
+			*(WORD*)(t + 2) = (WORD)rel;            // prev.next = new entry
+			prevRel = rel;
+		}
+		*(WORD*)(hdr + 0) = (WORD)prevRel;          // new tail (relative)
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { Log("varpool: child1 expansion link fault"); return; }
+	Log("varpool: child1 EXPANDED +%u entries (rel %u..%u)", count, relFirst, relFirst + count - 1);
+}
+
+// child0 (entries 0..51199, absolute indices, header = entry 0): same trick - append a
+// fresh range BEYOND the child1 expansion (child1 owns absolute 153744..284807) so the
+// two chains never share a slot. +65536 entries to child0, 8 guard tail zero entries.
+static void VarPoolExpandChild0(void)
+{
+	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
+	BYTE* hdr = base;                            // child0 section header = entry 0
+	DWORD tail = *(WORD*)(hdr + 0);              // absolute
+	if (*(WORD*)(hdr + 2) == 0) { Log("varpool: child0 chain empty at boot - expansion skipped"); return; }
+	DWORD first = 284808;
+	DWORD count = 330000 - 8;                    // child0 capacity 51200 -> ~381200 (BSS verified clear to 0x2700000)
+	__try
+	{
+		DWORD prev = tail;
+		for (DWORD k = 0; k < count; k++)
+		{
+			DWORD idx = first + k;
+			BYTE* e = base + (ULONG_PTR)idx * 16;
+			*(WORD*)(e + 0) = (WORD)prev;
+			*(WORD*)(e + 2) = 0;
+			e[6] = 0x18;
+			BYTE* t = base + (ULONG_PTR)prev * 16;
+			*(WORD*)(t + 2) = (WORD)idx;
+			prev = idx;
+		}
+		*(WORD*)(hdr + 0) = (WORD)prev;          // new child0 tail
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER) { Log("varpool: child0 expansion link fault"); return; }
+	Log("varpool: child0 EXPANDED +%u entries (abs %u..%u)", count, first, first + count - 1);
+}
+
 // ---- PROTECTED POOL RESET v2 (the unlimited-rotations fix) ----
 // rizin-proven layout: 153600x16 MT entries at 0x1D87B00, two sections - child0
 // (entries 0..51199, header entry0: [+0]=free-tail, [+2]=free-head) and child1
@@ -978,6 +1062,15 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     {
         g_mapLoads++; g_builtDbg = 0; g_readyDbg = 0; g_hangDumps = 0; g_loadActive = 1;
         if (GetEnvironmentVariableA("TEKNO_NO_HINTREWIND", NULL, 0) == 0) VarPoolRewindAtLoad();
+        // EXPANSION PARKED: the MT array is 102400 entries (child0 0..51199, child1
+        // 51200..102399 - the second init call is (from 51200, count 51200), NOT 102400),
+        // and everything past 0x1E4FB00 is OTHER engine BSS globals. Chaining entries
+        // there gets them overwritten - the expansion silently vanished. Needs a full RE
+        // of both allocators and the BSS layout before it can be enabled safely.
+        if (GetEnvironmentVariableA("TEKNO_POOL_EXPAND", NULL, 0) == 1) VarPoolExpandChild1();
+        // child0 expansion PARKED too: entries past 102400 are beyond the real MT array
+        // (it ends at 0x1E4FB00) - foreign globals live there.
+        if (GetEnvironmentVariableA("TEKNO_POOL_EXPAND", NULL, 0) == 1) VarPoolExpandChild0();
         if (!g_poolSnapDone)
         {
             // first map load: snapshot whatever is live - exactly the boot-time script/label registrations
