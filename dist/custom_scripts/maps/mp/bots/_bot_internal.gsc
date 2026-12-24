@@ -1011,7 +1011,9 @@ watchC4Thrown( c4 )
 				continue;
 			}
 			
-			if ( ( level.teambased && self.team == player.team ) || player.sessionstate != "playing" || !maps\mp\bots\_bw_stock_local::isreallyalive(  player ) )
+			// hang7: an unset self.team (first-spawn window) made the team filter pass TEAMMATES -
+			// undefined == player.team is false, so mates got targeted on respawn
+			if ( ( level.teambased && ( !isdefined( self.team ) || self.team == player.team ) ) || player.sessionstate != "playing" || !maps\mp\bots\_bw_stock_local::isreallyalive(  player ) )
 			{
 				continue;
 			}
@@ -1802,7 +1804,9 @@ target_loop( obj_info )
 				continue;
 			}
 			
-			if ( ( level.teambased && self.team == player.team ) || player.sessionstate != "playing" || !maps\mp\bots\_bw_stock_local::isreallyalive(  player ) )
+			// hang7: an unset self.team (first-spawn window) made the team filter pass TEAMMATES -
+			// undefined == player.team is false, so mates got targeted on respawn
+			if ( ( level.teambased && ( !isdefined( self.team ) || self.team == player.team ) ) || player.sessionstate != "playing" || !maps\mp\bots\_bw_stock_local::isreallyalive(  player ) )
 			{
 				if ( self.bot.targets.size )
 				{
