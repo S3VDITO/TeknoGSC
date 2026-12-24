@@ -291,6 +291,13 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
 - РЕЗУЛЬТАТ (smoke/hang7-final): skill 7 + 10 ботов: ПЕРМАНЕНТНОГО висения НЕТ; ОДИН стоп ~25 с на старте раунда, затем ВСЕ 10 ботов входят/воюют/респавнятся (20 ClientBegin, 10 BRIDGE, 18 weapon selects, HB хартбит players=10).
 - server.cfg возвращён на bots_skill 1 (стабильный режим юзера). Диаг-гейты оставлены в коде (инертны без dvars): bots_diag_noinit, skip_bwinit/chat/menu/wp, skip_burst, skip_g1/g2, g5/g6/g7/g8, skip_team/diff/add/teamdiff + bw_hb_diag (хартбит 0.5с x200, печатает level.players.size).
 
+### ГЛАВНЫЙ ФАКТ СЕССИИ: noinit + 10 ботов = НОРМ ( evening #4)
+- Ключевой тест, который долго не делали: bots_diag_noinit=1 + bots_add 10 -> сервер РАБОТАЕТ, висения НЕТ (подтверждено юзером "норм").
+- => СТОП = ВЗАИМОДЕЙСТВИЕ ТРЕДОВ МОДА + БОТ-ЦЕПОЧЕК. Все прежние "чистые" бисект-прогоны были bots_add 0, все висящие - с ботами; выводы про "тройку team+diff+add" и "G2" - СОМНИТЕЛЬНЫ (конфаунд: G2-пары тестировались без ботов).
+- ПРЕДБУТ-фризы "Executing server config" = в hangrun.bat НЕ БЫЛО +start_map_rotate (сервер ждал команду) - ДОБАВЛЕНО, это не флейк Tekno.
+- След. шаг: G1+diff+add+bots 10 (минимальный боевой конфиг): если висит -> interaction в самих spawn-цепочках ботов -> тестировать bots_add 5 с полным инитом -> если чисто = wake-storm масштабируется с ботами -> стаггерить spawn-цепочки (разные spawn_time/джиттер на бота).
+- Рабочий конфиг юзера на сейчас: noinit + 10 ботов (стоят, не воюют).
+
 ### ДОБИТЫЕ ФИКСЫ + СТАТУС ЛАГОВ ( evening #3 конец)
 - БОТЫ ПОВОРАЧИВАЮТСЯ: do_botangles в _bw_adapter_tekno теперь вызывает НАТИВНЫЙ `self setplayerangles(angles)` (это engine method 0x82FB, рядом с setorigin 0x82F9 - юзер угадал). ucmd-байтовая запись из botcmd.c УДАЛЕНА (писала по неверным оффсетам -> дикие лаги). Прямые флоат-записи ps.view_angles из dll-помпы = СЛЕДУЮЩИЙ ШАГ (процедура: сервер жив + aim крутится -> %TEMP%/rmps.ps1 дважды с интервалом 4с -> diff ps_dump.txt -> 3 соседних float = view_angles; потом pump пишет флоаты, GSC setplayerangles убрать).
 - ЛАГИ: (1) главный = 25-сек стоп на prematch_done (team+diff+add, см. выше) - НЕ ПОЛНОСТЬЮ починен, стаггер смягчил; (2) спавн/респаун лаги - надо смотреть отдельно (подозрев: спавн-логика стока с трассами + волны потоков на spawned_player). manage-лупы teamBots/diffBots/addBots: 1.5с -> 3с (меньше коллизий пробуждений).

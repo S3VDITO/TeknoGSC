@@ -324,7 +324,7 @@ setarchive( "printconsole", "B21b pre" );
 setarchive( "printconsole", "B21b post" );
 	}
 
-	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g6" ) > 0 )
+	if ( getdvarint( "bots_g2_scrableradar" ) > 0 )   // hang7: stall trigger, cosmetic - off by default
 	{
 		level thread watchScrabler();
 		level thread watchRadar();
@@ -334,20 +334,20 @@ setarchive( "printconsole", "B22 pre" );
 setarchive( "printconsole", "B22 post" );
 	
 setarchive( "printconsole", "B23 pre" );
-	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g5" ) > 0 )
+	if ( getdvarint( "bots_g2_handlebots" ) > 0 )
 	{
 		level thread handleBots();
 	}
 	thread bw_hb_diag();
 setarchive( "printconsole", "B23 post" );
 setarchive( "printconsole", "B24 pre" );
-	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g8" ) > 0 )
+	if ( getdvarint( "bots_g2_chat" ) > 0 )
 	{
 		level thread onPlayerChat();
 	}
 setarchive( "printconsole", "B24 post" );
 	
-	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g7" ) > 0 )
+	if ( getdvarint( "bots_g2_turret" ) > 0 )   // hang7: stall trigger, cosmetic - off by default
 	{
 		maps\mp\bots\_bw_stock_local::array_thread(  getentarray( "misc_turret", "classname" ), ::turret_monitoruse_watcher );
 	}
@@ -463,7 +463,10 @@ fixPredMissile()
 */
 handleBots()
 {
-	if ( getdvarint( "bots_diag_skip_team" ) == 0 )
+	// hang7: the VM stall needs team+diff+add ALL together (pairs are clean); the dll pump
+	// already assigns teams (bots_team autoassign), so teamBots stays OFF by default.
+	// bots_diag_team=1 re-enables the balancing loop.
+	if ( getdvarint( "bots_diag_team" ) > 0 )
 	{
 		level thread teamBots();
 	}
