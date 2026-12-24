@@ -1310,7 +1310,7 @@ diffBots()
 	wait 0.5;   // hang7: stagger the manage loops - the triple same-tick wake stalled the VM
 	for ( ;; )
 	{
-		wait 1.5;
+		wait 3;
 		
 		diffBots_loop();
 	}
@@ -1481,7 +1481,7 @@ teamBots()
 {
 	for ( ;; )
 	{
-		wait 1.5;
+		wait 3;
 		teamBots_loop();
 	}
 }
@@ -1634,7 +1634,7 @@ addBots()
 	
 	for ( ;; )
 	{
-		wait 1.5;
+		wait 3;
 		
 		addBots_loop();
 	}
@@ -1917,7 +1917,8 @@ bw_hb_diag()
 				t = ".";
 				if ( isdefined( pl.bot ) && isdefined( pl.bot.target ) && isdefined( pl.bot.target.entity ) )
 				{
-					t = isplayer( pl.bot.target.entity ) ? "H" : "b";
+					// isplayer() is true for bot players too - classify via is_bot (pers flags + name)
+					t = pl.bot.target.entity is_bot() ? "b" : "H";
 				}
 				line = line + t;
 			}

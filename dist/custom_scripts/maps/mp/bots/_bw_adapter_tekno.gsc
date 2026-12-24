@@ -122,6 +122,9 @@ do_botremoteangles( pitch, yaw )
 
 do_botangles( angles )
 {
+	// hang7: the user's route - the engine's NATIVE setplayerangles method writes ps.view_angles
+	// directly; the setarchive path alone never turned the bots (ucmd angles were never applied).
+	self setplayerangles( angles );
 	setarchive( "botangles", self getentitynumber(), angles[ 0 ], angles[ 1 ], angles[ 2 ] );
 }
 
