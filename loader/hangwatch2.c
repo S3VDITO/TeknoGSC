@@ -94,6 +94,47 @@ static int H2SnapshotThread(HANDLE h, DWORD tid, char out[4][256])
     return nl;
 }
 
+// ---- script-variable pool probe (the parent/child0/child1 exhaustion at high bot counts) ----
+// parent pool: VA 0x1CFBB00, 8-byte entries, free marker 0x18 at +4 (allocator 0x4d8b50)
+// child pools: VA 0x1D87B00, 16-byte entries, free marker 0x18 at +6 (allocator 0x4d89b0),
+//              region0 = entries [0..0xC800), region1 = [0xC800..0x19000)
+// Uninitialized .data reads as 0 -> counted separately; last-nonzero index = init extent.
+static void H2PoolProbe(void)
+{
+    __try
+    {
+        // parent
+        {
+            const BYTE* base = (const BYTE*)(ULONG_PTR)0x01CFBB00;
+            DWORD used = 0, free = 0, zero = 0; DWORD lastNonZero = 0;
+            for (DWORD i = 0; i < 0x8C000 / 8; i++)
+            {
+                BYTE t = base[i * 8 + 4];
+                if (t == 0x18) free++;
+                else if (t == 0) zero++;
+                else { used++; lastNonZero = i; }
+            }
+            H2Line("pool parent: used=%lu free=%lu zero=%lu last-nonzero-entry=%lu (max 71680)", used, free, zero, lastNonZero);
+        }
+        // children
+        {
+            const BYTE* base = (const BYTE*)(ULONG_PTR)0x01D87B00;
+            DWORD used0 = 0, free0 = 0, used1 = 0, free1 = 0, lastNonZero = 0;
+            for (DWORD i = 0; i < 0x19000; i++)
+            {
+                BYTE t = base[i * 16 + 6];
+                if (t == 0x18) { if (i < 0xC800) free0++; else free1++; }
+                else { if (i < 0xC800) used0++; else used1++; if (t) lastNonZero = i; }
+            }
+            H2Line("pool child0: used=%lu free=%lu | child1: used=%lu free=%lu | last-nonzero-entry=%lu (caps 51200 each)", used0, free0, used1, free1, lastNonZero);
+        }
+        H2Line("pool counters: alloc-total=%lu free-total=%lu | hints c0=%lu c1=%lu",
+              *(volatile DWORD*)(ULONG_PTR)0x1F17B38, *(volatile DWORD*)(ULONG_PTR)0x1F17B3C,
+              *(volatile DWORD*)(ULONG_PTR)0x1F3BB60, *(volatile DWORD*)(ULONG_PTR)0x1F3BB68);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { H2Line("pool probe faulted"); }
+}
+
 static DWORD WINAPI HangWatch2Thread(LPVOID p)
 {
     (void)p;
@@ -103,11 +144,12 @@ static DWORD WINAPI HangWatch2Thread(LPVOID p)
     H2Line("hangwatch2: runtime freeze detector armed (poll 1000 ms, trigger %d ticks)", H2_FREEZE_TICKS);
     Log("hangwatch2: runtime freeze detector armed (dump file gsc_hook.hangdump.log)");
 
-    DWORD lastTime = 0, lastShown = 0; LONG silence = 0; int armed = 0;
+    DWORD lastTime = 0, lastShown = 0; LONG silence = 0; int armed = 0; int probeTick = 0;
     for (;;)
     {
         Sleep(1000);
         if (g_h2Dumps >= H2_MAX_DUMPS) return 0;
+        if (++probeTick >= 30) { probeTick = 0; H2PoolProbe(); }   // periodic pool usage, 30 s
         DWORD t = 0;
         __try { t = *(volatile DWORD*)(ULONG_PTR)H2_SVS_TIME; } __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
         if (g_loadActive) { silence = 0; continue; }   // map load has its own watchdog
