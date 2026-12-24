@@ -652,6 +652,171 @@ isstataward( var_0 )
     return maps\mp\bots\_bw_stock_local::getawardtype( var_0 ) == "stat";
 }
 
+// --- maps/mp/_entityheadicons::destroyiconsondeath ---
+destroyiconsondeath()
+{
+    self notify( "destroyIconsOnDeath" );
+    self endon( "destroyIconsOnDeath" );
+    self waittill( "death" );
+
+    foreach ( var_2, var_1 in self.entityheadicons )
+    {
+        if ( !isdefined( var_1 ) )
+            continue;
+
+        var_1 destroy();
+    }
+}
+
+// --- maps/mp/_entityheadicons::destroyonownerdisconnect ---
+destroyonownerdisconnect( var_0 )
+{
+    self endon( "death" );
+    var_0 waittill( "disconnect" );
+    self destroy();
+}
+
+// --- maps/mp/_entityheadicons::keeppositioned ---
+keeppositioned( var_0, var_1, var_2 )
+{
+    self endon( "death" );
+    var_0 endon( "death" );
+    var_0 endon( "disconnect" );
+    var_3 = var_0.origin;
+
+    for (;;)
+    {
+        if ( !isdefined( var_0 ) )
+            return;
+
+        if ( var_3 != var_0.origin )
+        {
+            var_3 = var_0.origin;
+            self.x = var_3[0] + var_1[0];
+            self.y = var_3[1] + var_1[1];
+            self.z = var_3[2] + var_1[2];
+        }
+
+        if ( var_2 > 0.05 )
+        {
+            self.alpha = 0.85;
+            self fadeovertime( var_2 );
+            self.alpha = 0;
+        }
+
+        wait(var_2);
+    }
+}
+
+// --- maps/mp/_entityheadicons::setheadicon ---
+setheadicon( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9, var_10 )
+{
+    if ( !isdefined( self.entityheadicons ) )
+        self.entityheadicons = [];
+
+    if ( !isdefined( var_5 ) )
+        var_5 = 1;
+
+    if ( !isdefined( var_6 ) )
+        var_6 = 0.05;
+
+    if ( !isdefined( var_7 ) )
+        var_7 = 1;
+
+    if ( !isdefined( var_8 ) )
+        var_8 = 1;
+
+    if ( !isdefined( var_9 ) )
+        var_9 = 0;
+
+    if ( !isdefined( var_10 ) )
+        var_10 = 1;
+
+    if ( !isplayer( var_0 ) && var_0 == "none" )
+    {
+        foreach ( var_13, var_12 in self.entityheadicons )
+        {
+            if ( isdefined( var_12 ) )
+                var_12 destroy();
+
+            self.entityheadicons[var_13] = undefined;
+        }
+    }
+    else
+    {
+        if ( isplayer( var_0 ) )
+        {
+            if ( isdefined( self.entityheadicons[var_0.guid] ) )
+            {
+                self.entityheadicons[var_0.guid] destroy();
+                self.entityheadicons[var_0.guid] = undefined;
+            }
+
+            if ( var_1 == "" )
+                return;
+
+            if ( isdefined( self.entityheadicons[var_0.team] ) )
+            {
+                self.entityheadicons[var_0.team] destroy();
+                self.entityheadicons[var_0.team] = undefined;
+            }
+
+            var_12 = newclienthudelem( var_0 );
+            self.entityheadicons[var_0.guid] = var_12;
+        }
+        else
+        {
+            if ( isdefined( self.entityheadicons[var_0] ) )
+            {
+                self.entityheadicons[var_0] destroy();
+                self.entityheadicons[var_0] = undefined;
+            }
+
+            if ( var_1 == "" )
+                return;
+
+            foreach ( var_13, var_15 in self.entityheadicons )
+            {
+                if ( var_13 == "axis" || var_13 == "allies" )
+                    continue;
+
+                var_16 = maps\mp\bots\_bw_stock_local::getplayerforguid( var_13 );
+
+                if ( var_16.team == var_0 )
+                {
+                    self.entityheadicons[var_13] destroy();
+                    self.entityheadicons[var_13] = undefined;
+                }
+            }
+
+            var_12 = newteamhudelem( var_0 );
+            self.entityheadicons[var_0] = var_12;
+        }
+
+        if ( !isdefined( var_3 ) || !isdefined( var_4 ) )
+        {
+            var_3 = 10;
+            var_4 = 10;
+        }
+
+        var_12.archived = var_5;
+        var_12.x = self.origin[0] + var_2[0];
+        var_12.y = self.origin[1] + var_2[1];
+        var_12.z = self.origin[2] + var_2[2];
+        var_12.alpha = 0.85;
+        var_12 setshader( var_1, var_3, var_4 );
+        var_12 setwaypoint( var_7, var_8, var_9, var_10 );
+        var_12 thread maps\mp\bots\_bw_stock_local::keeppositioned( self, var_2, var_6 );
+        thread maps\mp\bots\_bw_stock_local::destroyiconsondeath();
+
+        if ( isplayer( var_0 ) )
+            var_12 thread maps\mp\bots\_bw_stock_local::destroyonownerdisconnect( var_0 );
+
+        if ( isplayer( self ) )
+            var_12 thread maps\mp\bots\_bw_stock_local::destroyonownerdisconnect( self );
+    }
+}
+
 // --- maps/mp/_flashgrenades::isflashbanged ---
 isflashbanged()
 {
@@ -1138,6 +1303,20 @@ _hasperk( var_0 )
     return 0;
 }
 
+// --- maps/mp/_utility::_objective_delete ---
+_objective_delete( var_0 )
+{
+    objective_delete( var_0 );
+
+    if ( !isdefined( level.reclaimedreservedobjectives ) )
+    {
+        level.reclaimedreservedobjectives = [];
+        level.reclaimedreservedobjectives[0] = var_0;
+    }
+    else
+        level.reclaimedreservedobjectives[level.reclaimedreservedobjectives.size] = var_0;
+}
+
 // --- maps/mp/_utility::_setactionslot ---
 _setactionslot( var_0, var_1, var_2 )
 {
@@ -1400,6 +1579,18 @@ getotherteam( var_0 )
         return "axis";
     else if ( var_0 == "axis" )
         return "allies";
+}
+
+// --- maps/mp/_utility::getplayerforguid ---
+getplayerforguid( var_0 )
+{
+    foreach ( var_2 in level.players )
+    {
+        if ( var_2.guid == var_0 )
+            return var_2;
+    }
+
+    return undefined;
 }
 
 // --- maps/mp/_utility::getplayerstat ---
@@ -5359,17 +5550,6 @@ allowuse( var_0 )
     maps\mp\bots\_bw_stock_local::updatetrigger();
 }
 
-// --- maps/mp/gametypes/_gameobjects::attachusemodel ---
-attachusemodel()
-{
-    self endon( "death" );
-    self endon( "disconnect" );
-    self endon( "done_using" );
-    wait 1.3;
-    self attach( "prop_suitcase_bomb", "tag_inhand", 1 );
-    self.attachedusemodel = "prop_suitcase_bomb";
-}
-
 // --- maps/mp/gametypes/_gameobjects::caninteractwith ---
 caninteractwith( var_0, var_1 )
 {
@@ -5502,16 +5682,6 @@ createuseobject( var_0, var_1, var_2, var_3 )
     }
 
     return var_4;
-}
-
-// --- maps/mp/gametypes/_gameobjects::detachusemodels ---
-detachusemodels()
-{
-    if ( isdefined( self.attachedusemodel ) )
-    {
-        self detach( self.attachedusemodel, "tag_inhand" );
-        self.attachedusemodel = undefined;
-    }
 }
 
 // --- maps/mp/gametypes/_gameobjects::disableobject ---
@@ -5678,52 +5848,6 @@ ishome()
         return 0;
 
     return 1;
-}
-
-// --- maps/mp/gametypes/_gameobjects::personalusebar ---
-personalusebar( var_0 )
-{
-    self endon( "disconnect" );
-    var_1 = maps\mp\bots\_bw_stock_local::createprimaryprogressbar();
-    var_2 = maps\mp\bots\_bw_stock_local::createprimaryprogressbartext();
-    var_2 settext( var_0.usetext );
-    var_3 = -1;
-    var_4 = isdefined( level.hostmigrationtimer );
-
-    while ( maps\mp\bots\_bw_stock_local::isreallyalive( self ) && var_0.inuse && !level.gameended )
-    {
-        if ( var_3 != var_0.userate || var_4 != isdefined( level.hostmigrationtimer ) )
-        {
-            if ( var_0.curprogress > var_0.usetime )
-                var_0.curprogress = var_0.usetime;
-
-            var_5 = var_0.curprogress / var_0.usetime;
-            var_6 = 1000 / var_0.usetime * var_0.userate;
-
-            if ( isdefined( level.hostmigrationtimer ) )
-                var_6 = 0;
-
-            var_1 maps\mp\bots\_bw_stock_local::updatebar( var_5, var_6 );
-
-            if ( !var_0.userate )
-            {
-                var_1 maps\mp\bots\_bw_stock_local::hideelem();
-                var_2 maps\mp\bots\_bw_stock_local::hideelem();
-            }
-            else
-            {
-                var_1 maps\mp\bots\_bw_stock_local::showelem();
-                var_2 maps\mp\bots\_bw_stock_local::showelem();
-            }
-        }
-
-        var_3 = var_0.userate;
-        var_4 = isdefined( level.hostmigrationtimer );
-        wait 0.05;
-    }
-
-    var_1 maps\mp\bots\_bw_stock_local::destroyelem();
-    var_2 maps\mp\bots\_bw_stock_local::destroyelem();
 }
 
 // --- maps/mp/gametypes/_gameobjects::pickupobjectdelay ---
@@ -6046,20 +6170,6 @@ takeobject( var_0 )
         maps\mp\bots\_bw_stock_local::_enableweapon();
 }
 
-// --- maps/mp/gametypes/_gameobjects::takeuseweapon ---
-takeuseweapon( var_0 )
-{
-    self endon( "use_hold" );
-    self endon( "death" );
-    self endon( "disconnect" );
-    level endon( "game_ended" );
-
-    while ( self getcurrentweapon() == var_0 && !isdefined( self.throwinggrenade ) )
-        wait 0.05;
-
-    self takeweapon( var_0 );
-}
-
 // --- maps/mp/gametypes/_gameobjects::triggertouchthink ---
 triggertouchthink( var_0 )
 {
@@ -6371,128 +6481,6 @@ updateworldicons()
         maps\mp\bots\_bw_stock_local::updateworldicon( "friendly", 0 );
         maps\mp\bots\_bw_stock_local::updateworldicon( "enemy", 0 );
     }
-}
-
-// --- maps/mp/gametypes/_gameobjects::useholdthink ---
-useholdthink( var_0 )
-{
-    var_0 notify( "use_hold" );
-    var_0 playerlinkto( self.trigger );
-    var_0 playerlinkedoffsetenable();
-    var_0 clientclaimtrigger( self.trigger );
-    var_0.claimtrigger = self.trigger;
-    var_1 = self.useweapon;
-    var_2 = var_0 getcurrentweapon();
-
-    if ( isdefined( var_1 ) )
-    {
-        if ( var_2 == var_1 )
-            var_2 = var_0.lastnonuseweapon;
-
-        var_0.lastnonuseweapon = var_2;
-        var_0 maps\mp\bots\_bw_stock_local::_giveweapon( var_1 );
-        var_0 setweaponammostock( var_1, 0 );
-        var_0 setweaponammoclip( var_1, 0 );
-        var_0 switchtoweapon( var_1 );
-        var_0 thread maps\mp\bots\_bw_stock_local::attachusemodel();
-    }
-    else
-        var_0 maps\mp\bots\_bw_stock_local::_disableweapon();
-
-    self.curprogress = 0;
-    self.inuse = 1;
-    self.userate = 0;
-    var_0 thread maps\mp\bots\_bw_stock_local::personalusebar( self );
-    var_3 = maps\mp\bots\_bw_stock_local::useholdthinkloop( var_0, var_2 );
-
-    if ( isdefined( var_0 ) )
-    {
-        var_0 maps\mp\bots\_bw_stock_local::detachusemodels();
-        var_0 notify( "done_using" );
-    }
-
-    if ( isdefined( var_1 ) && isdefined( var_0 ) )
-        var_0 thread maps\mp\bots\_bw_stock_local::takeuseweapon( var_1 );
-
-    if ( isdefined( var_3 ) && var_3 )
-        return 1;
-
-    if ( isdefined( var_0 ) )
-    {
-        var_0.claimtrigger = undefined;
-
-        if ( isdefined( var_1 ) )
-        {
-            if ( var_2 != "none" )
-                var_0 switchtoweapon( var_2 );
-            else
-                var_0 takeweapon( var_1 );
-        }
-        else
-            var_0 maps\mp\bots\_bw_stock_local::_enableweapon();
-
-        var_0 unlink();
-
-        if ( !maps\mp\bots\_bw_stock_local::isreallyalive( var_0 ) )
-            var_0.killedinuse = 1;
-    }
-
-    self.inuse = 0;
-    self.trigger releaseclaimedtrigger();
-    return 0;
-}
-
-// --- maps/mp/gametypes/_gameobjects::useholdthinkloop ---
-useholdthinkloop( var_0, var_1 )
-{
-    level endon( "game_ended" );
-    self endon( "disabled" );
-    var_2 = self.useweapon;
-    var_3 = 1;
-    var_4 = 0;
-    var_5 = 1.5;
-
-    while ( maps\mp\bots\_bw_stock_local::isreallyalive( var_0 ) && var_0 istouching( self.trigger ) && var_0 usebuttonpressed() && !isdefined( var_0.throwinggrenade ) && !var_0 meleebuttonpressed() && self.curprogress < self.usetime && ( self.userate || var_3 ) && !( var_3 && var_4 > var_5 ) )
-    {
-        var_4 += 0.05;
-
-        if ( !isdefined( var_2 ) || var_0 getcurrentweapon() == var_2 )
-        {
-            self.curprogress += 50 * self.userate;
-            self.userate = 1 * var_0.objectivescaler;
-            var_3 = 0;
-        }
-        else
-            self.userate = 0;
-
-        if ( self.curprogress >= self.usetime )
-        {
-            self.inuse = 0;
-            var_0 clientreleasetrigger( self.trigger );
-            var_0.claimtrigger = undefined;
-
-            if ( isdefined( var_2 ) )
-            {
-                var_0 setweaponammostock( var_2, 1 );
-                var_0 setweaponammoclip( var_2, 1 );
-
-                if ( var_1 != "none" )
-                    var_0 switchtoweapon( var_1 );
-                else
-                    var_0 takeweapon( var_2 );
-            }
-            else
-                var_0 maps\mp\bots\_bw_stock_local::_enableweapon();
-
-            var_0 unlink();
-            return maps\mp\bots\_bw_stock_local::isreallyalive( var_0 );
-        }
-
-        wait 0.05;
-        maps\mp\bots\_bw_stock_local::waittillhostmigrationdone();
-    }
-
-    return 0;
 }
 
 // --- maps/mp/gametypes/_gameobjects::useobjectproxthink ---
@@ -10104,6 +10092,12 @@ lastminutesighttraces( var_0 )
     return 0;
 }
 
+// --- maps/mp/gametypes/_teams::getteamcratemodel ---
+getteamcratemodel( var_0 )
+{
+    return tablelookup( "mp/factionTable.csv", 0, game[var_0], 18 );
+}
+
 // --- maps/mp/gametypes/_teams::getteamvoiceprefix ---
 getteamvoiceprefix( var_0 )
 {
@@ -10171,6 +10165,56 @@ addmissiletosighttraces( var_0 )
     }
 
     level.missilesforsighttraces = var_1;
+}
+
+// --- maps/mp/gametypes/_weapons::bombsquadvisibilityupdater ---
+bombsquadvisibilityupdater( var_0, var_1 )
+{
+    self endon( "death" );
+
+    foreach ( var_3 in level.players )
+    {
+        if ( level.teambased )
+        {
+            if ( var_3.team == var_0 && var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_detectexplosive" ) )
+                self showtoplayer( var_3 );
+
+            continue;
+        }
+
+        if ( isdefined( var_1 ) && var_3 == var_1 )
+            continue;
+
+        if ( !var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_detectexplosive" ) )
+            continue;
+
+        self showtoplayer( var_3 );
+    }
+
+    for (;;)
+    {
+        level maps\mp\bots\_bw_stock_local::waittill_any( "joined_team", "player_spawned", "changed_kit", "update_bombsquad" );
+        self hide();
+
+        foreach ( var_3 in level.players )
+        {
+            if ( level.teambased )
+            {
+                if ( var_3.team == var_0 && var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_detectexplosive" ) )
+                    self showtoplayer( var_3 );
+
+                continue;
+            }
+
+            if ( isdefined( var_1 ) && var_3 == var_1 )
+                continue;
+
+            if ( !var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_detectexplosive" ) )
+                continue;
+
+            self showtoplayer( var_3 );
+        }
+    }
 }
 
 // --- maps/mp/gametypes/_weapons::isaltmodeweapon ---
@@ -10451,6 +10495,366 @@ staticeffect( var_0 )
     var_1 destroy();
 }
 
+// --- maps/mp/killstreaks/_airdrop::cratemodelplayerupdater ---
+cratemodelplayerupdater( var_0, var_1 )
+{
+    self endon( "death" );
+    self hide();
+
+    foreach ( var_3 in level.players )
+    {
+        if ( var_1 && isdefined( var_0 ) && var_3 != var_0 )
+            continue;
+
+        if ( !var_1 && isdefined( var_0 ) && var_3 == var_0 )
+            continue;
+
+        self showtoplayer( var_3 );
+    }
+
+    for (;;)
+    {
+        level waittill( "joined_team" );
+        self hide();
+
+        foreach ( var_3 in level.players )
+        {
+            if ( var_1 && isdefined( var_0 ) && var_3 != var_0 )
+                continue;
+
+            if ( !var_1 && isdefined( var_0 ) && var_3 == var_0 )
+                continue;
+
+            self showtoplayer( var_3 );
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::cratemodelteamupdater ---
+cratemodelteamupdater( var_0 )
+{
+    self endon( "death" );
+    self hide();
+
+    foreach ( var_2 in level.players )
+    {
+        if ( var_2.team == var_0 )
+            self showtoplayer( var_2 );
+    }
+
+    for (;;)
+    {
+        level waittill( "joined_team" );
+        self hide();
+
+        foreach ( var_2 in level.players )
+        {
+            if ( var_2.team == var_0 )
+                self showtoplayer( var_2 );
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateothercapturethink ---
+crateothercapturethink( var_0 )
+{
+    while ( isdefined( self ) )
+    {
+        self waittill( "trigger", var_1 );
+
+        if ( isdefined( self.owner ) && var_1 == self.owner )
+            continue;
+
+        if ( !maps\mp\bots\_bw_stock_local::validateopenconditions( var_1 ) )
+            continue;
+
+        var_1.iscapturingcrate = 1;
+        var_2 = maps\mp\bots\_bw_stock_local::createuseent();
+        var_3 = var_2 maps\mp\bots\_bw_stock_local::useholdthink( var_1, undefined, var_0 );
+
+        if ( isdefined( var_2 ) )
+            var_2 delete();
+
+        if ( !var_3 )
+        {
+            var_1.iscapturingcrate = 0;
+            continue;
+        }
+
+        var_1.iscapturingcrate = 0;
+        self notify( "captured", var_1 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateownercapturethink ---
+crateownercapturethink( var_0 )
+{
+    while ( isdefined( self ) )
+    {
+        self waittill( "trigger", var_1 );
+
+        if ( isdefined( self.owner ) && var_1 != self.owner )
+            continue;
+
+        if ( !maps\mp\bots\_bw_stock_local::validateopenconditions( var_1 ) )
+            continue;
+
+        var_1.iscapturingcrate = 1;
+
+        if ( !maps\mp\bots\_bw_stock_local::useholdthink( var_1, 500, var_0 ) )
+        {
+            var_1.iscapturingcrate = 0;
+            continue;
+        }
+
+        var_1.iscapturingcrate = 0;
+        self notify( "captured", var_1 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::cratesetupforuse ---
+cratesetupforuse( var_0, var_1, var_2 )
+{
+    self setcursorhint( "HINT_NOICON" );
+    self sethintstring( var_0 );
+    self makeusable();
+    self.mode = var_1;
+
+    if ( level.teambased || isdefined( self.owner ) )
+    {
+        var_3 = maps\mp\bots\_bw_stock_local::getnextobjid();
+        objective_add( var_3, "invisible", ( 0.0, 0.0, 0.0 ) );
+        objective_position( var_3, self.origin );
+        objective_state( var_3, "active" );
+        var_4 = "compass_objpoint_ammo_friendly";
+
+        if ( var_1 == "trap" )
+            var_4 = "compass_objpoint_trap_friendly";
+
+        objective_icon( var_3, var_4 );
+
+        if ( !level.teambased && isdefined( self.owner ) )
+            objective_playerteam( var_3, self.owner getentitynumber() );
+        else
+            objective_team( var_3, self.team );
+
+        self.objidfriendly = var_3;
+    }
+
+    var_3 = maps\mp\bots\_bw_stock_local::getnextobjid();
+    objective_add( var_3, "invisible", ( 0.0, 0.0, 0.0 ) );
+    objective_position( var_3, self.origin );
+    objective_state( var_3, "active" );
+    objective_icon( var_3, "compass_objpoint_ammo_enemy" );
+
+    if ( !level.teambased && isdefined( self.owner ) )
+        objective_playerenemyteam( var_3, self.owner getentitynumber() );
+    else
+        objective_team( var_3, level.otherteam[self.team] );
+
+    self.objidenemy = var_3;
+
+    if ( var_1 == "trap" )
+        thread maps\mp\bots\_bw_stock_local::crateuseteamupdater( maps\mp\bots\_bw_stock_local::getotherteam( self.team ) );
+    else
+    {
+        thread maps\mp\bots\_bw_stock_local::crateuseteamupdater();
+
+        if ( issubstr( self.cratetype, "juggernaut" ) )
+        {
+            foreach ( var_6 in level.players )
+            {
+                if ( var_6 maps\mp\bots\_bw_stock_local::isjuggernaut() )
+                    thread maps\mp\bots\_bw_stock_local::crateusepostjuggernautupdater( var_6 );
+            }
+        }
+
+        if ( level.teambased )
+            maps\mp\bots\_bw_stock_local::setheadicon( self.team, var_2, ( 0.0, 0.0, 24.0 ), 14, 14, undefined, undefined, undefined, undefined, undefined, 0 );
+        else if ( isdefined( self.owner ) )
+            maps\mp\bots\_bw_stock_local::setheadicon( self.owner, var_2, ( 0.0, 0.0, 24.0 ), 14, 14, undefined, undefined, undefined, undefined, undefined, 0 );
+    }
+
+    thread maps\mp\bots\_bw_stock_local::crateusejuggernautupdater();
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateteammodelupdater ---
+crateteammodelupdater()
+{
+    self endon( "death" );
+    self hide();
+
+    foreach ( var_1 in level.players )
+    {
+        if ( var_1.team != "spectator" )
+            self showtoplayer( var_1 );
+    }
+
+    for (;;)
+    {
+        level waittill( "joined_team" );
+        self hide();
+
+        foreach ( var_1 in level.players )
+        {
+            if ( var_1.team != "spectator" )
+                self showtoplayer( var_1 );
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateusejuggernautupdater ---
+crateusejuggernautupdater()
+{
+    if ( !issubstr( self.cratetype, "juggernaut" ) )
+        return;
+
+    self endon( "death" );
+    level endon( "game_ended" );
+
+    for (;;)
+    {
+        level waittill( "juggernaut_equipped", var_0 );
+        self disableplayeruse( var_0 );
+        thread maps\mp\bots\_bw_stock_local::crateusepostjuggernautupdater( var_0 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateusepostjuggernautupdater ---
+crateusepostjuggernautupdater( var_0 )
+{
+    self endon( "death" );
+    level endon( "game_ended" );
+    var_0 endon( "disconnect" );
+    var_0 waittill( "death" );
+    self enableplayeruse( var_0 );
+}
+
+// --- maps/mp/killstreaks/_airdrop::crateuseteamupdater ---
+crateuseteamupdater( var_0 )
+{
+    self endon( "death" );
+
+    for (;;)
+    {
+        maps\mp\bots\_bw_stock_local::setusablebyteam( var_0 );
+        level waittill( "joined_team" );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::createairdropcrate ---
+createairdropcrate( var_0, var_1, var_2, var_3 )
+{
+    var_4 = spawn( "script_model", var_3 );
+    var_4.curprogress = 0;
+    var_4.usetime = 0;
+    var_4.userate = 0;
+    var_4.team = self.team;
+
+    if ( isdefined( var_0 ) )
+        var_4.owner = var_0;
+    else
+        var_4.owner = undefined;
+
+    var_4.cratetype = var_2;
+    var_4.droptype = var_1;
+    var_4.targetname = "care_package";
+    var_4 setmodel( maps\mp\bots\_bw_stock_local::getteamcratemodel( var_4.team ) );
+    var_4 thread maps\mp\bots\_bw_stock_local::crateteammodelupdater();
+    var_5 = "com_plasticcase_friendly";
+
+    if ( var_2 == "airdrop_trap" )
+    {
+        var_5 = "com_plasticcase_trap_friendly";
+        var_4 thread maps\mp\bots\_bw_stock_local::trap_createbombsquadmodel();
+    }
+
+    var_4.friendlymodel = spawn( "script_model", var_3 );
+    var_4.friendlymodel setmodel( var_5 );
+    var_4.enemymodel = spawn( "script_model", var_3 );
+    var_4.enemymodel setmodel( "com_plasticcase_enemy" );
+    var_4.friendlymodel thread maps\mp\bots\_bw_stock_local::deleteonownerdeath( var_4 );
+
+    if ( level.teambased )
+        var_4.friendlymodel thread maps\mp\bots\_bw_stock_local::cratemodelteamupdater( var_4.team );
+    else
+        var_4.friendlymodel thread maps\mp\bots\_bw_stock_local::cratemodelplayerupdater( var_0, 1 );
+
+    var_4.enemymodel thread maps\mp\bots\_bw_stock_local::deleteonownerdeath( var_4 );
+
+    if ( level.teambased )
+        var_4.enemymodel thread maps\mp\bots\_bw_stock_local::cratemodelteamupdater( level.otherteam[var_4.team] );
+    else
+        var_4.enemymodel thread maps\mp\bots\_bw_stock_local::cratemodelplayerupdater( var_0, 0 );
+
+    var_4.inuse = 0;
+    var_4 clonebrushmodeltoscriptmodel( level.airdropcratecollision );
+    var_4.killcament = spawn( "script_model", var_4.origin + ( 0.0, 0.0, 300.0 ) );
+    var_4.killcament setscriptmoverkillcam( "explosive" );
+    var_4.killcament linkto( var_4 );
+    level.numdropcrates++;
+    var_4 thread maps\mp\bots\_bw_stock_local::dropcrateexistence();
+    return var_4;
+}
+
+// --- maps/mp/killstreaks/_airdrop::createuseent ---
+createuseent()
+{
+    var_0 = spawn( "script_origin", self.origin );
+    var_0.curprogress = 0;
+    var_0.usetime = 0;
+    var_0.userate = 3000;
+    var_0.inuse = 0;
+    var_0 thread maps\mp\bots\_bw_stock_local::deleteuseent( self );
+    return var_0;
+}
+
+// --- maps/mp/killstreaks/_airdrop::deletecrate ---
+deletecrate()
+{
+    if ( isdefined( self.objidfriendly ) )
+        maps\mp\bots\_bw_stock_local::_objective_delete( self.objidfriendly );
+
+    if ( isdefined( self.objidenemy ) )
+        maps\mp\bots\_bw_stock_local::_objective_delete( self.objidenemy );
+
+    if ( isdefined( self.bomb ) && isdefined( self.bomb.killcament ) )
+        self.bomb.killcament delete();
+
+    if ( isdefined( self.bomb ) )
+        self.bomb delete();
+
+    if ( isdefined( self.killcament ) )
+        self.killcament delete();
+
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::deleteonownerdeath ---
+deleteonownerdeath( var_0 )
+{
+    wait 0.25;
+    self linkto( var_0, "tag_origin", ( 0.0, 0.0, 0.0 ), ( 0.0, 0.0, 0.0 ) );
+    var_0 waittill( "death" );
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::deleteuseent ---
+deleteuseent( var_0 )
+{
+    self endon( "death" );
+    var_0 waittill( "death" );
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::dropcrateexistence ---
+dropcrateexistence()
+{
+    level endon( "game_ended" );
+    self waittill( "death" );
+    level.numdropcrates--;
+}
+
 // --- maps/mp/killstreaks/_airdrop::isairdropmarker ---
 isairdropmarker( var_0 )
 {
@@ -10468,6 +10872,164 @@ isairdropmarker( var_0 )
         default:
             return 0;
     }
+}
+
+// --- maps/mp/killstreaks/_airdrop::personalusebar ---
+personalusebar( var_0, var_1 )
+{
+    self endon( "disconnect" );
+    var_2 = maps\mp\bots\_bw_stock_local::createprimaryprogressbar( 0, 25 );
+    var_3 = maps\mp\bots\_bw_stock_local::createprimaryprogressbartext( 0, 25 );
+
+    if ( !isdefined( var_1 ) )
+        var_1 = &"MP_CAPTURING_CRATE";
+
+    var_3 settext( var_1 );
+    var_4 = -1;
+
+    while ( maps\mp\bots\_bw_stock_local::isreallyalive( self ) && isdefined( var_0 ) && var_0.inuse && !level.gameended )
+    {
+        if ( var_4 != var_0.userate )
+        {
+            if ( var_0.curprogress > var_0.usetime )
+                var_0.curprogress = var_0.usetime;
+
+            var_2 maps\mp\bots\_bw_stock_local::updatebar( var_0.curprogress / var_0.usetime, 1000 / var_0.usetime * var_0.userate );
+
+            if ( !var_0.userate )
+            {
+                var_2 maps\mp\bots\_bw_stock_local::hideelem();
+                var_3 maps\mp\bots\_bw_stock_local::hideelem();
+            }
+            else
+            {
+                var_2 maps\mp\bots\_bw_stock_local::showelem();
+                var_3 maps\mp\bots\_bw_stock_local::showelem();
+            }
+        }
+
+        var_4 = var_0.userate;
+        wait 0.05;
+    }
+
+    var_2 maps\mp\bots\_bw_stock_local::destroyelem();
+    var_3 maps\mp\bots\_bw_stock_local::destroyelem();
+}
+
+// --- maps/mp/killstreaks/_airdrop::setusablebyteam ---
+setusablebyteam( var_0 )
+{
+    foreach ( var_2 in level.players )
+    {
+        if ( issubstr( self.cratetype, "juggernaut" ) && var_2 maps\mp\bots\_bw_stock_local::isjuggernaut() )
+        {
+            self disableplayeruse( var_2 );
+            continue;
+        }
+
+        if ( !level.teambased && self.mode == "trap" )
+        {
+            if ( isdefined( self.owner ) && var_2 == self.owner )
+                self disableplayeruse( var_2 );
+            else
+                self enableplayeruse( var_2 );
+
+            continue;
+        }
+
+        if ( !isdefined( var_0 ) || var_0 == var_2.team )
+        {
+            self enableplayeruse( var_2 );
+            continue;
+        }
+
+        self disableplayeruse( var_2 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::trap_createbombsquadmodel ---
+trap_createbombsquadmodel()
+{
+    var_0 = spawn( "script_model", self.origin );
+    var_0.angles = self.angles;
+    var_0 hide();
+    var_1 = level.otherteam[self.team];
+    var_0 thread maps\mp\bots\_bw_stock_local::bombsquadvisibilityupdater( var_1, self.owner );
+    var_0 setmodel( "com_plasticcase_trap_bombsquad" );
+    var_0 linkto( self );
+    var_0 setcontents( 0 );
+    self waittill( "death" );
+    var_0 delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::useholdthink ---
+useholdthink( var_0, var_1, var_2 )
+{
+    var_0 playerlinkto( self );
+    var_0 playerlinkedoffsetenable();
+    var_0 maps\mp\bots\_bw_stock_local::_disableweapon();
+    self.curprogress = 0;
+    self.inuse = 1;
+    self.userate = 0;
+
+    if ( isdefined( var_1 ) )
+        self.usetime = var_1;
+    else
+        self.usetime = 3000;
+
+    var_0 thread maps\mp\bots\_bw_stock_local::personalusebar( self, var_2 );
+    var_3 = maps\mp\bots\_bw_stock_local::useholdthinkloop( var_0 );
+
+    if ( isalive( var_0 ) )
+    {
+        var_0 maps\mp\bots\_bw_stock_local::_enableweapon();
+        var_0 unlink();
+    }
+
+    if ( !isdefined( self ) )
+        return 0;
+
+    self.inuse = 0;
+    self.curprogress = 0;
+    return var_3;
+}
+
+// --- maps/mp/killstreaks/_airdrop::useholdthinkloop ---
+useholdthinkloop( var_0 )
+{
+    while ( !level.gameended && isdefined( self ) && maps\mp\bots\_bw_stock_local::isreallyalive( var_0 ) && var_0 usebuttonpressed() && self.curprogress < self.usetime )
+    {
+        self.curprogress += 50 * self.userate;
+
+        if ( isdefined( self.objectivescaler ) )
+            self.userate = 1 * self.objectivescaler;
+        else
+            self.userate = 1;
+
+        if ( self.curprogress >= self.usetime )
+            return maps\mp\bots\_bw_stock_local::isreallyalive( var_0 );
+
+        wait 0.05;
+    }
+
+    return 0;
+}
+
+// --- maps/mp/killstreaks/_airdrop::validateopenconditions ---
+validateopenconditions( var_0 )
+{
+    if ( ( self.cratetype == "airdrop_juggernaut_def" || self.cratetype == "airdrop_juggernaut" ) && var_0 maps\mp\bots\_bw_stock_local::isjuggernaut() )
+        return 0;
+
+    var_1 = var_0 getcurrentweapon();
+
+    if ( maps\mp\bots\_bw_stock_local::iskillstreakweapon( var_1 ) && !issubstr( var_1, "jugg_mp" ) )
+        return 0;
+
+    if ( isdefined( var_0.changingweapon ) && maps\mp\bots\_bw_stock_local::iskillstreakweapon( var_0.changingweapon ) && !issubstr( var_0.changingweapon, "jugg_mp" ) )
+        return 0;
+
+    return 1;
 }
 
 // --- maps/mp/killstreaks/_helicopter::exceededmaxlittlebirds ---

@@ -90,6 +90,14 @@ JUNK_PREFIXES = ("_unnamed/", "maps/_", "scripts/_")
 #   isingrindzone   - koth grind-zone check (war/dm never call it); false = conservative
 #   waittillhostmigrationdone / waitlong... - host migration never runs on our dedicated
 STUBS = {
+    "setdamagestate": """
+setdamagestate( var_0 )
+{
+    // TEKNO-STUB: vehicle damage-state engine method absent from the decompiled stock tree
+    // and the compiler tables; record the state for the health logic (no visual stages)
+    self.damagestate = var_0;
+}
+""",
     "isingrindzone": """
 isingrindzone()
 {
@@ -258,7 +266,13 @@ def main():
             if ref_script is None:
                 cands = INDEX.get(ref_name)
                 if not cands:
-                    if ref_name not in BUILTINS:
+                    if ref_name in STUBS and ref_name not in emitted:
+                        # engine methods absent from both the decompile and the builtin tables
+                        # (setdamagestate / waittillmatch): emit the stub right here - the
+                        # qualify pass below then binds every call site to it
+                        emitted[ref_name] = "teknostub"
+                        bodies.append(("teknostub", ref_name, STUBS[ref_name]))
+                    elif ref_name not in BUILTINS:
                         missing.append((script, ref_name))
                     continue
                 ref_script = sorted(cands, key=rank)[0]

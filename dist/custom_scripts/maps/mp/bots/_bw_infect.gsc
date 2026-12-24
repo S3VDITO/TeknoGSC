@@ -67,7 +67,13 @@ infx_init()
 	level.infx_orig_onspawnplayer = level.onspawnplayer;
 	level.onspawnplayer = ::infx_onspawnplayer;
 
-	setarchive( "printconsole", "INFECT: custom layer active (onspawnplayer wrapped)" );
+	// the kill ladder (InfectedServer port) rides the kill callback
+	level.infx_orig_onplayerkilled = level.onplayerkilled;
+	level.onplayerkilled = ::infx_onplayerkilled;
+
+	thread maps\mp\bots\_bw_infect_ks::infx_ks_init();
+
+	setarchive( "printconsole", "INFECT: custom layer active (onspawnplayer + onplayerkilled wrapped)" );
 }
 
 // ================================================================================================
@@ -88,10 +94,21 @@ infx_onspawnplayer()
 		self thread infx_fauxdead_clear();
 	}
 
+	// the InfectedServer spawn kits (zombie speed/hp/stinger OR the human start pack)
+	self thread maps\mp\bots\_bw_infect_ks::infx_spawn_team_kit();
+
 	if ( isdefined( self.pers["team"] ) && self.pers["team"] == "axis" )
 	{
 		self thread infx_zombie_noammo();
 	}
+}
+
+// stock infect signature: self = the victim, 10 callback args passthrough
+infx_onplayerkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 )
+{
+	[[ level.infx_orig_onplayerkilled ]]( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 );
+
+	maps\mp\bots\_bw_infect_ks::infx_ladder_onkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 );
 }
 
 infx_fauxdead_clear()
@@ -138,8 +155,9 @@ infx_zombie_noammo()
 			}
 
 			// flare_mp is the tactical-insertion perk marker, zeroing its ammo makes the TI
-			// unthrowable; knife/grenade are the zombie's actual weapons - leave them alone
-			if ( weap == "flare_mp" || issubstr( weap, "knife" ) || issubstr( weap, "grenade" ) )
+			// unthrowable; knife/grenade are the zombie's actual weapons; stinger_mp is the
+			// AA counterplay rocket - all of them keep their ammo
+			if ( weap == "flare_mp" || issubstr( weap, "knife" ) || issubstr( weap, "grenade" ) || issubstr( weap, "stinger" ) )
 			{
 				continue;
 			}

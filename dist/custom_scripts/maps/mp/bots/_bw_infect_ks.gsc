@@ -1,0 +1,718 @@
+// _bw_infect_ks.gsc - the InfectedServer gameplay port (github.com/S3VDITO/InfectedServer),
+// layered on top of _bw_infect (the level-field wrap of the stock infect gametype).
+//
+// The C# plugin delivered rewards through stock killstreak slots (SetPlayerData
+// killstreaksState) - that mechanism is the 0x4DECA6 crash class on this build (rejected
+// forever, verified twice). The GAMEPLAY is ported 1:1, the DELIVERY is native:
+//   - kill ladder on OWN counters (kills without dying, reset on death/conversion), for
+//     SURVIVORS only: 1 bomber crate run, 5 ammo crate, 9 vest (200 hp), 18 jugg
+//     (500/2000), 30 ac130 (the C# cannons-on-foot style)
+//   - zombie spawn: move speed 1.35, 65 hp, a random tactical-knife pistol (the melee
+//     prop, ammo zeroed), the throwing knife, the Tactical Insertion perk, one stinger
+//     rocket (native engine lock hits the stock aircraft)
+//   - human spawn: the C# start pack (random shotgun + FiveSeven xmags tactical)
+//   - anticamp watcher on juggs (7.5s / 384 units / RadiusDamage 100 or 20 by hp)
+// All stock reach-ins run through _bw_stock_local - zero far-calls. Builtins stay bare.
+// Rollback: remove the infx_ks_init thread from _tekno_entry.gsc.
+
+// ================================================================================================
+// init - threaded from _tekno_entry::start() (the one-shot guard bots_init_calls lives there)
+// ================================================================================================
+infx_ks_init()
+{
+	// the MIG-29 is not in the stock airstrike precache list - precache it during the load
+	// phase (the same phase the stock airstrike init precaches its own models in)
+	precachemodel( "vehicle_mig29_desert" );
+
+	setarchive( "printconsole", "INFECT KS: InfectedServer layer active (ladder 1/5/9/18/30)" );
+	level thread infx_ks_override_streakfuncs();
+}
+
+// the stock killstreak dispatcher table: re-route the helicopter handler to OUR bomber run
+// (the stock patrol gunship usehelicopter is NOT the InfectedServer gameplay and its
+// localized closure carried the ghost surface - the whole 91-function pull is gone).
+// Stock init threads async - wait for the table, then re-route.
+infx_ks_override_streakfuncs()
+{
+	while ( !isdefined( level.killstreakfuncs ) || !isdefined( level.killstreakfuncs[ "helicopter" ] ) )
+	{
+		wait 0.05;
+	}
+
+	level.killstreakfuncs[ "helicopter" ] = ::infx_ks_cobra_use;
+
+	setarchive( "printconsole", "INFECT KS: killstreakfuncs[helicopter] re-routed to the bomber crate run" );
+}
+
+// the stock dispatch shape: called ON the player with the weapon name
+infx_ks_cobra_use( var_0 )
+{
+	self thread infx_jet_craterun( self.origin );
+}
+
+// ================================================================================================
+// the spawn team kit - called from _bw_infect::infx_onspawnplayer after the stock spawn body
+// ================================================================================================
+infx_spawn_team_kit()
+{
+	if ( !isdefined( self.pers["team"] ) )
+	{
+		return;
+	}
+
+	if ( self.pers["team"] == "axis" )
+	{
+		// C# zombie: speed 1.35, 65 hp, one stinger rocket for AA counterplay
+		self setmovespeedscale( 1.35 );
+		self.maxhealth = 65;
+		self.health = 65;
+
+		// the zombie LOADOUT (v0.6.0 recipe): NO primary (a primary pistol is rejected by
+		// giveloadout = weaponless bot, bb963e9), a random pistol with the TACTICAL KNIFE as
+		// the secondary (the zombie melee), the throwing knife. Overwritten BEFORE the stock
+		// giveloadout applies - it reads pers[gamemodeLoadout] right after onspawnplayer.
+		pistols[ 0 ] = "iw5_p99";
+		pistols[ 1 ] = "iw5_usp45";
+		pistols[ 2 ] = "iw5_mp412";
+		pistols[ 3 ] = "iw5_fnfiveseven";
+
+		zload[ "loadoutPrimary" ] = "none";
+		zload[ "loadoutPrimaryAttachment" ] = "none";
+		zload[ "loadoutPrimaryAttachment2" ] = "none";
+		zload[ "loadoutPrimaryBuff" ] = "specialty_null";
+		zload[ "loadoutPrimaryCamo" ] = "none";
+		zload[ "loadoutPrimaryReticle" ] = "none";
+		zload[ "loadoutSecondary" ] = pistols[ randomint( pistols.size ) ];
+		zload[ "loadoutSecondaryAttachment" ] = "none";
+		zload[ "loadoutSecondaryAttachment2" ] = "tactical";
+		zload[ "loadoutSecondaryBuff" ] = "specialty_null";
+		zload[ "loadoutSecondaryCamo" ] = "none";
+		zload[ "loadoutSecondaryReticle" ] = "none";
+		zload[ "loadoutEquipment" ] = "throwingknife_mp";
+		zload[ "loadoutOffhand" ] = "none";
+		zload[ "loadoutPerk1" ] = "specialty_longersprint";
+		zload[ "loadoutPerk2" ] = "specialty_quickdraw";
+		zload[ "loadoutPerk3" ] = "specialty_null";
+		zload[ "loadoutDeathstreak" ] = "specialty_null";
+		zload[ "loadoutJuggernaut" ] = 0;
+		zload[ "loadoutStreakType" ] = "assault";
+		zload[ "loadoutKillstreak1" ] = "none";
+		zload[ "loadoutKillstreak2" ] = "none";
+		zload[ "loadoutKillstreak3" ] = "none";
+		self.pers[ "gamemodeLoadout" ] = zload;
+
+		self maps\mp\bots\_bw_stock_local::_giveweapon( "stinger_mp" );
+		self setweaponammostock( "stinger_mp", 1 );
+		self setweaponammoclip( "stinger_mp", 1 );
+
+		// the tactical insertion marker + the quickdraw PRO (unlock-proof giveperk, the
+		// loadout perk slot would hit the ranked isitemunlocked swap for test clients)
+		self thread infx_zombie_ti();
+	}
+	else
+	{
+		// C# HumanStartPack: take everything, random shotgun + FiveSeven xmags tactical
+		shotguns[ 0 ] = "iw5_spas12_mp";
+		shotguns[ 1 ] = "iw5_striker_mp";
+		shotguns[ 2 ] = "iw5_1887_mp";
+		shotguns[ 3 ] = "iw5_ksg_mp";
+		shotgun = shotguns[ randomint( shotguns.size ) ];
+
+		weapons = self getweaponslistall();
+
+		if ( isdefined( weapons ) )
+		{
+			for ( i = 0; i < weapons.size; i++ )
+			{
+				weap = weapons[ i ];
+
+				if ( !isdefined( weap ) || weap == "" || weap == "none" || weap == "flare_mp" )
+				{
+					continue;
+				}
+
+				self takeweapon( weap );
+			}
+		}
+
+		self maps\mp\bots\_bw_stock_local::_giveweapon( shotgun );
+		self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fnfiveseven_mp_xmags_tactical" );
+		self switchtoweapon( shotgun );
+	}
+}
+
+// the tactical insertion marker + quickdraw PRO post-spawn (v0.6.0 recipe): the stock TI
+// is a PERK (specialty_tacticalinsertion -> settacticalinsertion -> flare_mp offhand +
+// monitortiuse), respawn at the placed stick is stock _playerlogic (setspawnpoint)
+infx_zombie_ti()
+{
+	self endon( "disconnect" );
+
+	wait 0.5;
+
+	if ( !maps\mp\bots\_bw_stock_local::isreallyalive( self ) || !isdefined( self.team ) || self.team != "axis" )
+	{
+		return;
+	}
+
+	if ( !self maps\mp\bots\_bw_stock_local::_hasperk( "specialty_tacticalinsertion" ) )
+	{
+		maps\mp\bots\_bw_stock_local::giveperk( "specialty_tacticalinsertion", 0 );
+	}
+
+	if ( !self maps\mp\bots\_bw_stock_local::_hasperk( "_specialty_quickdraw" ) )
+	{
+		maps\mp\bots\_bw_stock_local::giveperk( "_specialty_quickdraw", 0 );
+	}
+}
+
+// ================================================================================================
+// ladder - called from _bw_infect::infx_onplayerkilled (self = the victim)
+// stock infect signature: (inflictor, attacker, damage, mod, weapon, dir, hitloc, o1, o2, o3)
+// ================================================================================================
+infx_ladder_onkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 )
+{
+	// reset the victim's streak: a death is a conversion here, both reset the ladder
+	self.infx_streak = 0;
+
+	// credit: allies attacker, non-allies victim, not suicide - SURVIVORS ONLY
+	if ( !isdefined( var_1 ) || !isplayer( var_1 ) || var_1 == self )
+	{
+		return;
+	}
+
+	if ( !isdefined( var_1.team ) || var_1.team != "allies" || !isdefined( self.team ) || self.team == "allies" )
+	{
+		return;
+	}
+
+	if ( !isdefined( var_1.infx_streak ) )
+	{
+		var_1.infx_streak = 0;
+	}
+
+	var_1.infx_streak++;
+	var_1 thread infx_ladder_check();
+}
+
+infx_ladder_check()
+{
+	self endon( "disconnect" );
+
+	// leave the death notify frame before any reward logic touches the player
+	wait 0.05;
+
+	streak = self.infx_streak;
+
+	if ( streak == 1 )
+	{
+		self thread infx_reward_bomber();
+	}
+	else if ( streak == 5 )
+	{
+		self thread infx_reward_ammocrate();
+	}
+	else if ( streak == 9 )
+	{
+		self thread infx_reward_vest();
+	}
+	else if ( streak == 18 )
+	{
+		self thread infx_reward_jugg();
+	}
+	else if ( streak == 30 )
+	{
+		self thread infx_reward_ac130();
+	}
+}
+
+// ================================================================================================
+// reward 1: the stock stealth-bomber crate run
+// ================================================================================================
+infx_reward_bomber()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned the bomber crate run (1)" );
+	self iprintlnbold( &"MP_KILLSTREAK_HELICOPTER_INBOUND" );
+	self thread infx_jet_craterun( self.origin );
+}
+
+// the stock callstrike path formulas (_airstrike.gsc 653-700), non-stealth numbers:
+// legs 24000 at 7000 units/s, the flight duration = distance / speed, and the plane is
+// EXACTLY over the target at duration * 0.5 (moveto interpolates linearly) - the crate
+// drop rides that instant, so it lands on the earner, never short.
+infx_jet_craterun( target )
+{
+	self endon( "disconnect" );
+
+	yaw = randomfloat( 360 );
+	heightent = getent( "airstrikeheight", "targetname" );
+
+	if ( isdefined( heightent ) )
+		airheight = heightent.origin[ 2 ];
+	else
+		airheight = 850;
+
+	halfdist = 24000;
+	speed = 7000;
+	fwd = anglestoforward( ( 0, yaw, 0 ) );
+	start = ( target[ 0 ] - fwd[ 0 ] * halfdist, target[ 1 ] - fwd[ 1 ] * halfdist, airheight );
+	end = ( target[ 0 ] + fwd[ 0 ] * halfdist, target[ 1 ] + fwd[ 1 ] * halfdist, airheight );
+	dist = length( start - end );
+	duration = dist / speed;
+
+	plane = spawnplane( self, "script_model", start, "compass_objpoint_b2_airstrike_friendly", "compass_objpoint_b2_airstrike_enemy" );
+
+	if ( !isdefined( plane ) )
+	{
+		return;
+	}
+
+	plane setmodel( "vehicle_mig29_desert" );
+	plane.angles = ( 0, yaw, 0 );
+	plane playloopsound( "veh_b2_dist_loop" );
+	plane thread infx_playplanefx();
+
+	// the crate RIDES the plane (the stock dropthecrate: linkto + show), then the unlink +
+	// physicslaunch at the exact-overhead instant is what wakes the engine physics - a
+	// freestanding physicslaunch never falls (verified live)
+	crate = maps\mp\bots\_bw_stock_local::createairdropcrate( self, "infect", "infect_ammo", start );
+	crate linkto( plane, "", ( 32, 0, 5 ), ( 0, 0, 0 ) );
+	crate.angles = ( 0, 0, 0 );
+	crate show();
+
+	plane moveto( end, duration, 0, 0 );
+
+	// the exact-overhead instant: unlink + launch with the stock random tumble
+	wait( duration * 0.5 );
+
+	if ( isdefined( plane ) )
+	{
+		plane playsound( "veh_mig29_sonic_boom" );
+	}
+
+	if ( !isdefined( crate ) )
+	{
+		return;
+	}
+
+	if ( isdefined( crate ) )
+	{
+		crate unlink();
+		crate physicslaunchserver( ( 0, 0, 0 ), ( randomint( 5 ), randomint( 5 ), randomint( 5 ) ) );
+		level thread infx_crate_capturewait( crate, self );
+	}
+
+	// the stock leaves the plane at 65% of the path (dobomberstrike)
+	wait( duration * 0.15 );
+
+	if ( isdefined( plane ) )
+	{
+		plane stoploopsound();
+		plane delete();
+	}
+}
+
+// the stock physicswaiter + the usable setup + the capture thinks + the content apply
+// (physics_finished -> cratesetupforuse -> the owner 500ms / others 3s capture -> our
+// AmmoBox to the capturer -> deletecrate)
+infx_crate_capturewait( crate, owner )
+{
+	crate endon( "death" );
+
+	crate waittill( "physics_finished" );
+
+	if ( !isdefined( crate ) )
+	{
+		return;
+	}
+
+	setarchive( "printconsole", "INFECT KS: ammo crate LANDED at " + int( crate.origin[ 0 ] ) + "," + int( crate.origin[ 1 ] ) );
+
+	crate thread maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Scavenger Pro Ammo", "all", "compass_objpoint_ammo_friendly" );
+	crate thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
+	crate thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
+
+	// a 60s lifetime cap (bots cannot hold use - an uncapturable pile would grow)
+	level thread infx_crate_timeout( crate );
+
+	crate waittill( "captured", captor );
+
+	if ( isdefined( captor ) )
+	{
+		captor playlocalsound( "ammo_crate_use" );
+		captor thread maps\mp\bots\_bw_infect_ks::infx_ammo_box();
+	}
+
+	crate maps\mp\bots\_bw_stock_local::deletecrate();
+}
+
+// the stock playplanefx (_airstrike.gsc): afterburners on the engines, contrails on the
+// wingtips - the level.fx_* fields are loaded by the stock killstreak init that runs here
+infx_playplanefx()
+{
+	self endon( "death" );
+
+	wait 0.5;
+	playfxontag( level.fx_airstrike_afterburner, self, "tag_engine_right" );
+
+	wait 0.5;
+	playfxontag( level.fx_airstrike_afterburner, self, "tag_engine_left" );
+
+	wait 0.5;
+	playfxontag( level.fx_airstrike_contrail, self, "tag_right_wingtip" );
+	playfxontag( level.fx_airstrike_contrail, self, "tag_left_wingtip" );
+}
+
+infx_air_height()
+{
+	mark = getent( "airstrikeheight", "targetname" );
+
+	if ( isdefined( mark ) )
+	{
+		return mark.origin[ 2 ];
+	}
+
+	return 850;
+}
+
+// ================================================================================================
+// reward 5: the ammo crate (the C# assault care package shape: owner capture applies a
+// random stock assault loadout through the class applicator; bots get it instantly)
+// ================================================================================================
+infx_reward_ammocrate()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned ammo crate (5)" );
+	self iprintlnbold( "^2Ammo Crate inbound" );
+
+	// bots cannot hold the use button: their reward applies instantly
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		self infx_apply_crate_loadout();
+		return;
+	}
+
+	crate = spawn( "script_model", self.origin + ( 0, 0, 600 ) );
+	crate setmodel( "com_plasticcase_friendly" );
+	crate physicslaunchserver( ( 0, 0, 0 ), ( 0, 0, 0 ) );
+	setarchive( "printconsole", "INFECT KS: ammo crate FALLING at " + int( crate.origin[ 0 ] ) + "," + int( crate.origin[ 1 ] ) );
+
+	// landing watch: origin stable for 1s (or a 10s cap)
+	prev = crate.origin;
+	stable = 0;
+
+	for ( i = 0; i < 40; i++ )
+	{
+		wait 0.25;
+
+		if ( !isdefined( crate ) )
+		{
+			return;
+		}
+
+		if ( distancesquared( crate.origin, prev ) < 25 )
+		{
+			stable++;
+
+			if ( stable >= 4 )
+			{
+				break;
+			}
+		}
+		else
+		{
+			stable = 0;
+		}
+
+		prev = crate.origin;
+	}
+
+	setarchive( "printconsole", "INFECT KS: ammo crate LANDED at " + int( crate.origin[ 0 ] ) + "," + int( crate.origin[ 1 ] ) );
+
+	// the capture loop (C# UsableLogic, 100ms ticks): any allies player, a 1s use hold
+	useRate = 0;
+
+	for ( i = 0; i < 900; i++ )
+	{
+		wait 0.1;
+
+		if ( !isdefined( crate ) )
+		{
+			return;
+		}
+
+		captor = undefined;
+
+		foreach ( player in level.players )
+		{
+			if ( !isdefined( player.team ) || player.team != "allies" || !maps\mp\bots\_bw_stock_local::isreallyalive( player ) )
+			{
+				continue;
+			}
+
+			if ( distancesquared( player.origin, crate.origin ) < 14400 && player usebuttonpressed() )
+			{
+				captor = player;
+				break;
+			}
+		}
+
+		if ( isdefined( captor ) )
+		{
+			useRate++;
+
+			if ( useRate == 1 )
+			{
+				captor playerlinkto( crate );
+				captor disableweapons();
+			}
+			else if ( useRate >= 10 )
+			{
+				captor unlink();
+				captor enableweapons();
+				captor playlocalsound( "ammo_crate_use" );
+				captor thread maps\mp\bots\_bw_infect_ks::infx_apply_crate_loadout();
+				crate delete();
+				return;
+			}
+		}
+		else
+		{
+			useRate = 0;
+		}
+	}
+
+	crate delete();
+}
+
+// the crate contents: a random stock assault loadout applied through the stock class
+// applicator (giveloadout's copyCatLoadout branch applies a struct verbatim - the same
+// machinery stock uses for the copycat deathstreak), then a full ammo top-up.
+infx_apply_crate_loadout()
+{
+	self endon( "disconnect" );
+
+	primaries[ 0 ] = "iw5_acr_mp";
+	primaries[ 1 ] = "iw5_m4_mp";
+	primaries[ 2 ] = "iw5_ak47_mp";
+	primaries[ 3 ] = "iw5_g36c_mp";
+	primaries[ 4 ] = "iw5_scar_mp";
+	primaries[ 5 ] = "iw5_fad_mp";
+	primaries[ 6 ] = "iw5_cm901_mp";
+	primaries[ 7 ] = "iw5_m16_mp";
+	atts[ 0 ] = "reflex";
+	atts[ 1 ] = "eotech";
+	atts[ 2 ] = "acog";
+
+	loadout = [];
+	loadout[ "inUse" ] = 1;
+	loadout[ "loadoutPrimary" ] = primaries[ randomint( primaries.size ) ];
+	loadout[ "loadoutPrimaryAttachment" ] = atts[ randomint( atts.size ) ];
+	loadout[ "loadoutPrimaryAttachment2" ] = "xmags";
+	loadout[ "loadoutPrimaryBuff" ] = "specialty_null";
+	loadout[ "loadoutPrimaryCamo" ] = "none";
+	loadout[ "loadoutPrimaryReticle" ] = "none";
+	loadout[ "loadoutSecondary" ] = "none";
+	loadout[ "loadoutSecondaryAttachment" ] = "none";
+	loadout[ "loadoutSecondaryAttachment2" ] = "none";
+	loadout[ "loadoutSecondaryBuff" ] = "specialty_null";
+	loadout[ "loadoutSecondaryCamo" ] = "none";
+	loadout[ "loadoutSecondaryReticle" ] = "none";
+	loadout[ "loadoutEquipment" ] = "claymore_mp";
+	loadout[ "loadoutOffhand" ] = "flash_grenade_mp";
+	loadout[ "loadoutPerk1" ] = "specialty_longersprint";
+	loadout[ "loadoutPerk2" ] = "specialty_quickdraw";
+	loadout[ "loadoutPerk3" ] = "specialty_quieter";
+	loadout[ "loadoutStreakType" ] = "assault";
+	loadout[ "loadoutKillstreak1" ] = "none";
+	loadout[ "loadoutKillstreak2" ] = "none";
+	loadout[ "loadoutKillstreak3" ] = "none";
+	loadout[ "loadoutDeathstreak" ] = "specialty_null";
+	loadout[ "loadoutAmmoType" ] = "none";
+
+	self.pers[ "copyCatLoadout" ] = loadout;
+	self maps\mp\bots\_bw_stock_local::giveloadout( self.team, "infcrate", 1, 1 );
+	self.pers[ "copyCatLoadout" ] = undefined;   // otherwise the struct hijacks every later giveloadout
+	self givemaxammo();
+}
+
+// ================================================================================================
+// reward 9: the ballistic vest (C# VestArmor: 200 hp)
+// ================================================================================================
+infx_reward_vest()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned vest (9)" );
+	self infx_apply_vest_armor();
+}
+
+infx_apply_vest_armor()
+{
+	self.maxhealth = 200;
+	self.health = 200;
+	self iprintlnbold( "^2Deployable Vest: 200 HP" );
+}
+
+// ================================================================================================
+// reward 18: the jugg armor (C# Juggernaut.SetJuggArmor: 500 max, 2000 hp) + the anticamp
+// ================================================================================================
+infx_reward_jugg()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned jugg armor (18)" );
+	self iprintlnbold( "^2Juggernaut Armor: 500 HP" );
+	self.maxhealth = 500;
+	self.health = 2000;
+	self.infx_jugg = 1;
+	self thread infx_anticamp_watch();
+}
+
+// C# AntiCampClass: juggs get hunted if they camp - 7.5s interval, 384 units, RadiusDamage
+// 100 (hp > 200) or 20, allies-only, ac130 holders are exempt
+infx_anticamp_watch()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+
+	wait 0.25;
+
+	if ( !maps\mp\bots\_bw_stock_local::isreallyalive( self ) || !isdefined( self.team ) || self.team != "allies" )
+	{
+		return;
+	}
+
+	oldpos = self.origin;
+	self iprintlnbold( "^1Ruuuuuuuuuuuuuun!" );
+
+	for ( ;; )
+	{
+		wait 7.5;
+
+		if ( !maps\mp\bots\_bw_stock_local::isreallyalive( self ) || !isdefined( self.team ) || self.team != "allies" )
+		{
+			return;
+		}
+
+		if ( issubstr( self getcurrentweapon(), "ac130" ) )
+		{
+			oldpos = self.origin;
+			continue;
+		}
+
+		if ( distancesquared( oldpos, self.origin ) < 147456 )
+		{
+			self iprintlnbold( "^1Run or die!" );
+
+			if ( self.health > 200 )
+			{
+				radiusdamage( self.origin, 10, 100, 100, self );
+			}
+			else
+			{
+				radiusdamage( self.origin, 10, 20, 20, self );
+			}
+		}
+
+		oldpos = self.origin;
+	}
+}
+
+// ================================================================================================
+// reward 30: the AC130 cannons (C# StartAC130: the three cannons as WEAPONS on foot +
+// thermal, not the stock camera). Works for bots - their aim/fire usercmds drive the guns.
+// ================================================================================================
+infx_reward_ac130()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned ac130 (30)" );
+	self iprintlnbold( "^2AC130: 105mm / 40mm / 25mm" );
+
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "ac130_105mm_mp" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "ac130_40mm_mp" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "ac130_25mm_mp" );
+	self switchtoweapon( "ac130_105mm_mp" );
+	self thermalvisionfofoverlayon();
+
+	self thread infx_ac130_timer( 45 );
+
+	// cleanup on whichever comes first: the timer or the death/conversion
+	self maps\mp\bots\_bw_stock_local::waittill_any_return( "death", "infx_ac130_over" );
+	self thermalvisionfofoverlayoff();
+	self takeweapon( "ac130_105mm_mp" );
+	self takeweapon( "ac130_40mm_mp" );
+	self takeweapon( "ac130_25mm_mp" );
+}
+
+infx_ac130_timer( t )
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+
+	wait t;
+
+	self notify( "infx_ac130_over" );
+}
+
+// C# AmmoBox 1:1: base health, the clip-empty reload beat, Scavenger Pro perks, 300
+// reserve + max ammo, betty + flash in the offhands, the unlock sound. self = the player.
+infx_ammo_box()
+{
+	self endon( "disconnect" );
+
+	self.health = 100;
+
+	wait 0.5;
+
+	self setweaponammoclip( self getcurrentweapon(), 0 );
+
+	wait 0.25;
+
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_scavenger", 0 );
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_extraammo", 0 );
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_moredamage", 0 );
+	self iprintlnbold( "^2Scavenger Pro: 300 reserve" );
+
+	wait 0.7;
+
+	w = self getcurrentweapon();
+	self setweaponammostock( w, 300 );
+	self givemaxammo();
+	self takeweapon( "claymore_mp" );
+	self takeweapon( "semtex_mp" );
+	self takeweapon( "concussion_grenade_mp" );
+	self takeweapon( "trophy_mp" );
+	self setoffhandprimaryclass( "other" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
+	self givemaxammo();
+	self setoffhandsecondaryclass( "flash" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "flash_grenade_mp" );
+
+	wait 3;
+
+	self playlocalsound( "new_weapon_unlocks" );
+}
+
+// the 60s lifetime cap: an uncaptured crate (bots cannot hold use) gets cleaned up
+infx_crate_timeout( crate )
+{
+	for ( i = 0; i < 240; i++ )
+	{
+		wait 0.25;
+
+		if ( !isdefined( crate ) )
+		{
+			return;
+		}
+	}
+
+	if ( isdefined( crate ) )
+	{
+		crate maps\mp\bots\_bw_stock_local::deletecrate();
+	}
+}
