@@ -50,6 +50,7 @@ static float Scr_Num(int p) { int t = SCR_GET_TYPE(p); if (t == 5) return ((Scr_
 
 typedef struct {
     volatile LONG active;
+    volatile LONG anglesActive;   // hang7: script aim sent at least one botangles - write ucmd view angles
     int buttons;
     int pulse;          // bits set for exactly one SV_ExecUsercmd pass (stance toggles / jump), then auto-cleared
     int pitch, yaw, roll;
@@ -401,6 +402,19 @@ static void __cdecl SvExecUsercmdHook(void* client, void* cmd)
         // which only the script's "+sprint" sets. The old "0x8000 while a human holds W" note was
         // 0x8000 = the tactical-grenade button (0x42BA80), nothing to do with movement.
         *(int*)(u + UC_BUTTONS) |= buttons;
+        // VIEW ANGLES (hang7 "bots never look at me"): the stock generator fills the ucmd angles
+        // with RANDOM values and the dispatcher stored pitch/yaw but nothing ever wrote them ->
+        // bots could never turn (only knife kills landed). MW3 ucmd angles = 3 u8 at +0x08
+        // ([0]=yaw, [1]=pitch, [2]=roll), byte = angle*256/360. PMove applies them to ps.view_angles,
+        // weapon fire direction follows.
+        if (c->anglesActive)
+        {
+            int yaw = c->yaw % 360; if (yaw < 0) yaw += 360;
+            int pitch = c->pitch; if (pitch > 89) pitch = 89; if (pitch < -89) pitch = -89;
+            u[0x08] = (BYTE)(int)((float)yaw * 256.0f / 360.0f) & 0xFF;
+            u[0x09] = (BYTE)(int)(((float)pitch + 360.0f) * 256.0f / 360.0f) & 0xFF;
+            u[0x0A] = 0;
+        }
         // MELEE TARGET. IW5 reads the knife's victim from cmd+0x20 (11-bit entnum, only when
         // buttons & 4 = BTN_MELEE: 0x4D0486; the client fills it from ps+0x4E4), and the stock
         // SV_BotUsercmd memsets it to 0 (0x4EC60A). A +melee with target 0 is a shove, not a stab:
@@ -635,7 +649,7 @@ static void __cdecl GscBotDispatch(void)
         {
             BotCmd* c = &g_cmd[sn]; c->active = 1;
             if (!_stricmp(op, "botmovement") && np >= 4) { c->forward = Scr_GetInt(2); c->right = Scr_GetInt(3); }
-            else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); }
+            else if (!_stricmp(op, "botangles") && np >= 5) { c->pitch = (int)Scr_Num(2); c->yaw = (int)Scr_Num(3); c->roll = (int)Scr_Num(4); c->anglesActive = 1; }
             else if (!_stricmp(op, "botaction") && np >= 3) { const char* a = Scr_Str(2); if (a) ApplyAction(c, a); }
             else if (!_stricmp(op, "botweapon")) RequestWeapon(c, sn, (np >= 3 && SCR_GET_TYPE(2) == 2) ? Scr_GetString(2) : NULL);   /* 2 = string */
             else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(2); c->meleeDist = Scr_GetInt(3); }
@@ -666,9 +680,9 @@ static void __cdecl GscBotDispatch(void)
     // path pushed a value; push undefined when none did.
     int pushed = 0;
     if (!_stricmp(op, "botaction") && np >= 2) { const char* a = Scr_Str(1); if (a) ApplyAction(c, a); c->active = 1; }
-    else if (!_stricmp(op, "botstop")) { c->active = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; c->meleeTarget = 0; c->meleeDist = 0; }
+    else if (!_stricmp(op, "botstop")) { c->active = 0; c->anglesActive = 0; c->buttons = 0; c->pulse = 0; c->forward = 0; c->right = 0; c->weaponPending = 0; c->meleeTarget = 0; c->meleeDist = 0; }
     else if (!_stricmp(op, "botmovement") && np >= 3) { c->active = 1; c->forward = Scr_GetInt(1); c->right = Scr_GetInt(2); }
-    else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_Num(1); c->yaw = (int)Scr_Num(2); c->roll = (int)Scr_Num(3); }
+    else if (!_stricmp(op, "botangles") && np >= 4) { c->active = 1; c->pitch = (int)Scr_Num(1); c->yaw = (int)Scr_Num(2); c->roll = (int)Scr_Num(3); c->anglesActive = 1; }
     else if (!_stricmp(op, "botremoteangles") && np >= 3) { c->active = 1; c->remotePitch = Scr_GetInt(1); c->remoteYaw = Scr_GetInt(2); }
     else if (!_stricmp(op, "botmeleeparams") && np >= 3) { c->meleeTarget = Scr_GetInt(1); c->meleeDist = Scr_GetInt(2); }
     else if (!_stricmp(op, "botweapon")) RequestWeapon(c, n, (np >= 2 && SCR_GET_TYPE(1) == 2) ? Scr_GetString(1) : NULL);   /* 2 = string */

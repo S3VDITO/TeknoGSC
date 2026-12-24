@@ -1894,7 +1894,6 @@ target_loop( obj_info )
 		
 		if ( theTime - obj.time < self.bot_pers.skill.init_react_time )
 		{
-			setarchive( "printconsole", "REACTSKIP bot=" + self getentitynumber() + " ent=" + key + " age=" + ( theTime - obj.time ) + " react=" + self.bot_pers.skill.init_react_time );
 			continue;
 		}
 		
@@ -1951,7 +1950,6 @@ target_loop( obj_info )
 	if ( beforeTargetID != newTargetID )
 	{
 		self.bot.target = toBeTarget;
-		setarchive( "printconsole", "NEWTARGET bot=" + self getentitynumber() + " ent=" + newTargetID + " age=" + ( theTime - toBeTarget.time ) + " react=" + self.bot_pers.skill.init_react_time );
 		self notify( "new_enemy" );
 	}
 }
