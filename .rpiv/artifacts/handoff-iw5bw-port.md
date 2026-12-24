@@ -183,6 +183,37 @@ mini-series (before localizer): mini7 = clean 2min 20 ClientBegin (curated init,
 - quickrun.sh (bash, %TEMP%): TEKNO_GSC_TRACE=1, deploys, runs N sec, kills, saves to smoke/<tag>/.
 - CLAUDE.md at the repo root = the fast protocol.
 
+
+
+## UPDATE 3 (session end ~13:05) — THE REMAINING BLOCKER IS PRECISELY LOCATED
+**Symptom**: 10 bots connect (20 ClientBegin), 5 spawn & play with weapons, 5 stay
+spectator; playing bots are FROZEN (no botmovement INPUT ops reach the dll; the dll
+dispatcher sees only botreclaim + printconsole, 0 botmovement/0 botangles).
+**The far-call LINKING WORKS**: `bwlink: pass 1 ALL LINKED` — every I-site in every built
+script is patched (the sidecars now build 100%: faults 0, after moving HotWriteSidecar
+BEFORE the HeapFree in TryHotCompile — it was disassembling freed buffers, bw95-bw101).
+**The root of the frozen bots**: cross-script THREAD calls from _bot.gsc never execute:
+`self thread maps\mp\bots\_bot_script::bw_connected_script()` (line ~1072) issues, but
+the body never runs (BCS/OBS/SBT marks = 0 in every run), while bw_tekno_join issued at
+line ~1071 (BEFORE the far threads!) works fine. Same for _bot_internal::bw_connected_bot.
+So: far THREAD-creation calls with a linked operand still do not spawn their thread body
+(the walk/aim/think threads are all started from bw_connected_script → dead → frozen bots).
+**Next step (precise)**: instrument the far THREAD-call path: in _bot.gsc replace
+`self thread maps\mp\bots\_bot_script::bw_connected_script();` with a test: thread a LOCAL
+wrapper in _bot.gsc that itself does the far call — if the local wrapper's body runs and the
+far call inside it still fails, the bug = in the far-THREADCALL resolution (opcode 0x2B/0x2D
+thread-byte handling in my disp patch? — check the thread-byte offset: for thread ops the
+operand = 3 bytes then 1 thread byte; my patch = 3 bytes at operandOff ✓; verify the
+thread byte survives at operandOff+3). Alternatively force the thread's target resolution
+EARLY: after _bot_script builds, execute a dummy far CALL (not thread) into
+bw_connected_script from a level thread with self = a bot — if a far CALL works but a far
+THREAD doesn't, patch the thread-call handler in the loader (the operand disp for
+OP_ScriptFarThreadCall may include the thread byte in the stride: add esi,4 not 3 — see
+the disasm at 0x4DEB28: `add esi, 3` = for the non-thread op only!).
+**Everything else = done and committed (c062186+): localization (457 fns), sidecars 100%,
+linking 100%, soften (jnz intact), SEH sidecar writer, bot join (5/10 spawn — extend the
+retry), TKSTAT diagnostics, quickrun.sh, CLAUDE.md.**
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)

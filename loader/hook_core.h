@@ -589,8 +589,33 @@ typedef struct BuiltEntry {
 // (F/I records from the xsk disassembly); BwLinkAll patches the live blocks lazily.
 static void BwLinkAll(void);   // the impl below (defined after BuiltEntry/BuiltFind)
 
+// iw5bw-port: the canonical-id -> name reverse map lives in canonlog.c; this wrapper resolves
+// (scriptObj, nameId) to the built script's function address for the farfn ghost re-patch.
+const char* CanonNameFor(int id);   // canonlog.c
+unsigned BwFuncAddrForPub(int scriptObj, int nameId);
+
 static BuiltEntry g_builtTab[32]; static int g_builtCount = 0;
 static BuiltEntry* BuiltFind(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return &g_builtTab[i]; return NULL; }
+
+// iw5bw-port: the funcAddr for a (script, func) pair from the built entries' sidecars
+// (0 = unknown). Non-static: called from farlog.c's ghost re-patch.
+static unsigned BwFuncAddrFor(const char* scriptName, const char* funcName)
+{
+    BuiltEntry* t = BuiltFind(scriptName);
+    if (!t || !t->sidecar) return 0;
+    const char* p = t->sidecar;
+    while ((p = strstr(p, "\nF ")) != NULL)
+    {
+        p += 3;
+        unsigned off = 0; char name[96];
+        if (sscanf(p, "%u %95s", &off, name) == 2 && !_stricmp(name, funcName) && t->code)
+            return (unsigned)(ULONG_PTR)(t->code + off);
+        p = strchr(p, '\n');
+        if (!p) break;
+    }
+    return 0;
+}
+
 
 // ---- iw5bw-port: loader-side far-call linking -------------------------------------------
 // Sidecar format (written by HotWriteSidecar from the xsk disassembly):
@@ -653,7 +678,17 @@ static int BwLinkEntry(BuiltEntry* e)
 
 static void BwLinkAll(void)
 {
-    for (int i = 0; i < g_builtCount; i++) BwLinkEntry(&g_builtTab[i]);
+    static LONG passes = 0;
+    LONG pass = InterlockedIncrement(&passes);
+    int totalLeft = 0;
+    for (int i = 0; i < g_builtCount; i++)
+    {
+        int left = BwLinkEntry(&g_builtTab[i]);
+        if (left > 0 && pass <= 3)
+            Log("bwlink: pass %ld %s left=%d (unresolved imports)", pass, g_builtTab[i].name, left);
+        totalLeft += left;
+    }
+    if (totalLeft == 0 && pass <= 3) Log("bwlink: pass %ld ALL LINKED", pass);
 }
 static int g_rotFix = 1;   // read once from the environment in EarlyInstall (d3d9.c)
 static void* BuiltLookup(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return g_builtTab[i].hdr; return NULL; }
@@ -1025,6 +1060,16 @@ static int TryHotCompile(const char* path, const char* engineName)
         hw = CreateFileA(codePath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
         if (hw != INVALID_HANDLE_VALUE) { WriteFile(hw, code, codeLen, &w, NULL); CloseHandle(hw); ok = 1; }
     }
+    // iw5bw-port: the far-call link sidecar (the functions + the import sites from the
+    // disassembly). MUST run before the buffers are freed below.
+    {
+        char sc[MAX_PATH];
+        if (CachePathFor(engineName, ".imports", sc, sizeof(sc)))
+        {
+            int n = HotWriteSidecar(sc, code, codeLen, stk, stkLen);
+            { extern unsigned HotDisasmFaults(void); Log("bwlink: sidecar %s written (%d imports, faults %u)", sc, n, HotDisasmFaults()); }
+        }
+    }
     HeapFree(g_heap, 0, stk); HeapFree(g_heap, 0, code);
     if (ok && cacheOn && haveDigest && haveHashPath)
     {
@@ -1036,15 +1081,6 @@ static int TryHotCompile(const char* path, const char* engineName)
     }
     Log("hotcache: compiled %s (stack %lu code %lu) in %lu ms", engineName, stkLen, codeLen, GetTickCount() - compileStart);
     ConPrint("[GSC] compiled %s.gsc -> %lu bytes bytecode\n", engineName, codeLen);
-    // iw5bw-port: the far-call link sidecar (the functions + the import sites from the disassembly)
-    {
-        char sc[MAX_PATH];
-        if (CachePathFor(engineName, ".imports", sc, sizeof(sc)))
-        {
-            int n = HotWriteSidecar(sc, code, codeLen, stk, stkLen);
-            { extern unsigned HotDisasmFaults(void); Log("bwlink: sidecar %s written (%d imports, faults %u)", sc, n, HotDisasmFaults()); }
-        }
-    }
     return ok;
 }
 

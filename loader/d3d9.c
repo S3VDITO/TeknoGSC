@@ -35,6 +35,9 @@ extern void InstallConLog(void);
 extern void InstallStockDump(void);
 extern void InstallFixupFix(void);
 extern void SoftenDeferredImportFatal(void);
+const char* CanonNameFor(int id);
+unsigned BwFuncAddrForPub(int scriptObj, int nameId);
+extern void SoftenDeferredImportFatal(void);
 extern void SoftenDeferredImportFatalInner(void);   // hook_core.h (iw5bw-port p90 guard)
 extern void InstallFarLog(void);
 extern void InstallComErrorLog(void);
@@ -42,7 +45,6 @@ extern void InstallScrErrorLog(void);
 extern void InstallSysErrorLog(void);
 extern void InstallExitLog(void);
 extern void InstallCase3Log(void);
-extern void InstallCanonLog(void);
 extern void InstallStackDump(void);
 extern void InstallSlFnLog(void);
 extern void InstallFarFnLog(void);
@@ -269,4 +271,14 @@ BOOL APIENTRY DllMain(HMODULE h, DWORD reason, LPVOID r)
     }
     if (reason == DLL_PROCESS_DETACH && g_log != INVALID_HANDLE_VALUE) { LogFlush(); CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; }
     return TRUE;
+}
+
+
+extern int HotTokenName(unsigned long id, char* out, int outLen);
+unsigned BwFuncAddrForPub(int scriptObj, int nameId)
+{
+    static char sn[96], fn[96];
+    if (!HotTokenName((unsigned long)scriptObj, sn, sizeof(sn))) return 0;
+    if (!HotTokenName((unsigned long)nameId, fn, sizeof(fn))) return 0;
+    return BwFuncAddrFor(sn, fn);
 }

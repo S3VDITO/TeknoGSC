@@ -16,11 +16,29 @@ static unsigned long g_disStackLen = 0;
 static void* g_disOut = nullptr;
 static unsigned g_faultN = 0;
 
+static unsigned g_faultEip = 0, g_faultCode = 0;
+static void* DisasmDo(void* ctxp)   // the C++ work (may fault; the leaks on the fault are per-script and fine)
+{
+    xsk::gsc::iw5_pc::context* ctx = (xsk::gsc::iw5_pc::context*)ctxp;
+    xsk::gsc::assembly::ptr a = ctx->disassembler().disassemble(g_disCode, (size_t)g_disCodeLen, g_disStack, (size_t)g_disStackLen);
+    return a.release();
+}
+static void DisasmInner(void* ctxp)
+{
+    __try
+    {
+        g_disOut = DisasmDo(ctxp);
+    }
+    __except (g_faultEip = (unsigned)(ULONG_PTR)GetExceptionInformation()->ExceptionRecord->ExceptionAddress,
+              g_faultCode = GetExceptionInformation()->ExceptionRecord->ExceptionCode,
+              EXCEPTION_EXECUTE_HANDLER)
+    {
+        g_disOut = nullptr;
+    }
+}
 static void DisasmCore(void)
 {
-    auto ctx = (xsk::gsc::iw5_pc::context*)g_disCtx;
-    auto a = ctx->disassembler().disassemble(g_disCode, (size_t)g_disCodeLen, g_disStack, (size_t)g_disStackLen);
-    g_disOut = a.release();
+    DisasmInner(g_disCtx);
 }
 
 // returns 1 = ok (out = the assembly::ptr), 0 = faulted/unavailable
@@ -38,8 +56,8 @@ extern "C" int HotDisasmSEH(void* ctxp, const unsigned char* code, unsigned long
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        char line[96];
-        _snprintf(line, sizeof(line) - 1, "hotdisasm: FAULT code=%08X - blob skipped", GetExceptionCode());
+        char line[128];
+        _snprintf(line, sizeof(line) - 1, "hotdisasm: FAULT code=%08X eip=%08X (blob skipped)", g_faultCode, g_faultEip);
         OutputDebugStringA(line);
         g_faultN++;
         *out = nullptr;

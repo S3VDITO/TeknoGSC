@@ -45,6 +45,17 @@ void CanonDump(void)
     Log("canon: dumped %ld name->id records", n);
 }
 
+
+// iw5bw-port: the reverse lookup for the farfn re-patch. Returns the name for a canonical id
+// recorded by the hook, or NULL.
+const char* CanonNameFor(int id)
+{
+    for (int i = 0; i < (int)InterlockedCompareExchange(&g_canN, 0, 0); i++)
+        if (g_can[i].id == id) return g_can[i].name;
+    return NULL;
+}
+int CanonCount(void) { return (int)InterlockedCompareExchange(&g_canN, 0, 0); }
+
 void InstallCanonLog(void)
 {
     BYTE* fn = (BYTE*)CANON;
