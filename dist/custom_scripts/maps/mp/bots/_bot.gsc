@@ -474,6 +474,7 @@ handleBots()
 	{
 		level thread diffBots();
 	}
+	level addBots();
 	
 	while ( !level.intermission )
 	{
@@ -502,8 +503,8 @@ onPlayerDamage( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon,
 {
 	if ( self is_bot() )
 	{
-		self maps\mp\bots\_bot_internal::onDamage_internal( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset );
-		self maps\mp\bots\_bot_script::onDamage_script( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset );
+		self maps\mp\bots\_bot_internal::ondamage_internal( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset );
+		self maps\mp\bots\_bot_script::ondamage_script( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset );
 	}
 	
 	self [[ level.prevcallbackplayerdamage ]]( eInflictor, eAttacker, iDamage, iDFlags, sMeansOfDeath, sWeapon, vPoint, vDir, sHitLoc, timeOffset );
@@ -516,8 +517,8 @@ bw_onplayerkilled( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir,
 {
 	if ( self is_bot() )
 	{
-		self maps\mp\bots\_bot_internal::onKilled_internal( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir, sHitLoc, timeOffset, deathAnimDuration );
-		self maps\mp\bots\_bot_script::onKilled_script( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir, sHitLoc, timeOffset, deathAnimDuration );
+		self maps\mp\bots\_bot_internal::onkilled_internal( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir, sHitLoc, timeOffset, deathAnimDuration );
+		self maps\mp\bots\_bot_script::onkilled_script( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir, sHitLoc, timeOffset, deathAnimDuration );
 	}
 	
 	self [[ level.prevcallbackplayerkilled ]]( eInflictor, eAttacker, iDamage, sMeansOfDeath, sWeapon, vDir, sHitLoc, timeOffset, deathAnimDuration );
@@ -1182,8 +1183,8 @@ added_bot()
 {
 	self endon( "disconnect" );
 	
-	self thread maps\mp\bots\_bot_internal::added_bot();
-	self thread maps\mp\bots\_bot_script::added_bot();
+	self thread maps\mp\bots\_bot_internal::added_internal();
+	self thread maps\mp\bots\_bot_script::added_script();
 }
 
 /*
@@ -1895,9 +1896,7 @@ bw_tekno_connected_bridge()
 	// The fresh re-port lost this call: bots spawned with weapons but self.bot was undefined and
 	// doBotMovement_loop never ran (frozen bots).
 	self thread maps\mp\bots\_bot_internal::bw_connected_internal();
-	self thread maps\mp\bots\_bot_internal::bw_connected_bot();
 	setarchive( "printconsole", "BRIDGE: internal threaded " + self.name );
-	self thread maps\mp\bots\_bot_script::bw_connected_bot();
 	setarchive( "printconsole", "BRIDGE: script threaded " + self.name );
 	self thread maps\mp\bots\_bot_script::bw_connected_script();
 	setarchive( "printconsole", "BRIDGE: script-script threaded " + self.name );

@@ -291,6 +291,14 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
 - РЕЗУЛЬТАТ (smoke/hang7-final): skill 7 + 10 ботов: ПЕРМАНЕНТНОГО висения НЕТ; ОДИН стоп ~25 с на старте раунда, затем ВСЕ 10 ботов входят/воюют/респавнятся (20 ClientBegin, 10 BRIDGE, 18 weapon selects, HB хартбит players=10).
 - server.cfg возвращён на bots_skill 1 (стабильный режим юзера). Диаг-гейты оставлены в коде (инертны без dvars): bots_diag_noinit, skip_bwinit/chat/menu/wp, skip_burst, skip_g1/g2, g5/g6/g7/g8, skip_team/diff/add/teamdiff + bw_hb_diag (хартбит 0.5с x200, печатает level.players.size).
 
+### ПАРАЛЛЕЛЬНЫЙ АУДИТ ОРИГА (4 агента, evening #4) + статус
+- Агенты сверили все файлы с оригом (iw5bw-orig в %TEMP). _bot_script = ЧИСТЫЙ порт (1 дельта = наш default-fill). _bot_internal = чист (yield'ы целы, spawned() 1:1).
+- НАЙДЕНО И ИСПРАВЛЕНО в _bot.gsc: (1) case-drift колбэков урона/убийства (onDamage_internal -> ondamage_internal и т.д. - 4 сайта; GSC кейс-инсензитивен, так что это было неонкой); (2) added_bot() звал несуществующие _bot_internal::added_bot/_bot_script::added_bot -> исправлено на added_internal/added_script (они теперь РЕАЛЬНО выполняются, pers["bots"] сеется); (3) два фантомных треда bw_connected_bot в бридже удалены; (4) level addBots() восстановлен в handleBots (потерян при правке гейтов).
+- ГЛАШЕНО: chat/menu иниты OFF по умолчанию (bots_chat/bots_menu/bots_wp_editor dvars) - они звали несуществующие сток-функции (saveheadicon/doquickmessage/createfontstring/setpoint/setparent) = класс VM-ghost broken far-calls.
+- СТАТУС: висение ОСТАЛОСЬ, но данные решающие: ВСЕ зависимости крутятся в ОДНОМ месте: scriptId=0xC (сток-скрипт из ранних загрузок), funcId=0xC8, codecur 0x22D44FD2-51F1 (окно слегка плавает), resamples = CRT + 0x4DAA90 (SL lookup). НЕ зависит ни от одного GSC-фикса -> крутится СТОК-байткод, достижимый только при бот-клиентах + prematch.
+- СЛЕДУЮЩИЙ ШАГ (точный): декодировать байткод сток-скрипта 12 в регионе codecur (decode2.py в %TEMP% + живой дамп 1КБ) -> назвать сток-цикл -> выбрать рычаг: (a) найти что должен нотифаить/писать мод чтобы цикл вышел, (b) перехватить конкретную сток-функцию через import/link machinery, (c) запретить ботам попадать в этот путь.
+- ВАЖНО для отладки: hangrun.bat теперь содержит +start_map_rotate (его отсутствие = фейковые предбут-фризы).
+
 ### ГЛАВНЫЙ ФАКТ СЕССИИ: noinit + 10 ботов = НОРМ ( evening #4)
 - Ключевой тест, который долго не делали: bots_diag_noinit=1 + bots_add 10 -> сервер РАБОТАЕТ, висения НЕТ (подтверждено юзером "норм").
 - => СТОП = ВЗАИМОДЕЙСТВИЕ ТРЕДОВ МОДА + БОТ-ЦЕПОЧЕК. Все прежние "чистые" бисект-прогоны были bots_add 0, все висящие - с ботами; выводы про "тройку team+diff+add" и "G2" - СОМНИТЕЛЬНЫ (конфаунд: G2-пары тестировались без ботов).

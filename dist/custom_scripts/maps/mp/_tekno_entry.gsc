@@ -39,7 +39,10 @@ start()
 	thread maps\mp\bots\_bw_stock_bridge::bw_bridge_init();
 	thread maps\mp\bots\_bw_adapter_tekno::bw_adapter_init();
 	if ( getdvarint( "bots_diag_skip_bwinit" ) == 0 ) thread maps\mp\bots\_bot::bw_init();
-	if ( getdvarint( "bots_diag_skip_chat" ) == 0 ) thread maps\mp\bots\_bot_chat::bw_chat_init();
-	if ( getdvarint( "bots_diag_skip_menu" ) == 0 ) thread maps\mp\bots\_menu::bw_menu_init();
-	if ( getdvarint( "bots_diag_skip_wp" ) == 0 ) thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
+	// hang7: chat+menu call stock helpers MISSING from _bw_stock_local (saveheadicon/doquickmessage/
+	// restoreheadicon/createfontstring/setpoint/setparent) = broken far-calls = the VM-ghost class.
+	// Cosmetic on a dedicated server: OFF by default, opt-in via the dvars.
+	if ( getdvarint( "bots_chat" ) > 0 ) thread maps\mp\bots\_bot_chat::bw_chat_init();
+	if ( getdvarint( "bots_menu" ) > 0 ) thread maps\mp\bots\_menu::bw_menu_init();
+	if ( getdvarint( "bots_wp_editor" ) > 0 ) thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
 }
