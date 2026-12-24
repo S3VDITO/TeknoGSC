@@ -380,6 +380,7 @@ bots_wp_validate_later()
 {
 	wait 2;
 	maps\mp\bots_wp::bots_wp_validate();
+	level thread maps\mp\bots_wp::bots_wp_prune_edges();   // the map-building pass - cuts rotten links
 }
 
 bots_switch( player, toTeam )
@@ -641,6 +642,9 @@ bots_movetowards( goal, arrive )
 	stucks = 0;
 	timeslow = 0;
 	time = 0;
+	whisker = 0;
+	eng_last = self getorigin();
+	eng_stuck = 0;
 	arrive2 = arrive * arrive;
 
 	while ( distancesquared( self getorigin(), goal ) > arrive2 )
@@ -657,16 +661,57 @@ bots_movetowards( goal, arrive )
 		// shoot at, a last-seen look, an after-target burst, a knife) - never fight over setplayerangles.
 		if ( isdefined( self.bots_engaged ) && self.bots_engaged )
 		{
+			// INFECT ZOMBIE: melee-only, so the victim IS the direction. The aim layer is already
+			// turning the view onto the target, which makes plain forward walk INTO swing range.
+			// Never strafe/back here: backing off inside knife range is the shooter's kiting
+			// pattern - a zombie that retreats from the survivor it must knife just orbits its
+			// victim, poking without ever connecting (the live "zombies spin around me" report).
+			if ( maps\mp\bots_aim::bots_infect_zombie() )
+			{
+				// anti-grind: pushing forward with the view pinned on the victim still grinds
+				// when a wall/fence sits between. No displacement for 3 s -> one jump (knee-high
+				// stuff), then hand the leg back - the walk dies as bad_path and the brain
+				// re-plans a fresh A* around the obstacle. NEVER a stop: the zombie re-engages
+				// within half a second on the new path.
+				if ( distancesquared( self getorigin(), eng_last ) < 32 * 32 )
+				{
+					eng_stuck += 100;
+
+					if ( eng_stuck >= 3000 )
+					{
+						eng_stuck = 0;
+						setarchive( "botaction", slot, "+gostand" );
+						wait 0.3;
+						setarchive( "botaction", slot, "-gostand" );
+
+						if ( distancesquared( self getorigin(), eng_last ) < 32 * 32 )
+							return false;   // bad_path -> re-goal within 0.5 s
+					}
+				}
+				else
+					eng_stuck = 0;
+
+				eng_last = self getorigin();
+
+				setarchive( "botmovement", slot, 127, 0 );
+				wait 0.1;
+				continue;
+			}
+
 			// BW walk_loop strafe(), finally ported: when the fight is on, MOVE. Standing still
-// is a coffin - an infect zombie needs one knife swing on a standing target. Lateral
-// flips at the skill preset rate (behavior.strafe), and when the target is inside knife
-// range, back off while firing (the human kiting pattern).
+// is a coffin. Lateral flips at the skill preset rate (behavior.strafe), and when the
+// target is inside knife range, back off while firing (the human kiting pattern).
 			pick = 0;
 			strafe_rate = 30;   // fallback when the skill struct is not ready yet
 			if ( isdefined( self.bots_skill ) && isdefined( self.bots_skill.behavior ) && isdefined( self.bots_skill.behavior.strafe ) )
 			{
 				strafe_rate = self.bots_skill.behavior.strafe;
 			}
+
+			// INFECT is the aggressive server preset: hunters dance while firing (BW presets
+			// sit at ~30 - an almost-standing shooter, the "survivors just stand" report)
+			if ( level.gametype == "infect" && strafe_rate < 70 )
+				strafe_rate = 70;
 			if ( randomint( 100 ) < strafe_rate )
 			{
 				pick = randomint( 2 ) * 2 - 1;   // -1 or +1 lateral
@@ -698,6 +743,53 @@ bots_movetowards( goal, arrive )
 
 		vec = goal - self getorigin();
 		yaw = vectortoangles( ( vec[0], vec[1], 0 ) )[1];
+
+		// wall-slide whiskers: every 0.5 s a forward ray at knee height - blocked means the
+		// straight line to the goal crosses a wall, and holding W into it would face-hump for
+		// the whole 3 s stuck window. Rotate onto whichever ±65° whisker is open and keep
+		// walking: the bot slides along the wall instead of grinding it (the classic Q3-bot
+		// blocked-move fallback, cheap: 1-3 traces per half second).
+		whisker += 50;
+
+		if ( whisker >= 500 )
+		{
+			whisker = 0;
+			prev = self.bots_slideyaw;
+			eye = self getorigin() + ( 0, 0, 40 );   // mid-body: knee-height rays flew over low walls
+			fwd = anglestoforward( ( 0, yaw, 0 ) );
+
+			if ( sighttracepassed( eye, eye + ( fwd[0] * 96, fwd[1] * 96, 0 ), false, undefined ) )
+			{
+				self.bots_slideyaw = undefined;   // road open again - back to the goal
+			}
+			else
+			{
+				leftyaw = yaw - 65;
+				rightyaw = yaw + 65;
+				lf = anglestoforward( ( 0, leftyaw, 0 ) );
+				rf = anglestoforward( ( 0, rightyaw, 0 ) );
+				lopen = sighttracepassed( eye, eye + ( lf[0] * 96, lf[1] * 96, 0 ), false, undefined );
+				ropen = sighttracepassed( eye, eye + ( rf[0] * 96, rf[1] * 96, 0 ), false, undefined );
+
+				// one open side -> slide that way; both -> KEEP the previous slide direction
+				// (a re-roll every 0.5 s would zigzag against the wall)
+				if ( lopen && !ropen )
+					self.bots_slideyaw = leftyaw;
+				else if ( ropen && !lopen )
+					self.bots_slideyaw = rightyaw;
+				else if ( lopen && ropen && !isdefined( prev ) )
+					self.bots_slideyaw = leftyaw + randomint( 2 ) * 130;
+				else
+					self.bots_slideyaw = prev;
+			}
+		}
+
+		// the slide yaw PERSISTS between whisker checks: without this the rotation lived one
+		// tick and the next tick snapped right back into the wall (450 ms of grinding per
+		// 50 ms of slide - the wall-hump nobody could explain)
+		if ( isdefined( self.bots_slideyaw ) )
+			yaw = self.bots_slideyaw;
+
 		// angles through the ENGINE (stock player method - it handles delta_angles itself);
 		// the dll only has to hold the move key
 		self setplayerangles( ( 0, yaw, 0 ) );
@@ -763,7 +855,7 @@ bots_movetowards( goal, arrive )
 			timeslow = 0;
 		}
 
-		if ( time > 30000 )
+		if ( time > 10000 )   // was 30000: two failed unstick cycles are enough, re-plan already
 		{
 			setarchive( "botstop", slot );
 			return false;   // give this leg up, the caller re-plans
@@ -799,7 +891,62 @@ getRandomLargestStafe( dist )
 
 // Bot Warfare doWalk: A* to the goal, then walk the path node by node (skipping nodes already
 // reached so the bot does not rubber-band), then the final straight leg to the goal itself.
+// TeknoGSC addition: walk-time path smoothing - from where it stands, a bot jumps as far along
+// the path as a clear straight leg allows, instead of hugging every node (the zigzag a waypoint
+// graph produces when nodes are not exactly on the walking line).
 // Returns true if the goal was reached.
+
+// path smoothing: can the bot walk from where it stands STRAIGHT to waypoint `idx`?
+// Three guards (the danger of raycast skipping is walking off the map, not walking into a wall):
+//   1. climb/prone waypoints refuse - those carry their own scripted approach/mantle;
+//   2. the leg is capped at 384u - long straight legs amplify every placement error;
+//   3. the knee-height physics trace (the same test the "closer than the goal" branch uses)
+//      must land at the waypoint, AND the ground under the leg's midpoint must sit near the
+//      line's own height - a clear ray across a ledge/ravine passes in mid-air; this catches it.
+bots_dowalk_clear_leg( idx )
+{
+	if ( !isdefined( level.waypoints[idx] ) )
+	{
+		return false;
+	}
+
+	wp = level.waypoints[idx];
+
+	if ( !isdefined( wp.origin ) )
+	{
+		return false;
+	}
+
+	if ( wp.type == "climb" || wp.type == "prone" )
+	{
+		return false;
+	}
+
+	start = self getorigin();
+
+	if ( distancesquared( start, wp.origin ) > 147456 )   // 384u
+	{
+		return false;
+	}
+
+	endp = playerphysicstrace( start + ( 0, 0, 40 ), wp.origin + ( 0, 0, 40 ), false, self );
+
+	if ( !isdefined( endp ) || distancesquared( endp, wp.origin ) > 1.0 )
+	{
+		return false;
+	}
+
+	mid = ( ( start[0] + wp.origin[0] ) * 0.5, ( start[1] + wp.origin[1] ) * 0.5, ( start[2] + wp.origin[2] ) * 0.5 );
+	below = playerphysicstrace( mid + ( 0, 0, 16 ), mid + ( 0, 0, -384 ), false, self );
+
+	if ( !isdefined( below ) || abs( below[2] - mid[2] ) > 96 )
+	{
+		return false;   // the midpoint is over a drop/cliff - stay on the graph
+	}
+
+	return true;
+}
+
 bots_dowalk( goal, dist )
 {
 	self endon( "death" );
@@ -814,15 +961,23 @@ bots_dowalk( goal, dist )
 
 	// initAStar
 	astar = maps\mp\bots_nav::AStarSearch( self getorigin(), goal, team, false );
-	current = astar.size - 1;
+	// the path lives in a reused per-bot buffer: the count is delivered separately (a GSC
+	// array size never shrinks, so size would include stale high-water slots)
+	if ( !isdefined( self.bots_astar_count ) )
+	{
+		self.bots_astar_count = 0;
+	}
+	current = self.bots_astar_count - 1;
 
 	if ( current >= 0 && team != undefined )
 	{
 		self thread bots_cleanup_astar( astar, team );
 	}
 
-	// skip waypoints we already completed to prevent rubber banding (doWalk)
-	if ( current > 0 && astar[current] == self.bot_lastnode && astar[current - 1] == self.bot_lastsecond )
+	// skip waypoints we already completed to prevent rubber banding (doWalk). TeknoGSC: the
+	// check is relaxed to "first node == the node we just left" - a re-path that starts at the
+	// node behind us otherwise walks BACKWARDS first (the two-waypoint oscillation)
+	if ( current > 0 && astar[current] == self.bot_lastnode )
 	{
 		astar[current] = undefined;
 		current--;
@@ -835,6 +990,21 @@ bots_dowalk( goal, dist )
 		{
 			while ( current >= 0 )
 			{
+				// path smoothing: extend the current leg as far along the path as clear straight
+				// rays allow (each hop is measured from where we stand, so the 384u cap in
+				// bots_dowalk_clear_leg bounds the whole leg). Skipped nodes leave the walk:
+				// release their usage here, bots_cleanup_astar skips the undefined slots.
+				while ( current > 0 && self bots_dowalk_clear_leg( astar[current - 1] ) )
+				{
+					if ( team != undefined && isdefined( astar[current] ) )
+					{
+						maps\mp\bots_nav::RemoveWaypointUsage( astar[current], team );
+					}
+
+					astar[current] = undefined;
+					current--;
+				}
+
 				self.bot_next = astar[current];
 				self.bot_second = -1;
 
@@ -870,6 +1040,17 @@ bots_dowalk( goal, dist )
 	// final leg to the goal itself
 	if ( distancesquared( self getorigin(), goal ) > dist * dist )
 	{
+		// TeknoGSC: never beeline into a wall - if the straight leg's mid-body ray is blocked,
+		// hand the leg up (bad_path re-plans; with A* partial paths this state is "prowling at
+		// the closest reachable node" instead of a wall-hump)
+		eye = self getorigin() + ( 0, 0, 40 );
+		gh = ( goal[0], goal[1], eye[2] );
+
+		if ( !sighttracepassed( eye, gh, false, undefined ) )
+		{
+			return false;
+		}
+
 		self bots_movetowards( goal, dist );
 	}
 
@@ -884,7 +1065,7 @@ bots_cleanup_astar( astar, team )
 	self endon( "spawned_player" );
 	self waittill( "kill_goal" );
 
-	for ( i = astar.size - 1; i >= 0; i-- )
+	for ( i = self.bots_astar_count - 1; i >= 0; i-- )
 	{
 		if ( isdefined( astar[i] ) )
 		{
@@ -915,12 +1096,28 @@ bots_think()
 	self thread maps\mp\bots_killstreak::bots_ks_spawn();    // Bot Warfare killstreaks (use earned streaks, steer predator / gunners, crates)
 	self thread bots_aim_release();
 
+	// THE REWORK (BW walk_loop architecture): in infect, ALL movement is owned by one thread
+	// that re-decides every tick - the brains only ASSIGN target entities (pure data), no goal
+	// threads, no locks, no heartbeats. Other gametypes keep the old machinery untouched.
+	if ( level.gametype == "infect" )
+		self thread bots_walk_loop_infect();
+
 	wait 0.5;
 
 	slot = self getentitynumber();
 
 	for ( ;; )
 	{
+		if ( level.gametype == "infect" )
+		{
+			// parked: the walk loop owns movement in infect; this thread keeps its endon
+			// lifecycle (dies on death, restarted at the next spawn) and nothing else
+			while ( isalive( self ) )
+				wait 1;
+
+			continue;
+		}
+
 		dest = self bots_random_node();
 
 		if ( dest < 0 )
@@ -942,6 +1139,57 @@ bots_think()
 			self notify( "kill_goal" );
 			wait 0.5;
 		}
+	}
+}
+
+// ================================================================================================
+// THE MOVEMENT OWNER (the full rework, port of BW _bot_internal::walk_loop):
+// ONE thread per bot re-decides movement every 50 ms. No goal threads, no locks, no floors,
+// no heartbeats - none of the coordination races the split machinery produced (statues, walk
+// churn, ping-pong). The brains ONLY assign target entities (pure data, below); the victim's
+// origin is read LIVE here every walk. A failed walk simply falls through to the next tick -
+// recovery is the loop itself.
+//   axis bot   -> chase the assigned survivor (inf_chase)
+//   allies bot -> hunt the assigned zombie (inf_hunt)
+//   unassigned -> random-waypoint patrol (BW: randomint node, radius 64)
+// Radius 16 = BW's own default. bots_dowalk is synchronous and carries the combat yield
+// (bots_engaged -> strafe/kite inside movetowards), the stuck ladder and the whisker slide.
+// ================================================================================================
+bots_walk_loop_infect()
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+
+	for ( ;; )
+	{
+		wait 0.05;
+
+		if ( !isalive( self ) )
+			continue;
+
+		// the dodge burst owns the movement keys while it runs (bots_dodge.gsc)
+		if ( isdefined( self.bots_dodging ) && self.bots_dodging )
+			continue;
+
+		goal = undefined;
+		dist = 16;   // BW's default arrival radius
+
+		if ( isdefined( self.team ) && self.team == "axis" && isdefined( self.inf_chase ) && isalive( self.inf_chase ) )
+			goal = self.inf_chase.origin;
+		else if ( isdefined( self.team ) && self.team == "allies" && isdefined( self.inf_hunt ) && isalive( self.inf_hunt ) )
+			goal = self.inf_hunt.origin;
+		else if ( isdefined( level.waypoints ) && isdefined( level.waypoints.size ) && level.waypoints.size > 0 )
+		{
+			goal = level.waypoints[ randomint( level.waypoints.size ) ].origin;   // BW patrol
+			dist = 64;
+		}
+
+		if ( !isdefined( goal ) )
+			continue;
+
+		// the single blocking walk: its lifetime is the loop's natural rate limit, and every
+		// new iteration reads the victim's LIVE origin (no stale-goal chasing, ever)
+		self bots_dowalk( goal, dist );
 	}
 }
 
@@ -1248,7 +1496,14 @@ bots_target_loop()
 		// BW: a newly seen enemy gets a createTargetObj + a "new_enemy" notify
 		newenemy = ( !isdefined( self.bot_target ) || !isdefined( self.bot_target.entity ) || self.bot_target.entity != best );
 
-		self.bot_target = spawnstruct();
+		// IW5 NEVER frees a spawnstruct (see bots_objective.gsc "no structs, no threads"): one struct
+		// per target update leaked thousands of entries per round and exhausted the 51200-entry
+		// script-variable pool ("exceeded maximum number of child0 script variables"). Create once,
+		// update the fields in place instead.
+		if ( !isdefined( self.bot_target ) )
+		{
+			self.bot_target = spawnstruct();
+		}
 		self.bot_target.entity = best;
 		self.bot_target.origin = best.origin;
 		self.bot_target.last_seen = now;
@@ -1347,6 +1602,8 @@ bots_infect_init()
 	level.infect_extra_initial = 1;
 
 	level thread bots_infect_brain();
+	level thread bots_infect_hunters();
+	level thread bots_infect_ti();
 
 	// GAMETYPE-OWNED while the bridge override is live: infect_custom (maps/mp/infect_custom.gsc)
 	// does the extra starting infected in its own draft and keeps survivor HP. These two are the
@@ -1372,14 +1629,14 @@ bots_infect_zombie_loadout( key )
 	level.infect_loadouts[key]["loadoutPrimaryReticle"] = "none";
 	level.infect_loadouts[key]["loadoutSecondary"] = "none";
 	level.infect_loadouts[key]["loadoutSecondaryAttachment"] = "none";
-	level.infect_loadouts[key]["loadoutSecondaryAttachment2"] = "none";
+	level.infect_loadouts[key]["loadoutSecondaryAttachment2"] = "tactical";   // tactical knife under the barrel, same as the bridge loadout
 	level.infect_loadouts[key]["loadoutSecondaryBuff"] = "specialty_null";
 	level.infect_loadouts[key]["loadoutSecondaryCamo"] = "none";
 	level.infect_loadouts[key]["loadoutSecondaryReticle"] = "none";
 	level.infect_loadouts[key]["loadoutEquipment"] = "throwingknife_mp";
 	level.infect_loadouts[key]["loadoutOffhand"] = "none";
 	level.infect_loadouts[key]["loadoutPerk1"] = "specialty_longersprint";
-	level.infect_loadouts[key]["loadoutPerk2"] = "specialty_null";
+	level.infect_loadouts[key]["loadoutPerk2"] = "specialty_quickdraw";   // stock-parity + the pro via infc_zombie_ti
 	level.infect_loadouts[key]["loadoutPerk3"] = "specialty_null";
 	level.infect_loadouts[key]["loadoutDeathstreak"] = "specialty_null";
 	level.infect_loadouts[key]["loadoutJuggernaut"] = 0;
@@ -1389,17 +1646,21 @@ bots_infect_zombie_loadout( key )
 	level.infect_loadouts[key]["loadoutKillstreak3"] = "none";
 }
 
-// INFECT brain: every infected BOT hunts the nearest living survivor. bots_objective has no
-// infect thinker (not a ported gametype), so zombies would otherwise wander the patrol randomly.
-// BW goal API: bots_set_goal pre-empts the patrol leg and bots_walk_patrol walks to it, re-pathing
-// every pass as the survivor moves. Aim/knife attack is handled by bots_target/bots_aim.
+// ================================================================================================
+// INFECT BRAINS - PURE DATA ASSIGNERS (the rework). They never touch goals, threads or movement:
+// every 0.5 s each infected bot is ASSIGNED the survivor to hunt and each survivor bot the
+// zombie to hunt, with a spread penalty so the packs fan out across the whole map. bots_walk_
+// loop_infect reads the assignment LIVE and owns every unit of movement. Target logs fire on
+// CHANGES only - a silent log here means the assignment is stable, which is the healthy state.
+// ================================================================================================
+
 bots_infect_brain()
 {
 	level endon( "game_ended" );
 
 	for (;;)
 	{
-		wait 2.0;
+		wait 0.5;
 
 		players = level.players;
 		survivors = [];
@@ -1408,17 +1669,30 @@ bots_infect_brain()
 		for ( i = 0; i < players.size; i++ )
 		{
 			p = players[i];
-			if ( isdefined( p ) && isalive( p ) && isdefined( p.team ) )
-			{
-				if ( p.team == "allies" )
-					survivors[survivors.size] = p;
-				else if ( p.team == "axis" && p bots_is_bot() )
-					zombies[zombies.size] = p;
-			}
+
+			if ( !isdefined( p ) || !isalive( p ) || !isdefined( p.team ) )
+				continue;
+
+			if ( p.team == "allies" )
+				survivors[survivors.size] = p;
+			else if ( p.team == "axis" && p bots_is_bot() )
+				zombies[zombies.size] = p;
 		}
 
 		if ( survivors.size == 0 || zombies.size == 0 )
 			continue;
+
+		// commitments per survivor: an already-hunted survivor costs the next zombie 600u
+		for ( k = 0; k < survivors.size; k++ )
+			survivors[k].inf_zcnt = 0;
+
+		for ( i = 0; i < zombies.size; i++ )
+		{
+			z = zombies[i];
+
+			if ( isdefined( z.inf_chase ) && isalive( z.inf_chase ) && isdefined( z.inf_chase.inf_zcnt ) )
+				z.inf_chase.inf_zcnt++;
+		}
 
 		for ( i = 0; i < zombies.size; i++ )
 		{
@@ -1428,13 +1702,16 @@ bots_infect_brain()
 				continue;
 
 			best = undefined;
-			bestd = 999999;
+			bestscore = 0;
+
 			for ( k = 0; k < survivors.size; k++ )
 			{
 				d = distance( z.origin, survivors[k].origin );
-				if ( d < bestd )
+				sc = d + 600 * survivors[k].inf_zcnt;
+
+				if ( !isdefined( best ) || sc < bestscore )
 				{
-					bestd = d;
+					bestscore = sc;
 					best = survivors[k];
 				}
 			}
@@ -1442,13 +1719,170 @@ bots_infect_brain()
 			if ( !isdefined( best ) )
 				continue;
 
-			// keep chasing the same target while it stays close; re-goal on target change or drift
-			if ( isdefined( z.inf_chase ) && z.inf_chase == best && distance( z.origin, best.origin ) < 400 )
+			best.inf_zcnt++;
+
+			if ( isdefined( z.inf_chase ) && z.inf_chase == best )
 				continue;
 
 			z.inf_chase = best;
-			z maps\mp\bots_objective::bots_set_goal( best.origin, 96 );
-			bots_log( 1, "zombie " + bots_name( z ) + " hunts " + bots_name( best ) );
+			setarchive( "printconsole", "INFECT-CHASE: " + bots_name( z ) + " -> " + bots_name( best ) );
+		}
+	}
+}
+
+// survivor side of the assignment: each survivor bot is assigned the zombie to HUNT
+// (aggressive preset: they close to point-blank and let the aim layer kite while firing)
+bots_infect_hunters()
+{
+	level endon( "game_ended" );
+
+	for (;;)
+	{
+		wait 0.5;
+
+		players = level.players;
+		zombies = [];
+		hunters = [];
+
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+
+			if ( !isdefined( p ) || !isalive( p ) || !isdefined( p.team ) )
+				continue;
+
+			if ( p.team == "axis" )
+				zombies[zombies.size] = p;
+			else if ( p.team == "allies" && p bots_is_bot() )
+				hunters[hunters.size] = p;
+		}
+
+		if ( zombies.size == 0 )
+		{
+			// no pressure: drop the assignments, the walk loop falls back to its patrol
+			for ( i = 0; i < hunters.size; i++ )
+				hunters[i].inf_hunt = undefined;
+
+			continue;
+		}
+
+		for ( k = 0; k < zombies.size; k++ )
+			zombies[k].inf_hcnt = 0;
+
+		for ( i = 0; i < hunters.size; i++ )
+		{
+			b = hunters[i];
+
+			if ( isdefined( b.inf_hunt ) && isalive( b.inf_hunt ) && isdefined( b.inf_hunt.inf_hcnt ) )
+				b.inf_hunt.inf_hcnt++;
+		}
+
+		for ( i = 0; i < hunters.size; i++ )
+		{
+			b = hunters[i];
+
+			if ( !isdefined( b.bots_spawned ) )
+				continue;
+
+			best = undefined;
+			bestscore = 0;
+
+			for ( k = 0; k < zombies.size; k++ )
+			{
+				d = distance( b.origin, zombies[k].origin );
+				sc = d + 700 * zombies[k].inf_hcnt;
+
+				if ( !isdefined( best ) || sc < bestscore )
+				{
+					bestscore = sc;
+					best = zombies[k];
+				}
+			}
+
+			if ( !isdefined( best ) )
+				continue;
+
+			best.inf_hcnt++;
+
+			if ( isdefined( b.inf_hunt ) && b.inf_hunt == best )
+				continue;
+
+			b.inf_hunt = best;
+			setarchive( "printconsole", "INFECT-HUNT: " + bots_name( b ) + " -> " + bots_name( best ) );
+		}
+	}
+}
+
+// INFECT TI: zombie bots plant their tactical insertion for the next respawn - the stick
+// plants where the bot stands, and the stock spawn logic (setspawnpoint, _playerlogic)
+// respawns them right there instead of walking back from the base. The flare is the offhand
+// SECONDARY (settacticalinsertion: setoffhandsecondaryclass "flash" + flare_mp) and the
+// "+smoke" button throws whatever the offhand secondary holds (the bots_grenade path) - no
+// weapon select needed. The perk is granted by the gametype (infc_zombie_ti); this thread
+// grants it as a stock-gametype-mode fallback and plants one per life, calm moments only.
+bots_infect_ti()
+{
+	level endon( "game_ended" );
+
+	for (;;)
+	{
+		wait 1.0;
+
+		players = level.players;
+
+		for ( i = 0; i < players.size; i++ )
+		{
+			p = players[i];
+
+			if ( !isdefined( p ) || !isdefined( p.team ) || p.team != "axis" )
+				continue;
+
+			if ( !p bots_is_bot() )
+				continue;
+
+			if ( !isalive( p ) )
+				continue;
+
+			if ( !isdefined( p.bots_spawned ) )
+				continue;
+
+			// SUCCESS lock: the stock monitortiuse sets setspawnpoint (the glowstick, no
+			// .notti) the moment the flare lands - while the stick is up, no more presses.
+			// A conversion's faux spot carries .notti, so it never blocks.
+			if ( isdefined( p.setspawnpoint ) && !isdefined( p.setspawnpoint.notti ) )
+				continue;
+
+			// press-rate guard - the throw needs a moment to register before a retry
+			if ( isdefined( p.inf_ti_last ) && gettime() - p.inf_ti_last < 3000 )
+				continue;
+
+			// WHERE: within chase range of the victim - the stick then respawns the bot
+			// "near the camps", not back at the zombie base. Nothing in range - nothing
+			// to plant for (the walk to the target is exactly the stock respawn trip).
+			if ( !isdefined( p.inf_chase ) || !isdefined( p.inf_chase.origin ) )
+				continue;
+
+			near = distance( p.origin, p.inf_chase.origin );
+
+			if ( near > 900 )
+				continue;
+
+			// WHEN: a press, not an animation - fine even in a firefight, but not inside
+			// knife range (the victim must be the only thing that matters there)
+			if ( near < 300 && isdefined( p.bots_engaged ) && p.bots_engaged )
+				continue;
+
+			// the stock TI perk IS the flare - grant if the gametype has not yet
+			if ( !p maps\mp\_utility::_hasperk( "specialty_tacticalinsertion" ) )
+				p maps\mp\_utility::giveperk( "specialty_tacticalinsertion", 0 );
+
+			slot = p getentitynumber();
+			p.inf_ti_last = gettime();
+			setarchive( "botaction", slot, "+smoke" );
+			wait 0.1;
+			setarchive( "botaction", slot, "-smoke" );
+			// NOT bots_log: this is a once-per-life event and MUST be visible at bots_debug 0
+			setarchive( "printconsole", "INFECT-TI: zombie " + bots_name( p ) + " plants tactical insertion (range " + int( near ) + ")" );
 		}
 	}
 }

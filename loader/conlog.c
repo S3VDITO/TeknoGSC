@@ -49,6 +49,9 @@ static void __cdecl ComPrintCoreLog(int level, const char* text)
         {
             const char* eb = (const char*)0x1B7B9A8;   // Com_Error message buffer
             if (eb[0]) { char e[512]; strncpy(e, eb, 511); e[511] = 0; for (char* q = e; *q; q++) if (*q == '\n' || *q == '\r') *q = ' '; Log("Com_Error buffer: %s", e); }
+            {   // iw5bw-port: which GSC function was executing when the fatal error fired?
+                unsigned sid = *(unsigned*)0x01F17B14, fid = *(unsigned*)0x01F17B10, cur = *(unsigned*)0x01F3E3DC;
+                Log("FATAL GSCVM state: scriptId=0x%X funcId=0x%X codecur=0x%08X", sid, fid, cur); }
         }
     }
     ((ComPrintCoreFn)COM_PRINT_CORE)(level, text);

@@ -223,3 +223,75 @@ bots_wp_report( nodes, dropped, cut, known )
 
 	setarchive( "printconsole", "BOTS: " + msg );
 }
+
+// ================================================================================================
+// EDGE PRUNE - the "build the map" pass. The graph data is upstream's, made with their in-game
+// editor on other builds; links rot (props changed, geometry differs). For EVERY walk edge we
+// test what the bots actually walk: a sight ray at mid-body height (+40) must land clear at the
+// child, AND the ground under the leg's midpoint must sit near the line's own height (the ray
+// can cross a canyon in mid-air; this catches it). Failing edges are CUT from the graph - A*
+// can no longer route through walls, so bots stop humping them and stop oscillating across the
+// two nodes of a bogus link. climb/prone endpoints are exempt (a ladder shaft legitimately
+// blocks a ray). Sight rays ignore players and bots; the ground test's 96u tolerance swallows
+// a stray bot under the midpoint. Cuts are in-memory only - the wps files are untouched, the
+// pass re-runs (and re-decides) every map load. Count lands in the log: "edge prune: N bad".
+// ================================================================================================
+bots_wp_prune_edges()
+{
+	wait 10;   // let the map settle and the load-time log line land first
+
+	if ( !isdefined( level.waypoints ) || !isdefined( level.waypoints.size ) )
+		return;
+
+	cut = 0;
+
+	for ( i = 0; i < level.waypoints.size; i++ )
+	{
+		wp = level.waypoints[i];
+
+		if ( !isdefined( wp ) || !isdefined( wp.origin ) || !isdefined( wp.children ) )
+			continue;
+
+		keep = [];
+
+		for ( j = 0; j < wp.children.size; j++ )
+		{
+			child = wp.children[j];
+
+			if ( !isdefined( child ) || !isdefined( level.waypoints[child] ) )
+				continue;
+
+			cwp = level.waypoints[child];
+
+			if ( wp.type == "climb" || wp.type == "prone" || cwp.type == "climb" || cwp.type == "prone" )
+			{
+				keep[keep.size] = child;
+				continue;
+			}
+
+			a = wp.origin + ( 0, 0, 40 );
+			b = cwp.origin + ( 0, 0, 40 );
+
+			if ( !sighttracepassed( a, b, false, undefined ) )
+			{
+				cut++;
+				continue;
+			}
+
+			mid = ( ( wp.origin[0] + cwp.origin[0] ) * 0.5, ( wp.origin[1] + cwp.origin[1] ) * 0.5, ( wp.origin[2] + cwp.origin[2] ) * 0.5 );
+			below = playerphysicstrace( mid + ( 0, 0, 64 ), mid + ( 0, 0, -384 ), false, undefined );
+
+			if ( !isdefined( below ) || abs( below[2] - mid[2] ) > 96 )
+			{
+				cut++;
+				continue;
+			}
+
+			keep[keep.size] = child;
+		}
+
+		wp.children = keep;
+	}
+
+	setarchive( "printconsole", "BOTS: waypoints " + getdvar( "mapname" ) + " edge prune: " + cut + " bad links cut" );
+}

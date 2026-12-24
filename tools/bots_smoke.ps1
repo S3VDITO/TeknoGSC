@@ -28,7 +28,11 @@ function Say($m) { Write-Host ("[{0}] {1}" -f (Get-Date -Format "HH:mm:ss"), $m)
 if (-not $NoDeploy) {
     Say "deploy: dist/custom_scripts -> game"
     Copy-Item -Path (Join-Path $Repo "dist\custom_scripts\maps") -Destination (Join-Path $Game "custom_scripts") -Recurse -Force
-    # (the old compile cache is gone: the loader recompiles every source on every map load)
+    # stale compile cache = the loader serves DELETED/RENAMED scripts from it (a file named
+    # bots (old flat layout) also blocks creating the bots/ cache DIRECTORY -> new-path scripts
+    # silently never load). The loader rebuilds the whole cache from digests, purging is safe.
+    $cache = Join-Path $Game "custom_scripts\.cache"
+    if (Test-Path $cache) { Remove-Item $cache -Recurse -Force; Say "deploy: purged custom_scripts\.cache" }
     $dll = Join-Path $Repo "dist\d3d9.dll"
     if ((Test-Path $dll) -and ((Get-Item $dll).LastWriteTime -gt (Get-Item (Join-Path $Game "d3d9.dll")).LastWriteTime)) {
         Copy-Item (Join-Path $Game "d3d9.dll") (Join-Path $Game ("d3d9.dll.prev-" + $Tag)) -Force

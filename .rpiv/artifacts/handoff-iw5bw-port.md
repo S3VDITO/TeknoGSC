@@ -1,0 +1,160 @@
+# Handoff: iw5_bot_warfare 1:1 port → TeknoGSC loader (2026-12-24 ~07:40)
+
+## Mission
+Port ineedbots/iw5_bot_warfare (v2.3.0, Plutonium MW3 GSC bot mod) 1:1 onto TeknoMW3 dedicated server via the TeknoGSC loader (repo `/c/Users/evgen/TeknoGSC-ref`, branch main, commit 4139793). End state: DM/war on mp_dome, 10 bots join+spawn+navigate+fight, verified via `tools/bots_smoke.ps1`. User: «добивайся работы, не останавливайся, чтобы всё работало к моему приходу!!!»
+
+## THE COMPLETE ROOT-CAUSE MODEL (all proven by bisect this session)
+
+### What works
+1. **`data = cb - size` in hook_core.h (line ~1357)** — funcAddr = data+len+off = cb+off. DO NOT TOUCH.
+2. **Name-based far calls INTO loader-built scripts** (`maps\mp\bots\_bot_utility::f()`) — work. Proof: wait_for_builtins, load_waypoints, main_map→bots_wp_cur→wps_dome (209 waypoints), List().
+3. **All local/thread/builtin/level-field code** — works. 
+4. **Minimal init (mini7 run)**: curated bw_init (dvar storms, Lists, perkdata, fullautoguns, all threads incl. addNotifyOnAirdrops/watchScrabler/watchRadar/auditModels/handleBots/onPlayerChat, localized turret loop) = 2 min clean, 20 ClientBegin, 0 crash.
+5. **The engine's own fixup for stock-side → loader-built calls** (e.g. stock _tweakables override calling our entry) — works.
+6. **crashcatch now dumps VM state**: `GSCVM state: scriptId=0x.. funcId=.. codecur=0x..` in crash log (added to loader/crashcatch.c).
+
+### What breaks — THE GHOST
+**Any far call from a loader-built script into a STOCK script** (`common_scripts/utility::array_thread`, even indirect `[[ level.bots_sr[...]]]`, even through the bridge) = crash `0xC0000005 eip=0x4DECA6 read @0x22E8119D` (constant ghost address across ALL runs).
+
+**Mechanism (fully decoded):** loader-built scripts get a `SptHeader` CLONE of `g_templateHeader` (= _globallogic/_missions stock header). The header's **import list / function-table belong to the TEMPLATE script, not ours**. When the VM hits a far-call site (`29 00 00 00` unpatched operand or `OP_GetFunction <slot>`), resolution goes through the script's own import list → finds the TEMPLATE's entries (wrong/placeholder) → falls back to placeholder funcAddr = template.data + len + 1 + off = **0x22E8119B+1 = 0x22E8119C (the template's zone buffer — UNMAPPED by crash time)** → VM jumps there → fetch fault. 
+
+**Evidence:** crash cursor decodes to executing `_bot.gsc` code at offset 0x5A8 (`_bot.code` @0x5A0 = `0a 00 00 67 ff ff 18 2f...`, the `86 6e 01` = OP_GetFunction slot 366 pattern). The `fixup: skipped (no code base)` lines (fixupfix.c) = the engine's own far-call fixup pass SKIPS our scripts entirely (codeptrFix[1]==0 for non-FF scripts) → operands stay zero → runtime resolution → broken import list → ghost.
+
+**The bridge (level.bots_sr refs) does NOT fix it** — the ref values come from OP_GetFunction slot-based fetches → same broken table. The "allow=1" success in early runs was luck/misattribution.
+
+### Bisection proof chain (runs this session)
+- mini2: bw_init = {wait_for_builtins, load_waypoints} only → CLEAN (all far calls into our own scripts work)
+- mini3: + hook_callbacks, dvar storms, updateTargetUpdateInterval, target_burst_limit, List() → CLEAN
+- mini4: + perkdata/default_perk/distances/bots/fullautoguns/gamemark → CLEAN
+- mini5/6: + fixGamemodes/fixPredMissile/chopperWatch/onPlayerConnect threads (chopperWatch/onPlayerConnect don't exist in iw5bw — hallucinated, removed) → compile error, fixed
+- mini7: real upstream thread set (bw_onplayerconnect renamed!, addNotifyOnAirdrops, watchScrabler, watchRadar, auditModels, handleBots, onPlayerChat), NO array_thread → **2min CLEAN, 20 ClientBegin**
+- mini8: mini7 + `array_thread(getentarray("misc_turret",...), ::turret_monitoruse_watcher)` DIRECT → CRASH (the stock far call!)
+- bw20/21/22: full upstream init + 153-ref bridge + array_thread bridged/localized → CRASH anyway (crash in a thread body post-init — some stock call in handleBots/bot_wait_for_host chain or another bridged path)
+- mecha probes crashed before their marks (other threads die first)
+- thmark: all thread CREATION statements complete; death is in first slices of thread bodies
+
+## Current deploy state (game dir: `C:\Games\Call of Duty - Modern Warfare 3`)
+- d3d9.dll: built 07:22 (entryhook STEP2 BotCmd_Reassert before g_entryOrig; rewind hard-disabled in VarPoolRewindAtLoad `if (g_poolSnapDone >= 0) return;`; per-fetch reassert = noop `(void)0` in HookFindAsset; crashcatch GSCVM dump added)
+- Scripts: FULL fresh port pipeline (port_iw5bw.py + bw_bridge.py 153 stock refs + field→array conversion 559 sites + manual `_custom_map.gsc` main_map dispatch + `bw_onplayerspawned` disambiguation + compile ALL OK) — BUT array_thread replaced with a local turret loop in `_bot.gsc`
+- `_bot.gsc` has B4-B26 setarchive marks for crash-position tracking
+- Entry chain (_tekno_entry): bw_bridge_init → bw_adapter_init → bw_init → bw_chat_init → bw_menu_init → bw_wp_editor_init, threaded from `_tweakables.gsc:305` via `maps\mp\_tekno_entry::start()`
+
+## Ranked fix paths (next session should start here)
+
+### Path A (most correct, ~2h): make loader-built scripts have REAL import lists
+The engine's fixup (Scr_FixupFarCalls 0x4D6950, hooked in fixupfix.c) needs `codeptrFix[1]` (code base) ≠ 0 AND the script's REAL import list to resolve each import by (scriptSLid, funcSLid). The .gscbin compiled by gsc-tool HAS an import section (script/func names) that the loader currently ignores (only stack+code copied). Fix = in hook_core.h NEW-script path: parse the gscbin import section, canonicalize names via the engine's SL function (loader already does name→id probes), build the import array, write it into the cloned header (replace template's). Then either seed fixupfix with code base or let the VM's runtime resolution find imports in the REAL list. Disasm reference: deserializer 0x4DE8D0 shows header layout; fixup 0x4D6950 (see rizin dump in transcript): per-import loop, patch = (codeptrFix[0] − site)*4 into 3 bytes at site; codeptrFix[0] = per-import funcAddr set by the caller; codeptrFix[1] = code base (the != 0 gate).
+
+### Path B (fastest to bots fighting, ~1h): REMOVE ALL STOCK SCRIPT CALLS from iw5bw
+The mod's stock script calls (~30 distinct functions: array_thread, array_combine, getperkforweapon, table_* wrappers (builtin tablelookup exists!), allowteamchoice, allowclasschoice, isvalidclass, gameflagwait, etc). Replace in port_iw5bw.py tekno_patch with:
+- builtins where possible (tablelookup, array ops often have builtin equivalents: `size`, `int`, `float`, `isdefined`)
+- inline the trivial ones (gameflagwait = while(!gameflag(f)) level waittill(f) — ALREADY DONE in _bot_script.gsc:1949)
+- write local GSC reimplementations into _bot_utility (array_combine/array_thread/array_removeundefined are trivial loops)
+- stub the gameplay-stock calls that only touch gametype internals (allowteamchoice → return true; isvalidclass → tablelookup-based reimpl)
+mini7 PROVED this architecture runs clean for 2 min. The remaining unknown: does the bot THINK path (start_bot_threads → aim/movement loops) contain more stock calls — grep the split for remaining direct stock calls after the replacements; every one must go.
+
+### Path C (diagnosis first, 15 min): find WHERE bw22 dies
+bw22 has B4-B24 marks; all print; crash is after. Add marks into the thread bodies (fixGamemodes first loop iteration, handleBots before addBots, bot_wait_for_host entry/exit) → rerun → last mark = the killer. Then Path B just that function and iterate. NOTE: mini7 (same threads, direct calls, NO other bridged sites) ran clean 2 min with 20 ClientBegin — so the crash likely needs BOTH the bridge present AND a stock call path — or the crash is in a thread body's stock call that mini7 also had but never executed (prematch never ended in mini7? bots_add pump bots vs manage_fill...). Consider checking whether mini7 bots ever spawned (session=playing) — no evidence either way in its log.
+
+## Key facts (verified)
+- DM recipe `FFA_default` (not dm_default); war recipe `TDM_default`; test: `powershell -ExecutionPolicy Bypass -File tools/bots_smoke.ps1 -Tag X -Minutes N -Gametype war -Map mp_dome -Dspl "mp_dome,TDM_default,1" -Bots 10 [-NoDeploy]`
+- Smoke deploy purges `.cache`; kill server between runs (`taskkill //F //IM TeknoMW3.exe` via smoke script)
+- gsc-tool: `python tools/port_iw5bw.py --compile` (stages + compiles -g iw5 -s pc); `--verify` = definitions CLEAN; audit gate kills auditModels (20Hz getentarray crash)
+- Cache: game `.cache/maps/mp/bots/*.code` = latest compiled binaries (useful for byte archaeology)
+- rizin at `/c/Tools/Cutter/Cutter-v2.5.0-Windows-x86_64/rizin.exe`; iw5mp_server.exe
+- `python` not python3; cp1252 console (no unicode prints); /tmp = %TEMP%
+- Old port control: git HEAD dist worked perfectly (31 spawns) — self-contained, NO stock script calls by design. iw5bw upstream source: `/tmp/iw5bw/maps/mp/bots/_bot.gsc` etc (NOTE: source layout = `maps/mp/bots/`, NOT scripts/mp/bots!)
+- The iwillbearight idea: upstream `_bot.gsc` thread list at lines 292-307; thread targets must use RENAMED names in the split (`bw_onplayerconnect` not `onPlayerConnect`, etc — see port_iw5bw.py rename tables, all lowercase)
+
+
+
+## UPDATE (same session, ~08:05) — the localize architecture + the deferred-import fatal
+
+### Built this session (WORKS, compiles ALL OK)
+- `tools/bw_stock_local.py` (regenerate inline - the final version is in the transcript): copies 457 stock functions VERBATIM from `C:\Users\evgen\iw5-scripts` into `dist/custom_scripts/maps/mp/bots/_bw_stock_local.gsc` (transitive closure over call graph, string/comment-aware brace matching starting AT the opening brace (m.end()-1!), multi-script candidates via a global func->scripts index; NO_EXTRACT = _hud_util + _quickmessages; NO stubs - builtins resolve natively, only missing names error).
+- Localizer (inline in transcript): in every split .gsc: (1) `#include maps\mp\bots\_bw_stock_local;` prepended (files have NO includes normally - gsc-tool resolves project-wide + staged stock gscbins); (2) ALL qualified stock calls rewritten to `maps\mp\bots\_bw_stock_local::<func>(`; (3) bridged sites `[[ level.bots_sr["KEY"] ]]( ` -> same qualified form; (4) the UNQUALIFIED stock calls gsc-tool binds to staged stock gscbins (maxvehiclesallowed, isjuggernaut, currentactivevehiclecount, inovertime, allowclasschoice, gettimepassed, allowteamchoice, wasonlyround, cointoss) rewritten to the qualified local form.
+- `_bw_stock_bridge.gsc` = neutralized (init does nothing); bridge refs gone from mod files.
+- RESULT: 0 stock far-calls from mod scripts except 8 unqualified ones (fixed), compile ALL OK, all 12+1 scripts load.
+
+### THE FATAL + THE SOFTEN (loader changes this session)
+- The engine's deferred-import resolver FUN_004d6800 (runs per script load for pending far-call sites): resolves (scriptId, funcId) via 0x4d90a0 (SUCCESS - the loader registered our functions), then fetches the FUNCTION NAME string via 0x4d8910 -> NULL (the canonical string for the compiled id is missing - the engine's stack re-parse of loader-built scripts doesn't register all of them) -> **FATAL Com_Error("unknown function") at 0x4d6858** (bw31/bw33: clean shutdown right after _bot_script loads).
+- Fix attempt in fixupfix.c `SoftenDeferredImportFatal()`: patch 0x4D6856 `75 0F` (jnz) -> CLEAN RETURN (17-byte overwrite: 5F 5E 83 C4 18 C3 + nops; the epilogue at 0x4d6889 sits INSIDE the patch-write block so a short jmp there crashes - bw35 eip=0x4D688A).
+- RESULT bw36: "Scripts initialized successfully" now happens, init B4-B24 all print, BUT a STOCK script's far-call site (codecur 0x22BF47D7, scriptId=0xED) that ALSO hit the softened path is now left unpatched -> VM runtime resolution -> ghost jump 0x22B40D6B -> 0x4DECA6 crash. So the canonical-string-missing problem affects STOCK sites too (their name-string fetch fails the same way!), and leaving them unpatched breaks them.
+
+### THE ACTUAL ROOT (next session's fix target)
+**The compiled import sites reference (scriptId, funcId) pairs whose canonical name strings are not in the engine's SL table at deferred-resolution time.** Two possible directions:
+1. **Register the missing canonical strings in the loader**: the deferred-store path at 0x4d6895 uses 0x4d9ab0/0x4d9220 to CREATE strings. Make SoftenDeferredImportFatal (or a hook of 0x4d6800) create the missing string via the same engine functions instead of returning, then fall through to the normal patch. Signature to confirm via rizin: 0x4d9220(esi, eax) after 0x4d9ab0(esi, arg3).
+2. **Understand why stock sites hit it in bw36 but not earlier** (mini-series never reached it because the fatal fired for OUR sites first; with the soften, the stock sites' own missing strings surface). Maybe the loader's hotcache compiler assigns ids fine but the engine re-parse of loader-built stacks skips SOME canonical entries (see hook_core.h line ~502 comment about stack cursor desync).
+
+### Run history this session
+bw30: 12 scripts compile+load, fatal unknown-function shutdown; bw31: same; bw33 (VM dump): fatal during load (VM state all zero = not in gameplay); bw34 (soften v1 = jmp deferred-store): Scripts initialized OK, init completes, stock-site ghost crash 0x22B40D6B; bw35 (jmp epilogue 0x4d6889): write-fault 0x4D688A (pop inside patch block); bw36 (inline clean-return): same stock-site ghost as bw34.
+mini-series (before localizer): mini7 = clean 2min 20 ClientBegin (curated init, direct our-own calls, no array_thread, no _bw_stock_local).
+
+### IMMEDIATE NEXT STEPS
+1. rizin: disassemble 0x4d6770 (the import-ref splitter) and 0x4d9ab0/0x4d9220 (string create) to nail the arg semantics of 0x4d6800.
+2. Implement direction 1: hook 0x4d6800 entirely: run the two lookups ourselves; if the function-name string is missing, create it (0x4d9220 path) and call the original; if the PAIR is unresolvable, jump to the deferred-store path (original behavior).
+3. If that's too deep: alternative = make the loader register EVERY (id -> "script::func") canonical string our compiled stacks contain. The stack blobs are parsed already (loader reads stack blob); the canonical entries are in there as (id, string) pairs - copy them into the engine table with the engine's own add-function.
+4. There is also a chance the stock-site ghost in bw36 = the OLD stale-displacement issue for stock->stock calls whose target zone moved after the map FF reloaded - check whether the crash site (scriptId 0xED) code offset + the operand decodes to a deferral store (type 7).
+
+
+
+## FINAL UPDATE (session end ~11:30)
+
+### State: stable boot, late ghost remains
+- bw89 = the current deploy: soften-v3 (0x4d6856 clean return, fixupfix.c) = boot completes
+  ("Scripts initialized successfully"), all init marks pass, NO boot fatal.
+- The remaining crash = at ~11 s of gameplay-init: `eip=0x4DECA6 read/write @0x22B40D6B`
+  (the address varies with the run's template capture!) — the VM executing a
+  placeholder-patched far-call site in a STOCK script.
+
+### The COMPLETE decoded mechanism (do not re-derive!)
+- `0x4D90A0` = **not** the pair lookup! It is a 12-byte tail-jump THUNK into `0x4d9030` =
+  **the varpool string/entry accessor** `SL_Get(type, id)`: entry = varpool[((type&1)*0xC800 + id)*16 + 0x1D87B00];
+  returns entry[0] = the char* for string entries, the funcAddr for function-pair entries.
+  The caller chain at 0x4d6d1e: GetString(0x4d8910) → 0x4d90a0 → the entry value.
+- The deferred resolver FUN_004d6800(scriptObj, nameId, codeptr): pair lookup via the varpool,
+  edx = the loaded flag; the patch path needs the FUNCTION's canonical name string
+  (0x4d8910(localA, nameId)); missing → FATAL 0x4d6858 (softened now).
+- The late ghost: for pairs whose function record = missing (the loader-built stack parse
+  misses some functions — the known stack-cursor desync), the lookup returns the
+  TEMPLATE's address (g_templateHeader zone = varies per run: 0x22E8119B / 0x22B4xxxx);
+  the site gets patched with it; at gameplay the VM jumps there = freed/misaligned.
+- My p90-guard experiments (detouring 0x4d9030) = mechanically correct chain (E9 → thunk →
+  C wrap → naked → trampoline) but the forced-miss/redirect still died later (write @2
+  inside a stock script = the VM executing with stale varpool values). The guard code =
+  KEPT in hook_core.h, env-gated OFF (`TEKNO_P90GUARD=1` re-enables). Log prefix: p90guard/p90wrap.
+- The 0x22B35A98/0x22B35A92 crashes (write @2) = the VM executing with a corrupted varpool
+  base — happened in guard variants AND with the guard off (bw55) — the same stale-entry root.
+
+### The real fix (next session, ranked)
+1. **Fix the stack-cursor desync**: compare xsk's stack blob layout vs a stock gscbin's
+   decompressed stack (the transcript has both hexdumps: stock utility.gscbin = records of
+   (u32 len, u16 id) pairs with ids 0x8AF+; loader = type-9 inline strings). The engine's
+   deserializer 0x4DE8D0 parses BOTH (the old port worked!) — find WHICH record type the
+   deserializer miscounts for large scripts (the import/function records) and either
+   post-process the stack blob in the loader (rewrite to the stock layout) or patch the
+   deserializer's skip logic.
+2. **Or: register the missing function records after the parse**: walk each built script's
+   code, find every far-call site, resolve (script, func) by name via the engine's own
+   canonical machinery (0x4D6DA0 creates canonical ids!), and patch the operands ourselves —
+   the loader knows cb per script; the funcAddr = cb + codeOffset of the function in ITS OWN
+   gscbin (parseable from the compiled .code + the xsk output!). This bypasses the varpool
+   entries entirely.
+3. The guard/redirect approach = half-working: keep TEKNO_P90GUARD=1 for experiments.
+
+### Quick facts for the next session
+- quickrun.sh = /tmp/quickrun.sh (bash; TEKNO_GSC_TRACE=1 enabled): deploy + run N seconds +
+  kill + save the log to smoke/<tag>/. The crash/fatal = catchable in 9-11 s.
+- CLAUDE.md = written at the repo root (the fast-run protocol + the architecture facts).
+- bw_stub: dist/custom_scripts/maps/mp/bots/_bw_stub.gsc + the preload line in
+  dist/custom_scripts/_preload.txt; the loader sets StubFuncAddrSet(cb) when built (hook_core.h
+  NEW-script path). Currently unused by the disabled guard — the redirect idea = still viable
+  once the real pair lookup is identified.
+- hook_core.h = RESTORED from git + 3 re-applied fixes (data=cb−size, the rewind disable,
+  the env-gated p90 guard). Everything else (farlog/crashcatch/conlog/fixupfix/d3d9) = intact.
+- The loader build: `cd loader && cmd //c ".\build.bat"`.
+
+## Also fixed this session (already committed to dist/loader)
+- port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
+- The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)
+- `_bot_script.gsc:1949` gameflagwait inlined (survives re-port? NO — manual edit, re-apply via tekno_patch ideally)
+- array_thread → local turret loop in `_bot.gsc` (manual, re-applies after re-port via tekno_patch ideally)

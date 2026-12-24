@@ -47,6 +47,13 @@ static void __cdecl EntryHook(void)
         // once a frame has run (read-only peek, the same globals the frame writes before 0x4e19d0)
         Log("entryhook:   VM frame globals: script=%ld func=%ld", *VM_SCRIPT_ID, *VM_FUNC_ID);
     }
+    // STEP 2 (iw5bw-port): re-assert the dispatcher slots HERE - after every script is loaded
+    // and linked, BEFORE the VM executes a single opcode. The engine rebuilds the builtin table
+    // when the map's fastfile loads (which happens between the gametype-chain script loads and
+    // this point), wiping setarchive/addtestclient/setrank; GSC code running before the ~1 s
+    // install-poll re-assert ticked hit Tekno's bare-ret stubs (unpushed builtin return => VM
+    // stack shift => silently dead mod or the 0x22E8xxxx ghost jump; smoke fix35 vs war5).
+    { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
     if (g_entryOrig) g_entryOrig();
 }
 

@@ -24,9 +24,9 @@ for d in examples/bots/mp_*; do n=$(basename "$d"); for f in "$d"/wps_*.gsc; do 
 [ $fail = 0 ] && cc examples/bots/bots_grenade.gsc maps/mp/bots_grenade
 [ $fail = 0 ] && cc examples/bots/bots_chat.gsc maps/mp/bots_chat
 [ $fail = 0 ] && cc examples/bots/bots_killstreak.gsc maps/mp/bots_killstreak
-# infect gametype: the bridge override + the logic script (must both compile clean; the
-# bridge additionally has to fit the stock slot - measured live: stack 8040 / code 5394,
-# the bridge compiles to ~0.5 KB total, so the fit is checked by the loader at map load)
+# infect gametype: the bridge override + the logic script (stock + the survivor progression layer)
+# (must all compile clean; the bridge additionally has to fit the stock slot - measured live: stack
+# 8040 / code 5394, the bridge compiles to ~0.5 KB total, so the fit is checked by the loader at map load)
 [ $fail = 0 ] && cc examples/infect/infect.gsc maps/mp/gametypes/infect
 [ $fail = 0 ] && cc examples/infect/infect_custom.gsc maps/mp/infect_custom
 # bots.gsc far-calls maps/mp/bots_wp_cur (a virtual script the loader writes per map, hook_core.h

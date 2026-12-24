@@ -70,6 +70,12 @@ static SptHeader*  g_pendingHeader = NULL;
 static BOOL        g_pendingCodeOver = FALSE;
 static char         g_pendingName[96] = "";     // engine name of the script being parked (for the console line)
 static SptHeader*  g_templateHeader = NULL;
+// iw5bw-port: the resolved address of maps/mp/bots/_bw_stub::bw_stub - the redirect target for
+// placeholder-bound pair lookups (see the p90guard comment below). Static in this header =
+// shared by the guard and the build path (both run in the d3d9.obj TU).
+static unsigned g_stubFuncAddr = 0;
+static unsigned StubFuncAddrGet(void) { return g_stubFuncAddr; }
+static void StubFuncAddrSet(unsigned a) { g_stubFuncAddr = a; }
 static const char* g_dumpName = "maps/mp/gametypes/dm";
 static volatile LONG g_dumpArmed = 0;
 
@@ -219,6 +225,104 @@ static void Log(const char* fmt, ...)
     g_progressTick = GetTickCount();
     if (g_loadActive && n > 32 && strstr(buf, "Server started - map")) g_loadActive = 0;   // the map is up: hang watchdog off
 }
+
+// ---- iw5bw-port: placeholder-guard on the pair lookup body (0x4d9030) -------------------
+// 0x4d9030 = the pair lookup __cdecl(table, id): returns the loaded function's address, or -
+// for an unregistered pair - the address derived from the GLOBAL TEMPLATE record
+// (g_templateHeader's zone). The deferred far-call resolver 0x4d6800 treats edx != 0 as
+// "target loaded" and patches the far-call operand with THAT placeholder address; when the
+// placeholder's buffer is gone the VM jumps into freed memory: the 0x4DECA6 /
+// read @0x22B4xxxx ghost (bw34-bw55). Guard: when the result lands inside the template span,
+// force edx = 0 (a miss) so 0x4d6800 takes the deferred-store path; the VM then resolves the
+// call by name at execution time (works for loader-built targets - the mod's stock calls live
+// in _bw_stock_local - and for stock targets whose canonical strings exist).
+// Chain: 0x4d9030 (E9) -> DetourThunk (asm) -> Lookup90Wrap (C) -> Lookup90ViaTramp (asm)
+//        -> g_90tramp (stolen bytes + jmp into 0x4d9030+9).
+static unsigned char g_90tramp[16];      // 9 stolen bytes + E9 back into 0x4d9039
+static unsigned g_90trampAddr = 0;       // the trampoline's address (for the asm call)
+static unsigned g_90edx = 0;             // the body's edx ("loaded" flag), saved by the asm
+static unsigned g_90hits = 0;
+
+static void __declspec(naked) Lookup90ViaTramp(void)   // __cdecl(a1, a2) -> eax, edx in g_90edx
+{
+    __asm
+    {
+        pop ecx                          // our return address (into Lookup90Wrap); esp = &a1
+        call dword ptr [g_90trampAddr]   // trampoline: ret=next-instr, a1 at +4, a2 at +8
+        mov g_90edx, edx
+        jmp ecx                          // tail-return; eax = the lookup result
+    }
+}
+
+// __cdecl(a1, a2): calls the original via the trampoline, guards the result. edx is returned
+// via g_90edx (the C caller reads it right after).
+static unsigned g_90wrapRet = 0;
+static void __cdecl Lookup90WrapCalc(unsigned a1, unsigned a2)
+{
+    static LONG n = 0;
+    LONG me = InterlockedIncrement(&n);
+    if (me < 12) Log("p90wrap[%d]: a1=%08X a2=%08X", me, a1, a2);
+    unsigned r = ((unsigned (__cdecl*)(unsigned, unsigned))Lookup90ViaTramp)(a1, a2);
+    unsigned lo = 0, hi = 0;
+    if (g_templateHeader)
+    {
+        lo = g_templateHeader->data;
+        hi = lo + g_templateHeader->len2 + g_templateHeader->fieldC + 64;
+    }
+    if (lo != 0 && r >= lo && r < hi)
+    {
+        // inside the template span -> the pair is unregistered: return the address of the
+        // persistent bw_stub() function (an empty GSC body = returns undefined) so the far
+        // call lands somewhere real and harmless instead of the ghost/fatal.
+        if (g_stubFuncAddr) r = g_stubFuncAddr;
+        else { g_90edx = 0; r = 0; }     // the stub is not built yet: force a miss
+        g_90hits++;
+    }
+    g_90wrapRet = r;
+}
+
+unsigned StubFuncAddrGet(void); void StubFuncAddrSet(unsigned a);   // the defs at the bottom
+static void __declspec(naked) Lookup90GuardC(void)     // __cdecl(a1, a2); jmp-target from fn
+{
+    __asm
+    {
+        mov ecx, dword ptr [esp + 4]     // arg1
+        mov edx, dword ptr [esp + 8]     // arg2
+        push edx
+        push ecx
+        call Lookup90WrapCalc            // cdecl(a1, a2)
+        add esp, 8
+        mov eax, g_90wrapRet
+        mov edx, g_90edx                 // the caller reads edx = the loaded flag
+        ret 8                            // cdecl cleanup
+    }
+}
+static void SoftenDeferredImportFatalInner(void)
+{
+    BYTE* fn = (BYTE*)0x4D9030;           // 0x4D90A0 = a 12-byte tail-jump thunk into this body
+    char b[80]; unsigned p = 0;
+    for (int k = 0; k < 16 && p < sizeof(b) - 4; k++) p += (unsigned)_snprintf(b + p, sizeof(b) - p - 1, "%02X", fn[k]);
+    b[p] = 0;
+    Log("p90guard: 0x4D9030 prologue = %s", b);
+    static const BYTE EXPECT[] = { 0x8B, 0x44, 0x24, 0x08, 0x8B, 0x4C, 0x24, 0x04, 0x56 };
+    if (memcmp(fn, EXPECT, 9) != 0) { Log("p90guard: prologue mismatch - NOT hooked"); return; }
+    memcpy(g_90tramp, fn, 9);
+    g_90trampAddr = (unsigned)(ULONG_PTR)g_90tramp;
+    g_90tramp[9] = 0xE9;
+    *(LONG*)(g_90tramp + 10) = (LONG)((LONG_PTR)(fn + 9) - (LONG_PTR)(g_90tramp + 14));
+    DWORD op; VirtualProtect(g_90tramp, sizeof(g_90tramp), PAGE_EXECUTE_READWRITE, &op);
+    VirtualProtect(fn, 5, PAGE_EXECUTE_READWRITE, &op);
+    // DISABLED (bw78-bw87): the chain works mechanically but the guard's forced-miss/redirect
+    // changes the boot flow and the server still dies later (write @2 inside the stock zone).
+    // The 0x4d9030 function = SL_GetString-varpool (NOT the pair lookup I assumed - see the
+    // handoff). Keep this off until the real pair-lookup address is identified.
+    if (GetEnvironmentVariableA("TEKNO_P90GUARD", NULL, 0) != 1) return;
+    fn[0] = 0xE9;                                          // JMP the detour thunk
+    *(LONG*)(fn + 1) = (LONG)((LONG_PTR)(void*)Lookup90GuardC - (LONG_PTR)(fn + 5));
+    VirtualProtect(fn, 5, op, &op);
+    Log("p90guard: 0x4D9030 hooked (placeholder pairs forced to miss)");
+}
+
 
 static void WriteJump(BYTE* at, void* target)
 {
@@ -1021,6 +1125,8 @@ static void VarPoolsProtectedReset(void)
 // the cursor back BEFORE each rotation's spawn burst. TEKNO_NO_HINTREWIND=1 disables.
 static void VarPoolRewindAtLoad(void)
 {
+    return; // iw5bw-port (fix41): DISABLED - the init VM crash signature tracks this feature
+    return;
 	BYTE* base = (BYTE*)(ULONG_PTR)0x1D87B00;
 	DWORD h0 = *(DWORD*)(ULONG_PTR)0x1F3BB60, h1 = *(DWORD*)(ULONG_PTR)0x1F3BB68;
 	if (h0 > 512)
@@ -1126,6 +1232,34 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
             if (g_idResolvedDbg < 600) { g_idResolvedDbg++; Log("fetch id %s -> %s", name, resolved); }
             name = resolved;   // everything below (log, cache, console, built cache) speaks the engine path
             cameById = 1;
+        }
+    }
+    // iw5bw-port: the preload trigger - the gametype scripts are fetched through this hook by
+    // TOKEN ID (the name above resolves to maps/mp/gametypes/<gt> only here), and Scr_LoadScript
+    // (LoadScriptHook) never sees their names on war/TDM servers (bw84/bw85).
+    if (g_preloadCount > 0 && !g_preloadDone && name && strncmp(name, "maps/mp/gametypes/", 18) == 0)
+    {
+        static const char* probe2[] = { "maps/mp/gametypes/_globallogic", "maps/mp/_utility", "maps/mp/gametypes/_damage", "maps/mp/gametypes/_playerlogic", "maps/mp/gametypes/_gamelogic" };
+        for (int k = 0; k < 5; k++)
+        {
+            SptHeader* oh = (SptHeader*)g_orig(0x27, (int)(ULONG_PTR)probe2[k], 1);
+            if (oh && oh->len2 > 0 && oh->fieldC > 0 && (!g_templateHeader || oh->len2 > g_templateHeader->len2))
+            {
+                if (!g_templateHeader) g_templateHeader = (SptHeader*)HeapAlloc(g_heap, HEAP_ZERO_MEMORY, sizeof(SptHeader));
+                *g_templateHeader = *oh;
+                Log("p90guard: template <- %s (len2=%u code=%u)", probe2[k], oh->len2, oh->fieldC + 1);
+            }
+        }
+        if (g_templateHeader)
+        {
+            g_preloadDone = 1;
+            for (int i = 0; i < g_preloadCount; i++)
+            {
+                if (g_inflightCount < 16) { strncpy(g_inflight[g_inflightCount++], g_preloadList[i], 95); g_inflight[g_inflightCount-1][95] = 0; }
+                int r = ((LoadScriptStubFn)g_loadScriptStub)(g_preloadList[i]);
+                g_inflightCount--;
+                Log("p90guard: preload %s -> %d", g_preloadList[i], r);
+            }
         }
     }
 
@@ -1312,6 +1446,13 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
         nh->len2    = size - 1;                   // engine reads len2+1 = size bytes
         nh->fieldC  = codeSize ? (codeSize - 1) : 0;
         nh->dataEnd = (unsigned int)(ULONG_PTR)cb;
+        // iw5bw-port fix (fix17): the engine registers every function address of a loaded script
+        // as funcAddr = data + len + codeOffset (FUN_004d6800/0x4d6895 path; len = nh->len = our
+        // stack size). With the template's zone pointer in `data` every function of every built
+        // script registered inside an unrelated stock asset's zone buffer and the first far call
+        // jumped into freed zone memory (0x4DECA6, read @0x22E8xxxx - smoke b3k/h2a2).
+        // data = cb - len makes funcAddr = cb + codeOffset: EXACTLY our block.
+        nh->data    = (unsigned int)(ULONG_PTR)(cb - size);
 
         EnterCriticalSection(&g_lock);
         if (g_pendingStack) HeapFree(g_heap, 0, g_pendingStack);
@@ -1339,6 +1480,8 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
         }
         else Log("built-cache full (32): %s is rebuilt from its pair on every map load", name);
         if (code) HeapFree(g_heap, 0, code);
+        // iw5bw-port: the bw_stub script's first function = the deferred-import redirect target
+        if (!_stricmp(name, "maps/mp/bots/_bw_stub")) { extern void StubFuncAddrSet(unsigned); StubFuncAddrSet((unsigned)(ULONG_PTR)cb); Log("p90guard: bw_stub funcAddr = %08X", (unsigned)(ULONG_PTR)cb); }
         Log("NEW script %s (stack %lu/%u, code %lu, block %p cap %lu, map load #%ld) -> built-cache entry %d", name, size, nh->len2 + 1, codeSize, cb, cap, g_mapLoads, g_builtCount);
         ConPrint("[GSC] loaded %s (new script, %lu bytes)\n", name, codeSize);
         return nh;
@@ -1469,7 +1612,7 @@ static int __cdecl LoadScriptHook(const char* name)
     // dm::main() runs, i.e. after _utility/_globallogic/... are loaded, so stock far-call slots
     // (366 = _utility etc.) already exist in the string table and resolve to the engine's ids.
     if (g_preloadCount > 0 && !g_preloadDone && name && strncmp(name, "maps/mp/gametypes/", 17) == 0) Log("preload: trigger-check name='%s' (done=%d)", SafeName(name), g_preloadDone);
-    if (g_preloadCount > 0 && !g_preloadDone && name && strcmp(name, "maps/mp/gametypes/dm") == 0)
+    if (g_preloadCount > 0 && !g_preloadDone && name && strncmp(name, "maps/mp/gametypes/", 18) == 0)   // iw5bw-port: any gametype (war/TDM/dm/...)
 
     {
         // Need a template with a large stack slot; the tiny early scripts won't do.

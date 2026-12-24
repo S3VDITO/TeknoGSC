@@ -25,6 +25,29 @@ static int __cdecl FixupHook(int* codeptrFix, char flag)
     return ((FixupFn)g_stub)(codeptrFix, flag);
 }
 
+
+
+// (the pair-lookup placeholder guard moved into hook_core.h, same TU as g_templateHeader)
+
+// ---- iw5bw-port: soften the deferred-import fatal (FUN_004d6800) ------------------------
+// The deferred far-call resolver raises a FATAL Com_Error("unknown function") at 0x4d6858 when
+// the imported function's canonical name string is missing in the caller's table (the normal
+// case for loader-built scripts). Overwrite the fatal branch (jnz + the push/push/call) with a
+// clean epilogue: the site stays UNPATCHED and the VM resolves it by name at execution time.
+// (bw36: this got "Scripts initialized successfully"; bw52: stable boot + late VM ghost -
+// the remaining blocker, see the handoff.)
+void SoftenDeferredImportFatal(void)
+{
+    BYTE* site = (BYTE*)0x4D6856;
+    if (site[0] != 0x75 || site[1] != 0x0F) { Log("soften: 0x4D6856 bytes %02X %02X unexpected - NOT patched", site[0], site[1]); return; }
+    static const BYTE REPL[17] = { 0x5F, 0x5E, 0x83, 0xC4, 0x18, 0xC3,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+    DWORD op; VirtualProtect(site, sizeof(REPL), PAGE_EXECUTE_READWRITE, &op);
+    memcpy(site, REPL, sizeof(REPL));
+    VirtualProtect(site, sizeof(REPL), op, &op);
+    Log("soften: 0x4D6856 fatal 'unknown function' -> clean return (site left to VM name resolution)");
+}
+
 void InstallFixupFix(void)
 {
     BYTE* fn = (BYTE*)SCR_FIXUP;

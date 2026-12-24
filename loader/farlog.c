@@ -10,16 +10,31 @@
 typedef unsigned int (__cdecl *GetFnFn)(int scriptObj, int funcId);
 static BYTE g_stub[32];
 static LONG g_n = 0;
+LONG* g_ringPtr = NULL; LONG g_ringIdx = 0;
+void FarLogDumpRing(void)
+{
+    if (!g_ringPtr) { Log("farring: empty"); return; }
+    for (int k = 7; k >= 0; k--)
+    {
+        LONG i = (g_ringIdx - 1 - k) & 7;
+        const char* fname = "?"; const char* sname = "?";
+        __try { fname = (const char*)0x4D7990; fname = ((const char* (__cdecl*)(int))fname)((int)g_ringPtr[i*3+1]); if (!fname || !fname[0]) fname = "?"; } __except (EXCEPTION_EXECUTE_HANDLER) { fname = "?"; }
+        __try { sname = (const char*)0x4D7990; sname = ((const char* (__cdecl*)(int))sname)((int)g_ringPtr[i*3+0]); if (!sname || !sname[0]) sname = "?"; } __except (EXCEPTION_EXECUTE_HANDLER) { sname = "?"; }
+        Log("farring[%d] scriptObj=%08X('%s') nameId=%08X('%s') codeptr=%08X", k,
+            (unsigned)g_ringPtr[i*3+0], sname, (unsigned)g_ringPtr[i*3+1], fname, (unsigned)g_ringPtr[i*3+2]);
+    }
+}
 
 static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
 {
     // Try to show the function name: FUN_004d7990(id) works for FF-SL ids (what stock uses).
     typedef const char* (__cdecl *NameFn)(int id);
-    // log BEFORE the original: on a miss it raises Com_Error("unknown function") and never returns
-    // BEFORE the original: a miss raises Com_Error("unknown function") and never returns.
+    // log BEFORE the original: on a miss it raises Com_Error("unknown function") and never returns.
     // Cheap ring of the last 8 (script, func, codeptr) so the failing one is the last logged.
     static LONG last[8][3]; static LONG idx = 0;
     last[idx & 7][0] = scriptObj; last[idx & 7][1] = nameId; last[idx & 7][2] = (LONG)codeptr; idx++;
+    // iw5bw-port: expose the ring for the crash handler (the last far call before an AV).
+    g_ringPtr = (LONG*)last; g_ringIdx = idx;
     // The per-call Log() is gone: this hook runs on EVERY far call (every maps\mp\x::y() in GSC,
     // hundreds of times a frame with 10 bots) and Log() is a synchronous WriteFile on the game
     // thread - it was the single biggest source of in-game lag. The ring stays: it costs nothing

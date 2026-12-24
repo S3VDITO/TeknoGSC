@@ -86,6 +86,16 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
         return EXCEPTION_CONTINUE_SEARCH;
 
     CONTEXT* c = ep->ContextRecord;
+    // iw5bw-port diagnosis: dump the GSC VM state (which script/function was executing)
+    {
+        DWORD* gsc_sid = (DWORD*)0x01F17B14;
+        DWORD* gsc_fid = (DWORD*)0x01F17B10;
+        DWORD* gsc_cur = (DWORD*)0x01F3E3DC;
+        __try { RawCrashWrite("GSCVM state: scriptId=0x%X funcId=0x%X codecur=0x%08X",
+                              *gsc_sid, *gsc_fid, *gsc_cur); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
+        { extern void FarLogDumpRing(void); __try { FarLogDumpRing(); } __except (EXCEPTION_EXECUTE_HANDLER) { } }
+    }
     // first-chance AV inside OUR OWN d3d9.dll: let SEH (__try) handle it.
     // BUGFIX: the old check did GetModuleHandleEx(EIP) and tested [module, module+0x100000) -
     // for a fault inside the EXE that returned the exe base 0x400000, and 0x400000..0x500000

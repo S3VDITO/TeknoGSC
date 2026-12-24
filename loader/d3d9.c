@@ -30,6 +30,8 @@ extern void DumpStringListLate(void);
 extern void InstallConLog(void);
 extern void InstallStockDump(void);
 extern void InstallFixupFix(void);
+extern void SoftenDeferredImportFatal(void);
+extern void SoftenDeferredImportFatalInner(void);   // hook_core.h (iw5bw-port p90 guard)
 extern void InstallFarLog(void);
 extern void InstallComErrorLog(void);
 extern void InstallScrErrorLog(void);
@@ -211,7 +213,8 @@ static void EarlyInstall(void)
     InstallLoadScriptHook(base, preferred);
     InstallEntryHook();   // TeknoGSC: the server-frame init site, before any map load can reach it
     InstallCrashCatch();
-    InstallConLog(); ConLog_Enable(1); InstallFarLog(); InstallComErrorLog(); InstallScrErrorLog(); InstallSysErrorLog(); InstallFixupFix();
+    InstallConLog(); ConLog_Enable(1); InstallFarLog(); InstallComErrorLog(); InstallScrErrorLog(); InstallSysErrorLog(); InstallFixupFix(); SoftenDeferredImportFatal();
+
 #ifndef TEKNO_NO_BOTS
     InstallBotCmd();
 #endif

@@ -289,7 +289,14 @@ bots_set_goal( origin, radius, keepid )
 		self.bots_goal_seq = 0;
 	}
 
-	goal = spawnstruct();
+	// IW5 never frees a spawnstruct (see below): a fresh struct per goal leaked thousands of
+	// entries per round. Reuse the per-bot struct - the old walk thread dies on the "new_goal"
+	// endon before the fields are rewritten, and bots_goal_is compares seq, not identity.
+	if ( !isdefined( self.bots_goal ) )
+	{
+		self.bots_goal = spawnstruct();
+	}
+	goal = self.bots_goal;
 	goal.origin = origin;
 	goal.radius = radius;
 	goal.time = gettime();
@@ -378,6 +385,7 @@ bots_goal_walk( goal )
 	// next waypoint.
 	if ( distancesquared( self getorigin(), goal.origin ) <= goal.radius * goal.radius )
 	{
+		goal.beat = -1;
 		self notify( "goal" );
 		return;
 	}
@@ -386,7 +394,15 @@ bots_goal_walk( goal )
 	// objective even for a 256 "hang around" or 1024 "spawnkill" goal. Stop the moment we are near enough.
 	self thread bots_watch( "goal", ::bots_cond_within, goal, undefined );
 
+	// heartbeat: goal.beat tells the brains whether this walk is ALIVE (steering the bot and
+	// carrying the combat strafe inside movetowards) or DEAD (returned - arrived/bad_path/gave
+	// up; bots_goal stays set but nothing writes movement any more). The walker stamps -1 on
+	// exit; bots_goal_heartbeat ticks a live beat until then.
+	self thread bots_goal_heartbeat( goal );
+
 	reached = self maps\mp\bots::bots_dowalk( goal.origin, goal.radius );
+	goal.beat = -1;   // the walk is over - any beat after this is stale
+	self notify( "bots_goal_done" );   // stop the heartbeat NOW - it would otherwise stamp over the -1
 
 	if ( !self bots_goal_is( goal ) )
 	{
@@ -400,6 +416,26 @@ bots_goal_walk( goal )
 	else
 	{
 		self notify( "bad_path" );
+	}
+}
+
+// the walk thread's pulse: stamps goal.beat every 0.25 s while the walk lives. The brains'
+// walkalive test reads it (a walk that gave up mid-route leaves the beat stale, so the brain
+// re-locks at once instead of holding a statue). Dies with the walk on new_goal/death.
+bots_goal_heartbeat( goal )
+{
+	self endon( "death" );
+	self endon( "disconnect" );
+	self endon( "new_goal" );
+	self endon( "bots_goal_done" );
+
+	// THE STAMP COMES FIRST in the loop body: the goal struct is REUSED across walks and
+	// carries beat = -1 from the previous walk - a check-first loop saw the stale -1 and
+	// exited without ever stamping (walkalive stayed false forever - nobody walked).
+	while ( isdefined( goal ) && self bots_goal_is( goal ) )
+	{
+		goal.beat = gettime();
+		wait 0.25;
 	}
 }
 

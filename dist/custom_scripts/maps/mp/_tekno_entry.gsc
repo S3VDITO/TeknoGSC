@@ -5,12 +5,35 @@
 //     thread maps\mp\yourmod\yourscript::your_init();
 
 #include maps\mp\_utility;
-#include maps\mp\bots;
 
 start()
 {
-	// Bots: d3d9.dll connects 10 test clients on its own; bots.gsc joins them to a team +
-	// class and drives them (patrol, targeting, aim/fire). No InfinityScript plugin.
-	// (The release build is compiled with TEKNO_NO_BOTS and ships an EMPTY start().)
-	thread maps\mp\bots::bots_init();
+	// _tweakables::init() can run more than once per map load; every extra run would start a
+	// second copy of every bot thread (double "connected" listeners, replayed menu responses).
+	// One shot per map, ever.
+	level.bots_init_calls = ( isdefined( level.bots_init_calls ) ? level.bots_init_calls + 1 : 1 );
+
+	if ( level.bots_init_calls > 1 )
+	{
+		return;   // _tweakables::init() ran again: keep the single bot chain from the first call
+	}
+
+	// On a NEW map tell the pump to drop the previous map's bot slots so they reconnect
+	// (loader/addtestclient.c reclaim sweep; epoch 1 = first map of this process, no-op there).
+	setarchive( "botreclaim" );
+
+	// iw5_bot_warfare 2.3.0 (https://github.com/ineedbots/iw5_bot_warfare), ported 1:1 onto the
+	// TeknoMW3 dedicated server. Upstream start-up is the set of scripts/mp/*.gsc entry shims
+	// (bots.gsc -> _bot::init, bots_chat.gsc -> _bot_chat::init, bots_menu.gsc -> _menu::init,
+	// bots_wp_editor.gsc -> _wp_editor::init) plus the adapter (bots_adapter_piw5.gsc); on
+	// Plutonium each shim's init() runs at gametype start. Here the shims' bodies are these
+	// threads, and the Plutonium adapter is replaced by maps\mp\bots\_bw_adapter_tekno.gsc
+	// (setarchive ops instead of Plutonium builtins). The entry functions were renamed
+	// (init/main are engine tokens on TeknoMW3) - tools/port_iw5bw.py did the mechanical pass.
+	thread maps\mp\bots\_bw_stock_bridge::bw_bridge_init();
+	thread maps\mp\bots\_bw_adapter_tekno::bw_adapter_init();
+	thread maps\mp\bots\_bot::bw_init();
+	thread maps\mp\bots\_bot_chat::bw_chat_init();
+	thread maps\mp\bots\_menu::bw_menu_init();
+	thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
 }

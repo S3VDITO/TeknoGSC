@@ -252,6 +252,10 @@ bots_weapon_recovery_watch()
 	{
 		wait 0.5;
 
+		// NOTE: this gate deliberately has NO infect-zombie skip - the "emptiness in hands"
+		// engine bug (ladders/mantles strip the held weapon) hits zombies too, and without
+		// the recovery their pistol vanished for the rest of the life (the "zombies lose
+		// their gun" report). The fiddle-prone paths (out_of_ammo / reload) stay gated.
 		if ( !isdefined( self.sessionstate ) || self.sessionstate != "playing" )
 		{
 			continue;
@@ -518,6 +522,11 @@ bots_weapon_check_reload()
 	for ( ;; )
 	{
 		wait 0.5;
+
+		// INFECT ZOMBIE: the empty pistol is BY DESIGN - no reload thinking, ever
+		if ( maps\mp\bots_aim::bots_infect_zombie() )
+			continue;
+
 		self bots_weapon_safe_reload();
 	}
 }
@@ -662,6 +671,10 @@ bots_weapon_stance()
 	for ( ;; )
 	{
 		wait 0.25;
+
+		// INFECT ZOMBIE: never crouch/prone - a crawling zombie is a standing zombie's cousin
+		if ( maps\mp\bots_aim::bots_infect_zombie() )
+			continue;
 
 		node = -1;
 
@@ -1118,6 +1131,11 @@ bots_weapon_release_ads()
 // Reserve left -> reload at once. Nothing left at all -> change weapon. Thought at most every 2 s.
 bots_weapon_out_of_ammo( curweap )
 {
+	// INFECT ZOMBIE: the empty pistol is the melee prop, not an emergency - weapon-switching
+	// here made the zombie stop and fiddle with guns mid-chase (the "bots stand" report)
+	if ( maps\mp\bots_aim::bots_infect_zombie() )
+		return;
+
 	now = gettime();
 
 	if ( self.bots_noammo_time != -1 && now - self.bots_noammo_time < BOTS_NOAMMO_RETRY_MS )
