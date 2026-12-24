@@ -45,4 +45,8 @@ start()
 	if ( getdvarint( "bots_chat" ) > 0 ) thread maps\mp\bots\_bot_chat::bw_chat_init();
 	if ( getdvarint( "bots_menu" ) > 0 ) thread maps\mp\bots\_menu::bw_menu_init();
 	if ( getdvarint( "bots_wp_editor" ) > 0 ) thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
+
+	// MapEdit (port of the InfinityScript MapEditz.cs): structures + bot waypoint links +
+	// teleports on mapped maps. Builtins only. Disable: setdvar mapedit_disable 1.
+	thread maps\mp\_mapedit::me_init();
 }

@@ -11,3 +11,4 @@ backup_loader_pre_autobots/
 tokdump.exe
 tokdump.obj
 dist/*.zip
+__pycache__/
