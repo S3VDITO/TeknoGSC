@@ -476,3 +476,76 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
   (56.4k/71.7k), 1 ротация переживается, далее деградация. Долгие сессии = 10 ботов.
   17 ботов = ТОЛЬКО через релокацию child+parent пулов в свободный хвост .data
   (см. SESSION FINAL план выше).
+
+## SESSION 2026-12-24 late night #2 — NOMONO РАБОТАЕТ + КОРЕНЬ ПУЛ-УТЕЧКИ НАЙДЕН И ЗАПАТЧЕН
+
+### НОМОНО: финальная рабочая схема (nomono.c)
+- IAT-хук 15 mono-импортов TeknoMW3S.dll + ДВА 1-байтовых патча jnz->jmp:
+  1) `0x1000C19E` (SHM_FATAL_RVA): "Could not find one or more InfinityScript.SHManager methods."
+  2) `0x1000BE7C` (ASM_NULL_RVA): "Could not load the %s assembly." — сразу после mono_domain_assembly_open.
+- assembly_open -> NULL: image и все SHManager/GameInterface методы = NULL, search_in_image заглушен,
+  SHManager-check пропущен патчем (1). Mono остаётся ЖИВЫМ, но полностью НЕИСПОЛЬЗУЕТСЯ — его
+  GC/finalizer-тредам нечего фейлить. FAKE HANDLES БОЛЬШЕ НЕТ: crash_1.dmp (20:35) доказал, что
+  mono-треды падали на фейках в РАНТАЙМЕ (C0000005 @mono+0xCE588 read @0x14), не только на exit.
+- НЕ ПЫТАТЬСЯ вернуть NULL БЕЗ патча (2): TeknoMW3S имеет ВТОРОЙ фатал "Could not load the %s
+  assembly." (форматная строка VA 0x100530B0, ref 0x1000BE7F) — сервер умрёт до SHManager-проверки.
+- SHManager-интерфейс (из исходников github.com/S3VDITO/InfinityScript + дизасм init1 0x1000BE9E+):
+  TeknoMW3S резолвит по дескрипторам "InfinityScript.SHManager:Initialize/Shutdown/LoadScript/
+  RunFrame/HandleNotify/HandleCall/HandleSay/HandleServerCommand/HandleClientCommand/
+  HandleClientConnect" через mono_method_desc_new+search_in_image, кладёт в глобалы 0x100691Ex,
+  зовёт через runtime_invoke. GameInterface::* регистрируется как internal calls.
+- Официальный репо teknogods/TeknoMW3 НЕ содержит исходников TeknoMW3S.dll (только лаунчер,
+  master server, steam emu).
+
+### ПУЛ-УТЕЧКА: КОРЕНЬ ДОКАЗАН ЧИСЛАМИ (H2PoolProbe расширён)
+- Probe v2: parent chain walk (2 parity-региона, sentinel-heads = записи 0 и 1, chain
+  word+0=prev/+2=next), histogram byte+4, depth-2 атрибуция level-дерева (имена полей через
+  движковый FF-SL 0x4D7990(nameId@+8 u16) — работает: печатает "gametype", "cg_hudObjectiveTextScale").
+- Формат parent-аллокатора 0x4d8b50: batch-курсор [0x1f3bb68] (окно 8, шаг 2 по чётности),
+  потом двусвязная free-цепочка; Sys_Error("exceeded maximum number of parent script variables")
+  ТОЛЬКО когда ОБЕ цепочки пусты. Child-аллокатор 0x4d89b0 — аналогично (head word[region*16+2]).
+- parent free-node: 0x4d8d10 = decRef(word+0 u16); при ==0 -> byte+4=0x18 + вставка в chain.
+  incRef = 0x4d8d00. Refcount-механика!
+- ЭКСПЕРИМЕНТ: серверная команда "kick <num>" ВЫГРУЖАЕТ ДЕРЕВО КЛИЕНТА ЦЕЛИКОМ
+  (used 30702 -> 15709, +15000 узлов в chain за один кик-батч!). А САМА РОТАЦИЯ и GSC-билтин
+  kick() — НЕТ: каждая ротация оставляла ~18.5к узлов мёртвого груза (level-дерево пересоздаётся,
+  маркер bw_gc_probe: "set (fresh level)" оба раза — SURVIVED не было).
+- 0 ботов: базовая линия used=13.5к/71.6к, ротация ЧИСТАЯ (13505->13496->13400).
+
+### ROTKICK (loader/rotkick.c, env TEKNO_ROTKICK=0 выкл): кик всех бот-слотов ПЕРЕД любым
+- ХУКИ: НЕ in-place! У движка есть альтернативный вызов handler+4 (краш 0xC0000096 @+0x10).
+  Вместо этого: cmd_function_t структуры в .data ищутся по паре (nameVA, handlerVA) и поле
+  handler'а ПЕРЕЗАПИСЫВАЕТСЯ на cdecl-обёртку. Скан в ретрай-треде (структуры заполняются
+  Cmd_AddCommand при SV init — EarlyInstall-скан находит 0/5!).
+- Команды: map_rotate 0x4E4130 (gate: флаг 0x575D92C), start_map_rotate 0x4E4640,
+  fast_restart 0x4E2940, map_restart 0x4E2990, map 0x4E5290. KickClientNum = 0x4E4720(num, reason)
+  — cdecl, host-протекция и inactive-check внутри; кикаем ТОЛЬКО g_isBot-слоты.
+- КРАШ-УРОКИ: (1) RotKickAll обязан гейтиться sv_running (0x1B7B424, +0x0C != 0) — стартовый
+  мусор в svs.clients выглядит "активным" клиентом; (2) SV_MAXCLIENTS = 0x049EB68C (svs header,
+  НЕ 0x0757D3E4 — вне образа); (3) Log ДО цикла киков (смерть молча = Log после цикла не писал).
+- ZOMBIE SWEEP: SV_DropClient settles state ОДИН КАДР СПУСТЯ — in-wrapper свип дал "swept 0".
+  Свип перенесён в entryhook.c (Hook-site 0x49F613 — новая карта, игровой поток):
+  g_isBot-слоты с state 0/1/3 -> форс CS_FREE(0) + wipe name(0x670)/userinfo(0x20E94) +
+  BotCmd_ClearSlot + g_isBot=0. БЕЗ свипа: SlotIsFree() (state==0 && adr_type==0 && name==0 &&
+  userinfo==0 && !g_isBot) видел зомби занятыми -> долив садился на слоты 13+ и стагнировал на 5.
+- РЕЗУЛЬТАТ: 3 ротации подряд при 13 ботах — 0 ошибок пулов, слоты переиспользуются 0-12.
+- ВАЖНО: движок САМ re-prime'ит наши NA_BOT слоты на новой карте в state 3 (без ClientBegin) —
+  поэтому свип форс-фрит state 3 тоже (но не 5 = реально играющие).
+
+### GSC-мод (_bot.gsc)
+- addBots(): guard `if (level.intermission) continue;` — не доливать в интермиссии.
+- bw_init: маркер bw_gc_probe (SURVIVED/set fresh — тест переноса level-переменных).
+- bots_main_kickBotsAtEnd default ON (setdvar в bw_init) — GSC-kick НЕ выгружает деревья,
+  так что это паллиатив; настоящий лекарь — rotkick.
+
+### ИНСТРУМЕНТ
+- tools/rcon.ps1: Tekno external RCON (порт net_authPort 8766, -enable_b3) — UDP-клиент
+  отвечает пусто (протокол Tekno не "rcon pass cmd" — не разобран; ротации руками из консоли).
+- server_restart.ps1: -enable_rcon -enable_b3 +set rcon_password test123 +set net_authPort 8766.
+
+### СЛЕДУЮЩИЕ ШАГИ
+1. Долгий смок 30+ мин с 17 ботами + autorotation: rotkick+sweep держат ли пулы (H2PoolProbe).
+2. RCON-протокол Tekno (снифф) — для автоматизации ротаций без консоли.
+3. Mono-runtime краш (@mono+0xCE588) мог остаться и на NULL-assembly — наблюдать (старые краши
+   были на фейках; NULL-путь mono не трогает вообще, теоретически чисто).
+4. sv_maxclients домен 1..18 (Tekno clamp) — 17 ботов + юзер = нужен домен-патч в TeknoMW3S.
