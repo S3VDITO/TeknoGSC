@@ -239,6 +239,23 @@ bots_play_aim dvars too (bw_init sets them only when empty — verify with getdv
 fixed: HotWriteSidecar now runs BEFORE the HeapFree in TryHotCompile), linking ALL LINKED
 pass 1, soften (jnz intact), SEH (hotdisasm.cpp /EHa), bot join, TKSTAT, quickrun.sh, CLAUDE.md.
 
+
+
+## FINAL (bw110/final1, ~13:25) — BOTS LIVE
+**Root cause of frozen bots found + fixed**: the fresh re-port LOST the upstream call
+`_bot_internal::connected()` (= bw_connected_internal here). That function inits
+self.bot_pers/self.bot and threads bw_onplayerspawned_internal (waits spawned_player →
+threads spawned() → doBotMovement/walk/bw_aim/doBotMovement_loop). Without it self.bot was
+undefined and the movement threads never existed. Fix = one line in _bot.gsc
+bw_connected_bot: `self thread maps\mp\bots\_bot_internal::bw_connected_internal();`.
+**final1 (150s war, 10 bots): 0 crashes, 20 ClientBegin, ALL 10 bots playing with teams/
+classes/weapons, botmovement INPUT ops reach the dll, bots move across the map and
+die/respawn (weapon changes in TKSTAT prove kills).** The user reports heavy server lag —
+suspect the leftover diagnostics or the linking/trace overhead; the diag prints were
+removed in this commit. Remaining polish (next session): (1) profile the lag (BwLinkAll is
+now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if needed);
+(2) dm/infect/koth spot checks; (3) verify the kill feed (games_mp.log); (4) map rotation.
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)
