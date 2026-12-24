@@ -97,8 +97,7 @@ static void VarPoolHintRewind(void)
 
 static DWORD WINAPI HookTeknoThread(LPVOID param)
 {
-    (void)param;
-    LogStartWriter();   // the async log writer: started here, never from DllMain (see hook_core.h LogRaw)
+    (void)param;    LogStartWriter();   // the async log writer: started here, never from DllMain (see hook_core.h LogRaw)
 #ifndef TEKNO_NO_BOTS
     // The engine fills the GSC builtin table during startup (FUN_004A2DA0), i.e. AFTER DllMain, and
     // REBUILDS it on every FastFile load - at any minute of the server's life, not just the first
@@ -109,7 +108,7 @@ static DWORD WINAPI HookTeknoThread(LPVOID param)
     for (;;)
     {
         HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
-        if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); }
+        if (m) { static int r1 = -1; if (r1 < 0) { r1 = InstallAddTestClientHook(); Log("addtestclient: slot -> %p (pass 1)", (void*)(ULONG_PTR)r1); } InstallBotCmd(); extern void NomonoTryInstall(void); NomonoTryInstall(); }
 		static DWORD telemTick = 0;
 		if ((telemTick++ % 6) == 1) { VarPoolHintRewind(); Log("varpool: hdr %08X %08X", *(DWORD*)(ULONG_PTR)0x1F3BB60, *(DWORD*)(ULONG_PTR)0x1F3BB68); }   // REAL hints + auto-rewind near the cap
         Sleep(tight < 10 ? 200 : 5000);   // tight first two seconds, then every 5 s forever

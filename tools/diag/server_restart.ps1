@@ -7,7 +7,8 @@ param(
     [int]$Bots = 13,
     [string]$Map = "mp_dome",
     [string]$Gametype = "war",
-    [switch]$NoDeploy
+    [switch]$NoDeploy,
+    [switch]$NoMono
 )
 $ErrorActionPreference = "Continue"
 $Game = "C:\Games\Call of Duty - Modern Warfare 3"
@@ -56,6 +57,7 @@ if (-not $NoDeploy) {
 }
 
 # ---- 4. start ONE dedicated server ---------------------------------------------------------------
+if ($NoMono) { $env:TEKNO_NOMONO = "1"; Say "TEKNO_NOMONO=1 (InfinityScript bridge disabled via IAT hooks)" }
 $args = @("-no_integrity", "+set", "dedicated", "2", "+set", "net_ip", "localhost",
           "+set", "net_port", "27017", "+set", "net_masterServerPort", "27018",
           "+set", "net_queryPort", "27019", "+set", "net_authPort", "8766",
