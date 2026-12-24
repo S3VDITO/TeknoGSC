@@ -346,3 +346,63 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)
 - `_bot_script.gsc:1949` gameflagwait inlined (survives re-port? NO — manual edit, re-apply via tekno_patch ideally)
 - array_thread → local turret loop in `_bot.gsc` (manual, re-applies after re-port via tekno_patch ideally)
+
+## SESSION 2026-12-24 evening #6 — ОБА КОРНЯ НАЙДЕНЫ И ПОЧИНЕНЫ
+
+### 1. 25-с СТОП НА PREMATCH (skill-7 hang, "лаг при запуске ботов") = VEST SPIN — FIX
+- Спин-регион декодирован НОВЫМ тулом tools/diag/disasm_range.py (полный дизасм .code
+  блока с таблицей размеров из xsk disassembler; ботлуп = jumpback 0x51F0 -> 0x5155).
+- Владелец = НАШ _bot_script (блок 22D40000!), функция bot_box_think_loop, тело =
+  `for (i=0; i<level.vest_boxes.size; i++)`. Прежняя атрибуция "сток scriptId=0xC" в
+  hangdump-гипотезах — ОШИБКА (scriptId в VM-фрейме ненадёжен, codecur-блок надёжен).
+- Корень: level.vest_boxes определялся ТОЛЬКО в auditModels(), который задгейтнут
+  (bots_main_audit_models, 20Hz getentarray валил VM). undefined.size -> undefined ->
+  `i < undefined` не завершается -> hot infinite loop без единого wait -> фрейм стоит
+  ~25 с, пока локальный стек треда не переполнится и VM не убьёт тред.
+  Тред bot_box_think стартует из start_bot_threads ровно по prematch_done = svs.time
+  10000 = точка всех 13 фризов из hangdump. bots_play_killstreak=1 (дефолт).
+- FIX: `level.vest_boxes = [];` ВЫШЕ гейта в auditModels() + self-heal гейты перед
+  обоими vest_boxes-циклами в _bot_script (bot_box_think_loop, bot_equipment_kill_think_loop).
+  Закреплено в port_iw5bw.py tekno_patch (правила 6/6b).
+- Второй массив-ловушка проверен sweep'ом: scramblers/mines инициализирует сток
+  (_spawnlogic.gsc:572, _weapons.gsc:154); bombzones/flags/radios — геймитные пути
+  (same-as-upstream); littlebirds — сток на использование.
+
+### 2. ВЫЛЕТ ПОСЛЕ РОТАЦИИ КАРТЫ (0x4DECA6 @0x22E8314E) = ROTATION GHOST — FIX
+- Сигнатура была детерминированная: креш на map load #2 при первом спавне
+  (buildweaponname, codecur 0x22D285F6 = _bw_stock_local+0x85F6, far-call сайт
+  common_scripts/utility::is_later_in_alphabet). Фарринг держал 0x22BFxxxx =
+  зоны сток-скриптов MAP LOAD #1, освобождённые ротацией.
+- Механизм: (a) замыкание локализатора неполно — 170 distinct far-сайтов
+  _bw_stock_local целили в сток; (b) НЕКВАЛИФИЦИРОВАННЫЕ вызовы внутри
+  _bw_stock_local компилятор binds к СТОК-gscbin (не к нашему файлу!), так что
+  даже добавленные тела не перебиндивались; (c) после ротации пары varpool
+  держат адреса load #1 -> VM прыгает в освобождённую зону.
+- FIX (tools/bw_stock_local.py v2, ПОЛНОСТЬЮ переписан): сиды = I-записи .cache
+  сайдкаров + квалифицированные сток-вызовы мода; ТРАНЗИТИВНОЕ замыкание с
+  резолвом неоднозначностей (same-script > prior-binding из git HEAD >
+  sidecar-evidence > PRIORITY); junk-скрипты (_unnamed/*, maps/_*) исключены;
+  STUBS для отсутствующих в декомпиле (isingrindzone, 2x hostmigration);
+  ГЛАВНОЕ: все вызовы emit-нутых имён переписываются в квалифицированную
+  само-ссылку maps\mp\bots\_bw_stock_local::name( (определения в столбец 0 не
+  трогаются). РЕЗУЛЬТАТ: 488 функций, 0 non-built far-целей из 2537 сайтов
+  во всём моде (проверено по свежему .cache сайдкару).
+- Вериф rotfix2 (3 мин, war, mp_dome, 10 ботов): ротация пройдена, 0 FAULT/CRASH,
+  40 ClientBegin после load #2, 0 FROZEN. До фикса: 3/3 прогона падали
+  (vestfix3m 17:25, rot2 17:28, rotfix 17:43 — все на том же сайте).
+
+### Инструментарий
+- tools/diag/disasm_range.py — дизасм диапазона .code блока (размеры из xsk
+  disassembler.cpp: expr-jumps/jumpback = op+3±i16/u16, OP_jump = op+5+i32,
+  far = op+4 (disp*4, ст.байт = thread-флаг), field = op+2, builtin-small = op+2,
+  CallBuiltin = op+3 (count+id), строки = op+2). Функции — из F-записей сайдкара
+  (оффсоты = blob 1:1, т.к. loader memcpy(cb, code, codeSize)).
+- Прежние ошибки декода (decode2.py): старт не на границе инструкции + размеры
+  как "total" в проходе с 1+s. Проверяй jumpback-формулу: target = index+3-operand.
+
+### Остаток
+- games_mp.log (киллфид) НЕ пишется с 12-22 (GameLogger ротация? отдельная тема).
+- botcmd BAD TYPE type=5 op=botmeleeparams (x27 за 3 мин) — диспетчер отвергает
+  melee-op; боты воюют стволами, нож не работает.
+- bots_skill 7 не перепроверен после фикса (старый hang = этот же спин, должно быть чисто).
+- Спавн-лаги 5/10 (join retry) не ревизитились отдельно.

@@ -667,6 +667,16 @@ auditModels_loop()
 */
 auditModels()
 {
+	// TEKNO-FIX (vest spin): level.vest_boxes is iterated UNCONDITIONALLY by
+	// _bot_script bot_box_think_loop + bot_equipment_kill_think_loop. Upstream
+	// relies on auditModels() (always-on there) to create it; our dvar-gated
+	// audit left it undefined and `.size` of undefined never terminates the
+	// for-loop -> the whole server frame spun inside it (~25 s stall at
+	// prematch_done, hangdump codecur 0x22D4515x = this loop's bytecode).
+	// Create the empty list BEFORE the gate: the 20 Hz getentarray audit stays
+	// dvar-gated OFF, but the invariant "vest_boxes is an array" is restored.
+	level.vest_boxes = [];
+
 	// TEKNO: auditModels' 20 Hz getentarray("script_model") poll deterministically corrupts the VM
 	// on the TeknoMW3 dedicated server when combined with updateTargetUpdateInterval's first
 	// level-field writes (0x4DECA6; smoke h2a2/b3k: the minimal pair). The audit only feeds the
@@ -676,8 +686,6 @@ auditModels()
 	{
 		return;
 	}
-	level.vest_boxes = [];
-	
 	for ( ;; )
 	{
 		wait 0.05;

@@ -326,11 +326,25 @@ def tekno_patch():
         if ch: open(cp, "w", encoding="utf-8", newline="\n").write(cs)
     print("tekno_patch: collisions disambiguated")
 
-    # 6. audit gate (see the comment in the body)
+    # 6. audit gate (see the comment in the body) + vest spin fix:
+    #    vest_boxes must exist even with the audit gated OFF - _bot_script
+    #    iterates it unconditionally (bot_box_think_loop / bot_equipment_kill_think_loop);
+    #    `.size` of undefined never terminates the for-loop = 25 s server-frame spin
+    #    at prematch_done (hangdump codecur 0x22D4515x, session 2026-12-24 evening).
     p6 = os.path.join(DST, "_bot.gsc")
     s6 = open(p6, encoding="utf-8").read()
     o6 = "auditModels()\n{\n\tlevel.vest_boxes = [];"
     n6 = ("auditModels()\n{\n"
+          "\t// TEKNO-FIX (vest spin): level.vest_boxes is iterated UNCONDITIONALLY by\n"
+          "\t// _bot_script bot_box_think_loop + bot_equipment_kill_think_loop. Upstream\n"
+          "\t// relies on auditModels() (always-on there) to create it; our dvar-gated\n"
+          "\t// audit left it undefined and `.size` of undefined never terminates the\n"
+          "\t// for-loop -> the whole server frame spun inside it (~25 s stall at\n"
+          "\t// prematch_done, hangdump codecur 0x22D4515x = this loop's bytecode).\n"
+          "\t// Create the empty list BEFORE the gate: the 20 Hz getentarray audit stays\n"
+          "\t// dvar-gated OFF, but the invariant \"vest_boxes is an array\" is restored.\n"
+          "\tlevel.vest_boxes = [];\n"
+          "\n"
           "\t// TEKNO: auditModels' 20 Hz getentarray(\"script_model\") poll deterministically corrupts the VM\n"
           "\t// on the TeknoMW3 dedicated server when combined with updateTargetUpdateInterval's first\n"
           "\t// level-field writes (0x4DECA6; smoke h2a2/b3k: the minimal pair). The audit only feeds the\n"
@@ -339,12 +353,28 @@ def tekno_patch():
           "\tif ( !getdvarint( \"bots_main_audit_models\" ) )\n"
           "\t{\n"
           "\t\treturn;\n"
-          "\t}\n"
-          "\tlevel.vest_boxes = [];")
+          "\t}")
     if o6 in s6 and "bots_main_audit_models" not in s6:
         s6 = s6.replace(o6, n6)
         open(p6, "w", encoding="utf-8", newline="\n").write(s6)
-        print("tekno_patch: audit gate in")
+        print("tekno_patch: audit gate + vest_boxes invariant in")
+
+    # 6b. vest spin guards in _bot_script: self-heal before each vest_boxes for-loop
+    p7 = os.path.join(DST, "_bot_script.gsc")
+    s7 = open(p7, encoding="utf-8").read()
+    o7 = "\tfor ( i = 0; i < level.vest_boxes.size; i++ )"
+    n7 = ("\t// TEKNO-FIX (vest spin): never iterate a possibly-undefined list -\n"
+          "\t// `.size` of undefined never terminates this loop (server-frame stall).\n"
+          "\tif ( !isdefined( level.vest_boxes ) )\n"
+          "\t{\n"
+          "\t\tlevel.vest_boxes = [];\n"
+          "\t}\n"
+          "\tfor ( i = 0; i < level.vest_boxes.size; i++ )")
+    c7 = s7.count(o7)
+    if c7 and "TEKNO-FIX (vest spin)" not in s7:
+        s7 = s7.replace(o7, n7)
+        open(p7, "w", encoding="utf-8", newline="\n").write(s7)
+        print("tekno_patch: %d vest_boxes guards in" % c7)
 
 
 if __name__ == "__main__":

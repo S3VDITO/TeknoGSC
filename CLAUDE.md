@@ -33,8 +33,15 @@
 - rizin: `/c/Tools/Cutter/Cutter-v2.5.0-Windows-x86_64/rizin.exe`; exe: `iw5mp_server.exe`.
 
 ## Статус порта (см. .rpiv/artifacts/handoff-iw5bw-port.md)
-- Боты подключаются/входят (pump). Инициализация bw_init чистая (марки B4–B24).
-- Блокер: отложенные импорт-сайты (сток→сток и наши в _bw_stock_local) не патчатся из-за
+- Боты играют, двигаются, убивают; РОТАЦИЯ КАРТЫ ПРОХОДИТ (0 крашей, rotfix2 17:54).
+- ПОЧИНЕНО (2026-12-24 вечер #6): 25-с стоп на prematch_done = vest spin
+  (level.vest_boxes был undefined при задгейтнутом auditModels -> hot loop в
+  bot_box_think_loop); фикс = vest_boxes=[] над гейтом + гейты в _bot_script.
+  Вылет после ротации = rotation ghost (170 неполных сток-сайтов _bw_stock_local +
+  компилятор биндит неквал. вызовы к сток-gscbin); фикс = bw_stock_local.py v2
+  (транзитивное замыкание + квалификация всех вызовов в себя, 488 фн, 0 сток-сайтов).
+- Остаток: киллфид games_mp.log не пишется с 12-22; botmeleeparams BAD TYPE (нож);
+  bots_skill 7 не перепроверен; спавн-лаги 5/10 (join retry).
   отсутствующих канонических строк → VM ghost при старте геймплея.
 
 

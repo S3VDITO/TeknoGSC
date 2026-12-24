@@ -3908,6 +3908,13 @@ bot_equipment_kill_think_loop()
 	}
 	
 	// check for vest
+	// TEKNO-FIX (vest spin): self-heal the vest_boxes invariant (normally created
+	// by auditModels in _bot.gsc, above its dvar gate). Never iterate a possibly
+	// undefined list: `.size` of undefined never terminates this for-loop.
+	if ( !isdefined( level.vest_boxes ) )
+	{
+		level.vest_boxes = [];
+	}
 	if ( !isdefined( target ) )
 	{
 		for ( i = 0; i < level.vest_boxes.size; i++ )
@@ -4765,7 +4772,12 @@ bot_box_think_loop( data )
 	myTeam = self.team;
 	
 	dist = 2048 * 2048;
-	
+
+	// TEKNO-FIX (vest spin): self-heal before iterating (see bot_equipment_kill_think_loop)
+	if ( !isdefined( level.vest_boxes ) )
+	{
+		level.vest_boxes = [];
+	}
 	for ( i = 0; i < level.vest_boxes.size; i++ )
 	{
 		item = level.vest_boxes[ i ];
