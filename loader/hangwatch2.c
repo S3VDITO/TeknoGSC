@@ -24,7 +24,9 @@
 #define H2_VM_DEPTH      0x01F3BB7C   // VM thread depth
 #define H2_VM_CODECUR    0x01F3E3DC   // VM code cursor (bytecode offset being executed)
 #define H2_FREEZE_TICKS  5            // 5 x 1000 ms of svs.time silence = frozen
-#define H2_MAX_DUMPS     4            // per process lifetime
+#define H2_MAX_DUMPS     32           // per process lifetime (was 4: the thread died after the
+                                      // first rotation's freeze volley and the pool-probe series
+                                      // never survived a second rotation)
 #define H2_ENGINE_LO     0x00401000   // iw5mp_server.exe .text (static image base 0x400000)
 #define H2_ENGINE_HI     0x007C0000
 
