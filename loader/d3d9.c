@@ -234,6 +234,9 @@ static void EarlyInstall(void)
     { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_ROT_FIX", v, sizeof(v) - 1); if (nv > 0 && nv < sizeof(v)) { v[nv] = 0; g_rotFix = atoi(v) != 0; } }
     // hang watchdog: a map load that stops making progress gets every thread's EIP written to the log
     { char v[8]; DWORD nv = GetEnvironmentVariableA("GSC_HANGWATCH", v, sizeof(v) - 1); if (!(nv > 0 && nv < sizeof(v) && v[0] == '0')) { HANDLE ht = CreateThread(NULL, 0, HangWatchThread, NULL, 0, NULL); if (ht) CloseHandle(ht); } else Log("hang watchdog OFF (GSC_HANGWATCH=0)"); }
+    // hangwatch2: RUNTIME freeze detector (skill-7 hang): svs.time silence -> thread EIP + GSC VM
+    // state dump into gsc_hook.hangdump.log (private handle, never the shared log locks)
+    { extern void InstallHangWatch2(void); InstallHangWatch2(); }
     Log("rotation: re-delivery of built scripts on a map change %s; hang watchdog started", g_rotFix ? "ON" : "OFF (GSC_ROT_FIX=0)");
     // (diagnostic detours on SV_ClientBegin/SV_ClientEnterWorld removed - they altered the
     // engine's frame path and crashed real clients): why bot slots never activate

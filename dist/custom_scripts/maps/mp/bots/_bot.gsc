@@ -61,7 +61,7 @@ setarchive( "printconsole", "B6 pre" );
 	updateTargetUpdateInterval();
 setarchive( "printconsole", "B6 post" );
 setarchive( "printconsole", "B7 pre" );
-	thread target_burst_limit();
+	if ( getdvarint( "bots_diag_skip_burst" ) == 0 ) thread target_burst_limit();
 setarchive( "printconsole", "B7 post" );
 	
 	if ( getdvar( "bots_main_kickBotsAtEnd" ) == "" )
@@ -303,7 +303,14 @@ setarchive( "printconsole", "B14 post" );
 	level.bots_fullautoguns[ "remote" ] = true;
 	
 setarchive( "printconsole", "B17 pre" );
-	level thread fixGamemodes();
+	if ( getdvarint( "bots_diag_skip_g1" ) > 0 && getdvarint( "bots_diag_skip_g2" ) > 0 )
+	{
+		return;
+	}
+
+	if ( getdvarint( "bots_diag_skip_g1" ) == 0 )
+	{
+		level thread fixGamemodes();
 setarchive( "printconsole", "B17 post" );
 setarchive( "printconsole", "B18 pre" );
 	level thread fixPredMissile();
@@ -315,20 +322,35 @@ setarchive( "printconsole", "B21 post" );
 setarchive( "printconsole", "B21b pre" );
 	level thread addNotifyOnAirdrops();
 setarchive( "printconsole", "B21b post" );
-	level thread watchScrabler();
-	level thread watchRadar();
+	}
+
+	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g6" ) > 0 )
+	{
+		level thread watchScrabler();
+		level thread watchRadar();
+	}
 setarchive( "printconsole", "B22 pre" );
 	level thread auditModels();
 setarchive( "printconsole", "B22 post" );
 	
 setarchive( "printconsole", "B23 pre" );
-	level thread handleBots();
+	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g5" ) > 0 )
+	{
+		level thread handleBots();
+	}
+	thread bw_hb_diag();
 setarchive( "printconsole", "B23 post" );
 setarchive( "printconsole", "B24 pre" );
-	level thread onPlayerChat();
+	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g8" ) > 0 )
+	{
+		level thread onPlayerChat();
+	}
 setarchive( "printconsole", "B24 post" );
 	
-	maps\mp\bots\_bw_stock_local::array_thread(  getentarray( "misc_turret", "classname" ), ::turret_monitoruse_watcher );
+	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g7" ) > 0 )
+	{
+		maps\mp\bots\_bw_stock_local::array_thread(  getentarray( "misc_turret", "classname" ), ::turret_monitoruse_watcher );
+	}
 }
 
 /*
@@ -441,9 +463,14 @@ fixPredMissile()
 */
 handleBots()
 {
-	level thread teamBots();
-	level thread diffBots();
-	level addBots();
+	if ( getdvarint( "bots_diag_skip_team" ) == 0 )
+	{
+		level thread teamBots();
+	}
+	if ( getdvarint( "bots_diag_skip_diff" ) == 0 )
+	{
+		level thread diffBots();
+	}
 	
 	while ( !level.intermission )
 	{
@@ -1280,6 +1307,7 @@ diffBots_loop()
 */
 diffBots()
 {
+	wait 0.5;   // hang7: stagger the manage loops - the triple same-tick wake stalled the VM
 	for ( ;; )
 	{
 		wait 1.5;
@@ -1596,6 +1624,12 @@ addBots()
 {
 	level endon( "game_ended" );
 	
+	if ( getdvarint( "bots_diag_skip_add" ) > 0 )
+	{
+		return;
+	}
+	
+	wait 1.0;   // hang7: stagger (see diffBots)
 	bot_wait_for_host();
 	
 	for ( ;; )
@@ -1864,4 +1898,18 @@ bw_tekno_connected_bridge()
 	setarchive( "printconsole", "BRIDGE: script threaded " + self.name );
 	self thread maps\mp\bots\_bot_script::bw_connected_script();
 	setarchive( "printconsole", "BRIDGE: script-script threaded " + self.name );
+}
+
+/*
+	DIAG hang7: heartbeat - proves frame progress during the stall + level.players state
+*/
+bw_hb_diag()
+{
+	for ( i = 0; i < 200; i++ )
+	{
+		p = "UNDEF";
+		if ( isdefined( level.players ) ) p = "" + level.players.size;
+		setarchive( "printconsole", "HB " + i + " players=" + p );
+		wait 0.5;
+	}
 }

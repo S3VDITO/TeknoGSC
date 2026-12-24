@@ -27,6 +27,8 @@ void FarLogDumpRing(void)
 
 static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
 {
+    // hangwatch2 probe: total far-call resolves; frozen-loop iteration rate = calls/sec (read twice 1 s apart)
+    { extern volatile LONG g_farfnCount; InterlockedIncrement(&g_farfnCount); }
     // Try to show the function name: FUN_004d7990(id) works for FF-SL ids (what stock uses).
     typedef const char* (__cdecl *NameFn)(int id);
     // log BEFORE the original: on a miss it raises Com_Error("unknown function") and never returns.
@@ -68,6 +70,25 @@ static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
         }
     }
     return r;
+}
+
+volatile LONG g_farfnCount = 0;
+
+// hangwatch2 variant: same ring, written through Log(). NOT trace-gated ("farring2" prefix does not
+// match the "farfn" filter); at freeze time the game thread is spinning in the VM, not holding
+// g_logLock, so the watchdog's Log() takes the TryEnter path safely.
+void FarLogDumpRing2(void)
+{
+    if (!g_ringPtr) { Log("farring2: empty"); return; }
+    for (int k = 7; k >= 0; k--)
+    {
+        LONG i = (g_ringIdx - 1 - k) & 7;
+        const char* fname = "?"; const char* sname = "?";
+        __try { fname = (const char*)0x4D7990; fname = ((const char* (__cdecl*)(int))fname)((int)g_ringPtr[i*3+1]); if (!fname || !fname[0]) fname = "?"; } __except (EXCEPTION_EXECUTE_HANDLER) { fname = "?"; }
+        __try { sname = (const char*)0x4D7990; sname = ((const char* (__cdecl*)(int))sname)((int)g_ringPtr[i*3+0]); if (!sname || !sname[0]) sname = "?"; } __except (EXCEPTION_EXECUTE_HANDLER) { sname = "?"; }
+        Log("farring2[%d] scriptObj=%08X('%s') nameId=%08X('%s') codeptr=%08X", k,
+            (unsigned)g_ringPtr[i*3+0], sname, (unsigned)g_ringPtr[i*3+1], fname, (unsigned)g_ringPtr[i*3+2]);
+    }
 }
 
 void InstallFarLog(void)

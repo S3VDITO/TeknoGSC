@@ -276,6 +276,26 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
   = the lowest of their scale) to see if the aggression LEVEL matters vs the flood.
 - The kill reward works: bots 8/9 scored 100 = one kill each at skill 1.
 
+## HANG REPORT (skill 7) — БОЛЬШАЯ ЧАСТЬ РАЗГАДАНА (session 2026-12-24, вечер)
+
+### Что найдено (все факты проверены прогонами)
+- Фриз — НЕ краш и НЕ flood: это 25-секундная ОСТАНОВКА VM (svs.time замирает ровно на 10000 = конец prematch), затем сервер продолжает. Оригинальный hang7 = тот же стоп, но наблюдатель убил сервер во время стопа.
+- Воспроизводится даже с `bots_add 0` — бот-бой не при чём. НЕ воспроизводится на ванили без нашего d3d9.dll (RPM-проба: у ванили codecur прыгает, у нас ходит по кругу в 150-байтовом окне bytecode).
+- Детектор: `loader/hangwatch2.c` (НОВЫЙ ФАЙЛ, подключён в d3d9.c EarlyInstall, GSC_HANGWATCH2=0 выкл): поллит svs.time; 5 с тишины -> дамп всех тредов + EIP-ресемплы + VM globals (scriptId/funcId/depth/codecur) + farfn-кольцо + farfn/sec в ОТДЕЛЬНЫЙ `gsc_hook.hangdump.log` (свой HANDLE, без log-локов). Live-дамп живого процесса: %TEMP%/rpm2-4.ps1 (ReadProcessMemory; rizin-attach УБИВАЕТ процесс!).
+- Байткод зависшего цикла декодирован по xsk-таблицам (decode2.py в %TEMP%): `85 28 00` = OP_CallBuiltin1 **isdefined** + JumpOnTrue/False — isdefined-heavy цикл в 150-байтовом окне, codecur ползёт ~3 байта/5 с. farfn rate при фризе = 0 (примечание: 0x4d6800 резолвит только НЕЗАПАТЧЕННЫЕ сайты — "нет farfn" НЕ значит "нет far-call"!).
+- БИСЕКТ (dvar-гейты в _tekno_entry/_bot.gsc, по умолчанию инертны): стоп требует ТРЁХ тредов handleBots ОДНОВРЕМЕННО: teamBots + diffBots + addBots. Все одиночки и пары чистые. Старт стопа = истечение `bot_wait_for_host()` (10 c) -> первый тик addBots_loop -> svs.time ровно 10000.
+- GSC-ловушки сессии: (1) в GSC нет `int`/блоков с декларациями; (2) однострочный `if (cond) far::call(...);` ломает парсер (ошибка "expected ';', got '{'" указывает на СЛЕДУЮЩУЮ функцию!); (3) при ошибке компиляции лоадер молча подсовывает СТАРЫЙ кэш — проверять "ERROR in maps/mp/bots/_bot" И размер "(new script, N bytes)" в каждом прогоне; (4) printconsole в моде = `setarchive("printconsole", msg)`, не прямой вызов; (5) bash-консоль блокируется лаунчером — юзать hangrun.bat/hangkill.bat (cmd start /b, %TEMP%).
+
+### Сделано (MITIGATION, не полный фикс)
+- Стаггер manage-лупов в _bot.gsc: diffBots = wait 0.5 перед циклом, addBots = wait 1.0 перед bot_wait_for_host.
+- РЕЗУЛЬТАТ (smoke/hang7-final): skill 7 + 10 ботов: ПЕРМАНЕНТНОГО висения НЕТ; ОДИН стоп ~25 с на старте раунда, затем ВСЕ 10 ботов входят/воюют/респавнятся (20 ClientBegin, 10 BRIDGE, 18 weapon selects, HB хартбит players=10).
+- server.cfg возвращён на bots_skill 1 (стабильный режим юзера). Диаг-гейты оставлены в коде (инертны без dvars): bots_diag_noinit, skip_bwinit/chat/menu/wp, skip_burst, skip_g1/g2, g5/g6/g7/g8, skip_team/diff/add/teamdiff + bw_hb_diag (хартбит 0.5с x200, печатает level.players.size).
+
+### Next session (точечный добив)
+1. Спиннер = тройка team+diff+add на первом тике после host-wait. След. шаг: пер-итерационный printconsole (первые N итераций) в addBots_loop/teamBots_loop/diffBots_loop — последний принт перед стопом назовёт цикл.
+2. Проверить `level.players` в момент СТАРТА host-wait на пустом сервере (возможно undefined до первого коннекта; bot_wait_for_host крутит while(!isdefined(level.players)) wait 0.05 — кандидат-триггер; с ботами HB видел players=10 уже до 10000).
+3. Инструменты на месте: hangwatch2 (авто-дампы), %TEMP%/rpm*.ps1, hangrun.bat/hangkill.bat, decode2.py, smoke/hang7-final (лог+дампы).
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)

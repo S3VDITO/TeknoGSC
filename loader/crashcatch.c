@@ -86,14 +86,31 @@ static LONG WINAPI VehHandler(PEXCEPTION_POINTERS ep)
         return EXCEPTION_CONTINUE_SEARCH;
 
     CONTEXT* c = ep->ContextRecord;
-    // iw5bw-port diagnosis: dump the GSC VM state (which script/function was executing)
+    // skip ALL dump noise for faults inside OUR OWN dll: the loader's probe reads (hangwatch2,
+    // stockdump, fixupfix...) fault first-chance BY DESIGN and their __try swallows them - the
+    // GSCVM dump here would only lie (it names whatever script was last started, not our probe).
+    if (g_selfModule && (ULONG_PTR)c->Eip >= (ULONG_PTR)g_selfModule && (ULONG_PTR)c->Eip < (ULONG_PTR)g_selfModule + 0x100000)
+        return EXCEPTION_CONTINUE_SEARCH;
+    // iw5bw-port diagnosis: dump the GSC VM state (which script/function was executing) + THE FAULT
+    // ITSELF (code/eip/regs, capped): the skill-7 freeze = a fault LOOP - every dumped exception that
+    // does NOT terminate takes the our-module branch below, so the faulting eip is inside d3d9.dll;
+    // the map file decodes it to the exact loader function.
     {
+        static LONG faultN = 0;
+        LONG fn = InterlockedIncrement(&faultN);
         DWORD* gsc_sid = (DWORD*)0x01F17B14;
         DWORD* gsc_fid = (DWORD*)0x01F17B10;
         DWORD* gsc_cur = (DWORD*)0x01F3E3DC;
+        __try { RawCrashWrite("FAULT#%ld code=0x%08X eip=0x%08X (d3d9+%lX) %s @0x%08X | eax=%08X ebx=%08X ecx=%08X edx=%08X esi=%08X edi=%08X esp=%08X ebp=%08X",
+                              fn, code, c->Eip, g_selfModule ? (unsigned long)(c->Eip - (ULONG_PTR)g_selfModule) : 0,
+                              ep->ExceptionRecord->NumberParameters >= 1 ? (ep->ExceptionRecord->ExceptionInformation[0] == 0 ? "read" : ep->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : ep->ExceptionRecord->ExceptionInformation[0] == 8 ? "exec" : "?") : "?",
+                              ep->ExceptionRecord->NumberParameters >= 2 ? (ULONG_PTR)ep->ExceptionRecord->ExceptionInformation[1] : 0,
+                              c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Esp, c->Ebp); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { }
         __try { RawCrashWrite("GSCVM state: scriptId=0x%X funcId=0x%X codecur=0x%08X",
                               *gsc_sid, *gsc_fid, *gsc_cur); }
         __except (EXCEPTION_EXECUTE_HANDLER) { }
+        if (fn <= 2 || (fn % 16) == 1)
         { extern void FarLogDumpRing(void); __try { FarLogDumpRing(); } __except (EXCEPTION_EXECUTE_HANDLER) { } }
     }
     // first-chance AV inside OUR OWN d3d9.dll: let SEH (__try) handle it.

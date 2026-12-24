@@ -18,6 +18,12 @@ start()
 		return;   // _tweakables::init() ran again: keep the single bot chain from the first call
 	}
 
+	// DIAG hang7: skip the whole mod init when the dvar is set (root-cause bisect)
+	if ( getdvarint( "bots_diag_noinit" ) > 0 )
+	{
+		return;
+	}
+
 	// On a NEW map tell the pump to drop the previous map's bot slots so they reconnect
 	// (loader/addtestclient.c reclaim sweep; epoch 1 = first map of this process, no-op there).
 	setarchive( "botreclaim" );
@@ -32,8 +38,8 @@ start()
 	// (init/main are engine tokens on TeknoMW3) - tools/port_iw5bw.py did the mechanical pass.
 	thread maps\mp\bots\_bw_stock_bridge::bw_bridge_init();
 	thread maps\mp\bots\_bw_adapter_tekno::bw_adapter_init();
-	thread maps\mp\bots\_bot::bw_init();
-	thread maps\mp\bots\_bot_chat::bw_chat_init();
-	thread maps\mp\bots\_menu::bw_menu_init();
-	thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
+	if ( getdvarint( "bots_diag_skip_bwinit" ) == 0 ) thread maps\mp\bots\_bot::bw_init();
+	if ( getdvarint( "bots_diag_skip_chat" ) == 0 ) thread maps\mp\bots\_bot_chat::bw_chat_init();
+	if ( getdvarint( "bots_diag_skip_menu" ) == 0 ) thread maps\mp\bots\_menu::bw_menu_init();
+	if ( getdvarint( "bots_diag_skip_wp" ) == 0 ) thread maps\mp\bots\_wp_editor::bw_wp_editor_init();
 }
