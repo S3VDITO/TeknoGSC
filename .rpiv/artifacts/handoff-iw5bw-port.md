@@ -214,6 +214,31 @@ the disasm at 0x4DEB28: `add esi, 3` = for the non-thread op only!).
 linking 100%, soften (jnz intact), SEH sidecar writer, bot join (5/10 spawn — extend the
 retry), TKSTAT diagnostics, quickrun.sh, CLAUDE.md.**
 
+
+
+## UPDATE 4 (final, ~13:15) — THE BLOCKER SHRUNK TO ONE FUNCTION
+**The far THREAD calls = SOLVED**: the diag10 local-bridge test proved the connected-stage
+far threads DO run now (BRIDGE enter/internal/script/script-script = printed for all 10 bots;
+BCS = 20; the whole _bot_script connected chain runs). The earlier BCS=0 = the marks were
+added in the same run as a _bot_script recompile — ignore, everything threads now.
+**New precise symptom**: botweapon INPUT ops reach the dll (the giveLoadout works), but
+botmovement/botangles INPUT = 0. The movement chain = _bot_internal:
+bw_onplayerspawned_internal (waits spawned_player) → threads spawned() → doBotMovement() +
+walk() + bw_aim() + the 0.05s loop calling doBotMovement_loop(data) → BotBuiltinBotMovement
+(= varindirect into the adapter's do_botmovement → setarchive("botmovement", slot, f, r) →
+dll). The bots play with weapons = spawned_player fired ✓ giveLoadout ✓.
+**The walk threads die/block inside doBotMovement_loop (bot_internal ~line 1053) before
+reaching BotBuiltinBotMovement (line 1144)**. Early-continue suspects inside the loop:
+`if (!isalive)` / gameflag("prematch_done") / self.bot.isfrozen / stop_move / the bw_aim
+chain (the far calls into _bw_stock_local = linked ✓) / resetBotVars fields (self.bot.* =
+set in resetBotVars ✓ from bw_onplayerspawned_internal).
+**Next step**: add TKMOVE prints inside doBotMovement_loop (enter / each continue reason /
+the BotBuiltinBotMovement call) — ONE run pinpoints the exact exit. Check bots_play_move and
+bots_play_aim dvars too (bw_init sets them only when empty — verify with getdvar in GSC).
+**Everything else = committed**: localization, sidecars 100% (faults 0 — the use-after-free
+fixed: HotWriteSidecar now runs BEFORE the HeapFree in TryHotCompile), linking ALL LINKED
+pass 1, soften (jnz intact), SEH (hotdisasm.cpp /EHa), bot join, TKSTAT, quickrun.sh, CLAUDE.md.
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)

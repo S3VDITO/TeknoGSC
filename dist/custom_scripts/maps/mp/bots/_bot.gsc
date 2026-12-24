@@ -1069,8 +1069,9 @@ bw_connected_bot()
 		self thread added_bot();
 	}
 	
-	self thread maps\mp\bots\_bot_internal::bw_connected_bot();
-	self thread maps\mp\bots\_bot_script::bw_connected_bot();
+	// iw5bw-port diag: the far THREAD calls from this early context never spawn their bodies;
+	// route them through a LOCAL thread (guaranteed to run) and log each stage.
+	self thread bw_tekno_connected_bridge();
 	
 	// iw5bw-port (TEKNO join): the TeknoMW3 dedicated server does not run the stock
 	// menu/class flow for pump-spawned bots - send the menuresponses ourselves until
@@ -1836,4 +1837,25 @@ bw_status_logger()
 		}
 		setarchive( "printconsole", line );
 	}
+}
+
+
+// iw5bw-port diag: the local bridge thread for the connected-stage far threads.
+bw_tekno_connected_bridge()
+{
+	self endon( "disconnect" );
+	setarchive( "printconsole", "BRIDGE: enter " + self.name );
+	
+	if ( !is_bot() )
+	{
+		setarchive( "printconsole", "BRIDGE: not a bot, skip " + self.name );
+		return;
+	}
+	
+	self thread maps\mp\bots\_bot_internal::bw_connected_bot();
+	setarchive( "printconsole", "BRIDGE: internal threaded " + self.name );
+	self thread maps\mp\bots\_bot_script::bw_connected_bot();
+	setarchive( "printconsole", "BRIDGE: script threaded " + self.name );
+	self thread maps\mp\bots\_bot_script::bw_connected_script();
+	setarchive( "printconsole", "BRIDGE: script-script threaded " + self.name );
 }
