@@ -1776,6 +1776,21 @@ difficulty()
 			}
 		}
 		
+		// hang7: default-fill unset skill fields - undefined fields made the target cone
+		// (conedot >= undefined) always false -> bots never acquired targets -> never fired
+		if ( !isdefined( self.bot_pers.skill.fov ) ) self.bot_pers.skill.fov = 0.5;
+		if ( !isdefined( self.bot_pers.skill.init_react_time ) ) self.bot_pers.skill.init_react_time = 500;
+		if ( !isdefined( self.bot_pers.skill.reaction_time ) ) self.bot_pers.skill.reaction_time = 500;
+		if ( !isdefined( self.bot_pers.skill.dist_max ) ) self.bot_pers.skill.dist_max = 100000;
+		if ( !isdefined( self.bot_pers.skill.remember_time ) ) self.bot_pers.skill.remember_time = 5000;
+		if ( !isdefined( self.bot_pers.skill.spawn_time ) ) self.bot_pers.skill.spawn_time = 0.5;
+		if ( !isdefined( self.bot_pers.skill.aim_time ) ) self.bot_pers.skill.aim_time = 0.5;
+		if ( !isdefined( self.bot_pers.skill.semi_time ) ) self.bot_pers.skill.semi_time = 0.5;
+		if ( !isdefined( self.bot_pers.skill.no_trace_look_time ) ) self.bot_pers.skill.no_trace_look_time = 1000;
+		if ( !isdefined( self.bot_pers.skill.no_trace_ads_time ) ) self.bot_pers.skill.no_trace_ads_time = 1000;
+		if ( !isdefined( self.bot_pers.skill.bone_update_interval ) ) self.bot_pers.skill.bone_update_interval = 1;
+		if ( !isdefined( self.bot_pers.skill.bones ) ) self.bot_pers.skill.bones = "j_spineupper,j_head";
+		
 		wait 5;
 	}
 }

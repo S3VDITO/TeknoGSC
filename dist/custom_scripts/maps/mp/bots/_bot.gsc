@@ -339,6 +339,7 @@ setarchive( "printconsole", "B23 pre" );
 		level thread handleBots();
 	}
 	thread bw_hb_diag();
+	thread bw_trace_probe();
 setarchive( "printconsole", "B23 post" );
 setarchive( "printconsole", "B24 pre" );
 	if ( getdvarint( "bots_diag_skip_g2" ) == 0 && getdvarint( "bots_diag_g8" ) > 0 )
@@ -1919,7 +1920,24 @@ bw_hb_diag()
 				{
 					t = isplayer( pl.bot.target.entity ) ? "H" : "b";
 				}
+				ns = "?";
+				if ( isdefined( pl.bot ) && isdefined( pl.bot.targets ) ) ns = "" + pl.bot.targets.size;
+				t = t + ns;
 				line = line + t;
+			}
+			if ( line != "" )
+			{
+				p0 = level.players[ 0 ];
+				ang = p0 getplayerangles();
+				f = anglestoforward( ang );
+				d = vectordot( vectornormalize( ( 1, 0, 0 ) ), ( 0, 1, 0 ) );
+				cn = -99;
+				if ( level.players.size > 1 )
+				{
+					cn = getConeDotForward( level.players[ 1 ].origin, level.players[ 0 ].origin, anglestoforward( level.players[ 0 ] getplayerangles() ) );
+				}
+				setarchive( "printconsole", "CONE cn=" + int( cn * 100 ) + " fov=" + level.players[ 0 ].bot_pers.skill.fov + " react=" + level.players[ 0 ].bot_pers.skill.init_react_time + " alive=" + isreallyalive( level.players[ 1 ] ) );
+				setarchive( "printconsole", "ANG ang=" + int( ang[ 0 ] ) + "," + int( ang[ 1 ] ) + "," + int( ang[ 2 ] ) + " fwd=" + int( f[ 0 ] * 100 ) + "," + int( f[ 1 ] * 100 ) + "," + int( f[ 2 ] * 100 ) + " dot01=" + int( d * 100 ) );
 			}
 			c = "UNDEF";
 			if ( isdefined( level.bots_target_burst_count ) ) c = "" + level.bots_target_burst_count;
@@ -1933,5 +1951,35 @@ bw_hb_diag()
 		if ( isdefined( level.players ) ) p = "" + level.players.size;
 		setarchive( "printconsole", "HB " + i + " players=" + p );
 		wait 0.5;
+	}
+}
+
+/*
+	DIAG: probe bullettrace builtins between live players
+*/
+bw_trace_probe()
+{
+	for ( i = 0; i < 10; i++ )
+	{
+		wait 3;
+		if ( !isdefined( level.players ) || level.players.size < 2 ) continue;
+		a = level.players[ 0 ];
+		b = level.players[ 1 ];
+		e1 = a geteye();
+		e2 = b gettagorigin( "j_head" );
+		t = bullettrace( e1, e2, false, b );
+		pos = t[ "position" ];
+		cleared = distancesquared( pos, e2 ) < 400;
+		pass = bullettracepassed( e1, e2, false, b );
+		sight = -1;
+		if ( isdefined( level.players[ 2 ] ) )
+		{
+			c = level.players[ 2 ];
+			sight = sighttracepassed( e1, c.origin + ( 0, 0, 10 ), false, undefined );
+		}
+		frac = t[ "fraction" ];
+		v = ( 0, 0, 10 );
+		setarchive( "printconsole", "VEC const=" + v[ 0 ] + "," + v[ 1 ] + "," + v[ 2 ] + " a.org=" + int( a.origin[ 0 ] ) + "," + int( a.origin[ 1 ] ) + "," + int( a.origin[ 2 ] ) );
+		setarchive( "printconsole", "TRACEPROBE " + i + " clear=" + cleared + " pass=" + pass + " dz=" + int( pos[ 2 ] ) + " frac=" + frac + " sight=" + sight );
 	}
 }

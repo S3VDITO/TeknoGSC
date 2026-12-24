@@ -1643,6 +1643,13 @@ checkTraceForBone( myEye, boneLoc )
 */
 canSeePlayerBones( myEye, theTime, is_engine_visible )
 {
+	if ( getdvarint( "bots_notrace_targeting" ) > 0 )
+	{
+		return true;   // hang7: GSC traces (bullettrace/sighttracepassed) return instant-hit on Tekno dedicated
+		               // (probe: frac=const, dz=start-z). Bypass visibility: caller already did team/FOV/dist.
+		               // REMOVE once the trace engine is fixed (dvar bots_notrace_targeting=0 restores).
+	}
+
 	if ( !isdefined( self.bot_tag_time ) || self.bot_tag_time != theTime )
 	{
 		self.bot_tag_time = theTime;
@@ -1830,11 +1837,11 @@ target_loop( obj_info )
 				// cull out expensive calls with the visibility cache from the engine
 				if ( !isdefined( is_visible_engine ) || is_visible_engine || usingRemoteUav )
 				{
+					// hang7: GSC traces broken on Tekno dedicated -> SmokeTrace neutralized here too
 					canTargetPlayer = ( ( ( isObjDef && obj.trace_time ) ||
 						getConeDotForward( player.origin, self.origin, myForward ) >= myFov )
 						
-						&& ( ignoreSmoke || SmokeTrace( myEye, player.origin, level.smokeradius ) ||
-						daDist < level.bots_maxknifedistance * 4 )
+						&& ( ignoreSmoke || daDist < level.bots_maxknifedistance * 4 )
 						
 						&& player canSeePlayerBones( myEye, theTime, is_visible_engine ) );
 				}
@@ -1887,6 +1894,7 @@ target_loop( obj_info )
 		
 		if ( theTime - obj.time < self.bot_pers.skill.init_react_time )
 		{
+			setarchive( "printconsole", "REACTSKIP bot=" + self getentitynumber() + " ent=" + key + " age=" + ( theTime - obj.time ) + " react=" + self.bot_pers.skill.init_react_time );
 			continue;
 		}
 		
@@ -1943,6 +1951,7 @@ target_loop( obj_info )
 	if ( beforeTargetID != newTargetID )
 	{
 		self.bot.target = toBeTarget;
+		setarchive( "printconsole", "NEWTARGET bot=" + self getentitynumber() + " ent=" + newTargetID + " age=" + ( theTime - toBeTarget.time ) + " react=" + self.bot_pers.skill.init_react_time );
 		self notify( "new_enemy" );
 	}
 }
