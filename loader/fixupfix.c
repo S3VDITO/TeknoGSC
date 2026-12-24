@@ -38,14 +38,20 @@ static int __cdecl FixupHook(int* codeptrFix, char flag)
 // the remaining blocker, see the handoff.)
 void SoftenDeferredImportFatal(void)
 {
+    // CRITICAL: the `jnz patch_path` at 0x4D6856 MUST stay intact - it is the NORMAL
+    // (string-found) patch path! Overwriting it (the earlier soften versions) left EVERY site
+    // unpatched. Only the fatal fall-through (push "unknown function"; push 1; call Com_Error =
+    // 12 bytes) is replaced with a clean epilogue (pop edi; pop esi; add esp,0x18; ret).
     BYTE* site = (BYTE*)0x4D6856;
     if (site[0] != 0x75 || site[1] != 0x0F) { Log("soften: 0x4D6856 bytes %02X %02X unexpected - NOT patched", site[0], site[1]); return; }
-    static const BYTE REPL[17] = { 0x5F, 0x5E, 0x83, 0xC4, 0x18, 0xC3,
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
-    DWORD op; VirtualProtect(site, sizeof(REPL), PAGE_EXECUTE_READWRITE, &op);
-    memcpy(site, REPL, sizeof(REPL));
-    VirtualProtect(site, sizeof(REPL), op, &op);
-    Log("soften: 0x4D6856 fatal 'unknown function' -> clean return (site left to VM name resolution)");
+    static const BYTE EXPECT_TAIL[] = { 0x68, 0x3C, 0x5A, 0x6F, 0x00, 0x6A, 0x01 };   // push 0x6F5A3C; push 1
+    if (memcmp(site + 2, EXPECT_TAIL, sizeof(EXPECT_TAIL)) != 0) { Log("soften: 0x4D6858 tail mismatch - NOT patched"); return; }
+    static const BYTE REPL[12] = { 0x5F, 0x5E, 0x83, 0xC4, 0x18, 0xC3,
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+    DWORD op; VirtualProtect(site + 2, sizeof(REPL), PAGE_EXECUTE_READWRITE, &op);
+    memcpy(site + 2, REPL, sizeof(REPL));
+    VirtualProtect(site + 2, sizeof(REPL), op, &op);
+    Log("soften: 0x4D6858 fatal 'unknown function' -> clean return (the normal patch path intact)");
 }
 
 void InstallFixupFix(void)

@@ -153,6 +153,36 @@ mini-series (before localizer): mini7 = clean 2min 20 ClientBegin (curated init,
   the env-gated p90 guard). Everything else (farlog/crashcatch/conlog/fixupfix/d3d9) = intact.
 - The loader build: `cd loader && cmd //c ".\build.bat"`.
 
+
+
+## UPDATE 2 (session end ~12:30) — BOOTS PLAY WITH WEAPONS; frozen; threads die on unlinked calls
+- The current dll: soften v3 (the jnz INTACT — the earlier softens broke the normal patch path
+  too, bw95 fixed) + the SEH-guarded sidecar writer + the lazy linker (BwLinkAll in farlog's
+  FarFnHook) + the bw_tekno_join (the notify menuresponse pattern, WORKS).
+- **RESULT (diag2/bw98-99): 10 bots connect, 5 PLAY with teams/classes/WEAPONS (iw5_m4_mp) at
+  spread coordinates, 0 crashes in 55-90 s.** 5 bots stay spectator (the odd ones — the join
+  retry = 12×1.5s, needs to be longer/repeated on respawn).
+- The playing bots are FROZEN (the same origin every dump). THE CAUSE = PROVEN: the per-bot
+  think threads (walk/aim/etc in _bot_internal/_bot_script) die at their FIRST unlinked
+  far-call into _bw_stock_local. 10 of 15 sidecars = NOT built: the xsk disassembler AVs on
+  their blobs (hotdisasm.cpp catches it with /EHa, HotDisasmFaults counter, "-1 imports" in
+  the log). The working sidecars = _bot (54), _bw_stock_local (489), _tweakables (1),
+  _tekno_entry (6), bots_wp_cur (1).
+- The farfn ring = decoded via xsk tokens: the crash pair (0x2F6C,0x2C98) = ('monitorhealed',
+  'barrel_earthquake') tokens — the ids = the varpool pair-space, NOT tokens (the 0x4D7990
+  resolutions = coincidental garbage).
+- THE NEXT FIX (ranked): (1) WHY 10 blobs fault the disassembler — dump the fault context
+  (SEH GetExceptionInformation: the faulting address/instruction) from hotdisasm.cpp, OR
+  write a custom safe stack-walker using ctx->decrypt_string (public, pure math) + the
+  opcode sizes from ctx; (2) THE SUSPECTED REAL ROOT: the OLD pack_gsc.py pipeline produced
+  stacks the engine parsed WITHOUT desync (the old port worked!), the fresh xsk stacks desync
+  — DIFF the two stack blobs for the same script and fix the writer (hook_core's stack parking
+  is format-agnostic; the deserializer's cursor desync = in HOW xsk lays out the function/import
+  records vs what pack_gsc.py emitted).
+- The bots' join: works (10/10 connect, 5 spawn) — increase the retries for the rest.
+- quickrun.sh (bash, %TEMP%): TEKNO_GSC_TRACE=1, deploys, runs N sec, kills, saves to smoke/<tag>/.
+- CLAUDE.md at the repo root = the fast protocol.
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)

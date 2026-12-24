@@ -39,7 +39,35 @@ static int __cdecl FarFnHook(int scriptObj, int nameId, void* codeptr)
     // hundreds of times a frame with 10 bots) and Log() is a synchronous WriteFile on the game
     // thread - it was the single biggest source of in-game lag. The ring stays: it costs nothing
     // and a Com_Error dump still names the last 8 far calls.
-    return ((int (__cdecl *)(int, int, void*))g_stub)(scriptObj, nameId, codeptr);
+    { extern void BwLinkAll(void); BwLinkAll(); }   // iw5bw-port: the lazy far-call linker
+    int r = ((int (__cdecl *)(int, int, void*))g_stub)(scriptObj, nameId, codeptr);
+    // iw5bw-port: the deferred resolver patched the site - if it landed inside the template's
+    // zone span, that is the placeholder (a pair whose function record the parse skipped): the
+    // buffer will be freed by gameplay time (the 0x22B40D6B ghost). Unpatch the site: the VM
+    // then resolves it by name at execution time, and the pending-list retry pass will re-patch
+    // it correctly once the target script's real address is registered.
+    {
+        extern unsigned TplSpanLo(void); extern unsigned TplSpanHi(void);
+        unsigned lo = TplSpanLo(), hi = TplSpanHi();
+        if (lo != 0 && codeptr)
+        {
+            unsigned b0 = ((unsigned char*)codeptr)[0];
+            unsigned b1 = ((unsigned char*)codeptr)[1];
+            unsigned b2 = ((unsigned char*)codeptr)[2];
+            long v = (long)((b2 << 24) | (b1 << 16) | b0);
+            unsigned target = (unsigned)(ULONG_PTR)codeptr + (unsigned)(v / 4);
+            if (target >= lo && target < hi)
+            {
+                ((unsigned char*)codeptr)[0] = 0;
+                ((unsigned char*)codeptr)[1] = 0;
+                ((unsigned char*)codeptr)[2] = 0;
+                static LONG gn = 0;
+                if (InterlockedIncrement(&gn) < 20)
+                    Log("p90unpatch: site %08X target %08X (template span) -> operand zeroed", (unsigned)(ULONG_PTR)codeptr, target);
+            }
+        }
+    }
+    return r;
 }
 
 void InstallFarLog(void)

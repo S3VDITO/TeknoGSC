@@ -70,6 +70,11 @@ static SptHeader*  g_pendingHeader = NULL;
 static BOOL        g_pendingCodeOver = FALSE;
 static char         g_pendingName[96] = "";     // engine name of the script being parked (for the console line)
 static SptHeader*  g_templateHeader = NULL;
+// iw5bw-port: the template record's zone span (for the ghost-site detection in farlog.c).
+// Defined in d3d9.c (this header's statics are per-TU; d3d9.obj owns the real template).
+unsigned TplSpanLo(void);
+unsigned TplSpanHi(void);
+void TplSpanSet(unsigned lo, unsigned hi);
 // iw5bw-port: the resolved address of maps/mp/bots/_bw_stub::bw_stub - the redirect target for
 // placeholder-bound pair lookups (see the p90guard comment below). Static in this header =
 // shared by the guard and the build path (both run in the d3d9.obj TU).
@@ -575,9 +580,81 @@ typedef struct BuiltEntry {
     BYTE*       stack;      // unpatched stack map, stackLen bytes (the pair as last served)
     DWORD       stackLen;
     LONG        loads;      // map loads that were served from this entry
+    char*       sidecar;    // iw5bw-port: the .imports sidecar text (F/I records)
+    int         bwLinked;   // this entry's imports were linked
 } BuiltEntry;
+// iw5bw-port: loader-side far-call linking (the .imports sidecar). The engine's deferred
+// resolver misses pairs whose function records the stack parse skipped -> the placeholder
+// ghost. We link our own inter-file calls: each built script keeps its sidecar text
+// (F/I records from the xsk disassembly); BwLinkAll patches the live blocks lazily.
+static void BwLinkAll(void);   // the impl below (defined after BuiltEntry/BuiltFind)
+
 static BuiltEntry g_builtTab[32]; static int g_builtCount = 0;
 static BuiltEntry* BuiltFind(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return &g_builtTab[i]; return NULL; }
+
+// ---- iw5bw-port: loader-side far-call linking -------------------------------------------
+// Sidecar format (written by HotWriteSidecar from the xsk disassembly):
+//   F <byteOffset> <funcName>     the function's code offset in the .code blob (func0 = 1)
+//   I <operandOffset> <scriptPath> <funcName>   a far-call operand site (the byte after the opcode)
+static int BwFindFuncOffset(const char* sidecarText, const char* funcName)
+{
+    if (!sidecarText) return -1;
+    const char* p = sidecarText;
+    while ((p = strstr(p, "\nF ")) != NULL)
+    {
+        p += 3;
+        unsigned off = 0; char name[96]; int k = 0;
+        int n = sscanf(p, "%u %95s", &off, name);
+        if (n == 2 && !_stricmp(name, funcName)) return (int)off;
+        p = strchr(p, '\n');
+        if (!p) break;
+    }
+    return -1;
+}
+
+// resolve + patch all the imports of one entry; returns the number still unresolved
+static int BwLinkEntry(BuiltEntry* e)
+{
+    if (!e->sidecar || !e->code || e->bwLinked) return 0;
+    int left = 0;
+    const char* p = e->sidecar;
+    while ((p = strstr(p, "\nI ")) != NULL)
+    {
+        p += 3;
+        unsigned opOff = 0; char script[96]; char func[96];
+        if (sscanf(p, "%u %95s %95s", &opOff, script, func) == 3)
+        {
+            BuiltEntry* t = BuiltFind(script);
+            int fo = t ? BwFindFuncOffset(t->sidecar, func) : -1;
+            if (t && fo >= 0 && t->code)
+            {
+                BYTE* operand = e->code + opOff;
+                BYTE op = (opOff >= 1) ? operand[-1] : 0;
+                if (op >= 0x28 && op <= 0x2E)
+                {
+                    unsigned funcAddr = (unsigned)(ULONG_PTR)(t->code + fo);
+                    unsigned disp = (funcAddr - (unsigned)(ULONG_PTR)operand) * 4;
+                    DWORD opv; VirtualProtect(operand, 3, PAGE_EXECUTE_READWRITE, &op);
+                    operand[0] = disp & 0xFF; operand[1] = (disp >> 8) & 0xFF; operand[2] = (disp >> 16) & 0xFF;
+                    VirtualProtect(operand, 3, op, &op);
+                    static LONG logged = 0; if (InterlockedIncrement(&logged) <= 8)
+                        Log("bwlink: %s +%u -> %s::%s @%08X (disp %08X)", e->name, opOff, script, func, funcAddr, disp);
+                }
+                else Log("bwlink: %s +%u opcode %02X unexpected - skipped", e->name, opOff, op);
+            }
+            else left++;
+        }
+        p = strchr(p, '\n');
+        if (!p) break;
+    }
+    if (left == 0) e->bwLinked = 1;
+    return left;
+}
+
+static void BwLinkAll(void)
+{
+    for (int i = 0; i < g_builtCount; i++) BwLinkEntry(&g_builtTab[i]);
+}
 static int g_rotFix = 1;   // read once from the environment in EarlyInstall (d3d9.c)
 static void* BuiltLookup(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return g_builtTab[i].hdr; return NULL; }
 static int g_builtDbg = 0;
@@ -692,6 +769,7 @@ extern int HotTokenName(unsigned long id, char* out, int outLen);   // stock scr
 // hardening R4: content digest of the source + its include closure (custom .gsc recursed; stock
 // .gscbin by size+mtime; salted with the compiler identity). 0 = could not compute (compile anyway).
 extern int HotSourceHash(const char* gscPath, const char* workdir, unsigned long long* outHash);
+extern int HotWriteSidecar(const char* sidecarPath, const unsigned char* code, unsigned long codeLen, const unsigned char* stack, unsigned long stackLen);
 static HotCompileFn g_hotCompile = NULL;
 static char g_stockDir[MAX_PATH] = "";
 static char g_cacheDir[MAX_PATH] = "";      // <custom_scripts>\.cache  (compiled pairs live here; scratch output, rewritten on every map load)
@@ -896,6 +974,32 @@ static int TryHotCompile(const char* path, const char* engineName)
         if (sizesOk)
         {
             Log("hotcache: HIT %s (digest %s) - compile skipped", engineName, want);
+            // iw5bw-port: ensure the link sidecar exists (a pair compiled by an older build has none)
+            {
+                char sc[MAX_PATH];
+                if (CachePathFor(engineName, ".imports", sc, sizeof(sc)) && GetFileAttributesA(sc) == INVALID_FILE_ATTRIBUTES)
+                {
+                    char sp[MAX_PATH], cp[MAX_PATH];
+                    if (CachePathFor(engineName, "", sp, sizeof(sp)) && CachePathFor(engineName, ".code", cp, sizeof(cp)))
+                    {
+                        HANDLE hs = CreateFileA(sp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                        HANDLE hc = CreateFileA(cp, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                        if (hs != INVALID_HANDLE_VALUE && hc != INVALID_HANDLE_VALUE)
+                        {
+                            DWORD ss = GetFileSize(hs, NULL), cs = GetFileSize(hc, NULL);
+                            BYTE* sb = (BYTE*)HeapAlloc(GetProcessHeap(), 0, ss + 1);
+                            BYTE* cb = (BYTE*)HeapAlloc(GetProcessHeap(), 0, cs + 1);
+                            DWORD r1 = 0, r2 = 0;
+                            ReadFile(hs, sb, ss, &r1, NULL); ReadFile(hc, cb, cs, &r2, NULL);
+                            CloseHandle(hs); CloseHandle(hc);
+                            int n = HotWriteSidecar(sc, cb, cs, sb, ss);
+                            HeapFree(GetProcessHeap(), 0, sb); HeapFree(GetProcessHeap(), 0, cb);
+                            { extern unsigned HotDisasmFaults(void); Log("bwlink: sidecar %s written (hash-hit, %d imports, faults %u)", sc, n, HotDisasmFaults()); }
+                        }
+                        else { if (hs != INVALID_HANDLE_VALUE) CloseHandle(hs); if (hc != INVALID_HANDLE_VALUE) CloseHandle(hc); }
+                    }
+                }
+            }
             return 1;
         }
         if (stored[0]) Log("hotcache: CHANGED %s (stored %s, now %s) - recompiling", engineName, stored, want);
@@ -932,6 +1036,15 @@ static int TryHotCompile(const char* path, const char* engineName)
     }
     Log("hotcache: compiled %s (stack %lu code %lu) in %lu ms", engineName, stkLen, codeLen, GetTickCount() - compileStart);
     ConPrint("[GSC] compiled %s.gsc -> %lu bytes bytecode\n", engineName, codeLen);
+    // iw5bw-port: the far-call link sidecar (the functions + the import sites from the disassembly)
+    {
+        char sc[MAX_PATH];
+        if (CachePathFor(engineName, ".imports", sc, sizeof(sc)))
+        {
+            int n = HotWriteSidecar(sc, code, codeLen, stk, stkLen);
+            { extern unsigned HotDisasmFaults(void); Log("bwlink: sidecar %s written (%d imports, faults %u)", sc, n, HotDisasmFaults()); }
+        }
+    }
     return ok;
 }
 
@@ -1407,6 +1520,7 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
     {
         if (!g_templateHeader) g_templateHeader = (SptHeader*)HeapAlloc(g_heap, HEAP_ZERO_MEMORY, sizeof(SptHeader));
         *g_templateHeader = *orig;
+        TplSpanSet(orig->data, orig->data + orig->len2 + orig->fieldC + 64);
         Log("template header <- %s (len=%u len2=%u code=%u)", name, orig->len, orig->len2, orig->fieldC + 1);
     }
 
@@ -1479,9 +1593,24 @@ static void* __cdecl HookFindAsset(int type, int nameSL, int wait)
             b->loads = 1;
         }
         else Log("built-cache full (32): %s is rebuilt from its pair on every map load", name);
+        // iw5bw-port: load the sidecar into the entry and link what we can
+        {
+            char sc[MAX_PATH];
+            if (CachePathFor(name, ".imports", sc, sizeof(sc)))
+            {
+                HANDLE hs = CreateFileA(sc, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+                if (hs != INVALID_HANDLE_VALUE)
+                {
+                    DWORD sz = GetFileSize(hs, NULL);
+                    BYTE* buf = HeapAlloc(g_heap, 0, sz + 1);
+                    DWORD rd = 0; ReadFile(hs, buf, sz, &rd, NULL); CloseHandle(hs); buf[rd] = 0;
+                    if (b) { if (b->sidecar) HeapFree(g_heap, 0, b->sidecar); b->sidecar = (char*)buf; }
+                    else HeapFree(g_heap, 0, buf);
+                }
+            }
+        }
+        if (b) BwLinkEntry(b);
         if (code) HeapFree(g_heap, 0, code);
-        // iw5bw-port: the bw_stub script's first function = the deferred-import redirect target
-        if (!_stricmp(name, "maps/mp/bots/_bw_stub")) { extern void StubFuncAddrSet(unsigned); StubFuncAddrSet((unsigned)(ULONG_PTR)cb); Log("p90guard: bw_stub funcAddr = %08X", (unsigned)(ULONG_PTR)cb); }
         Log("NEW script %s (stack %lu/%u, code %lu, block %p cap %lu, map load #%ld) -> built-cache entry %d", name, size, nh->len2 + 1, codeSize, cb, cap, g_mapLoads, g_builtCount);
         ConPrint("[GSC] loaded %s (new script, %lu bytes)\n", name, codeSize);
         return nh;
@@ -1625,6 +1754,7 @@ static int __cdecl LoadScriptHook(const char* name)
             {
                 if (!g_templateHeader) g_templateHeader = (SptHeader*)HeapAlloc(g_heap, HEAP_ZERO_MEMORY, sizeof(SptHeader));
                 *g_templateHeader = *oh;
+                TplSpanSet(oh->data, oh->data + oh->len2 + oh->fieldC + 64);
                 Log("template header <- %s (len2=%u code=%u)", probe[k], oh->len2, oh->fieldC + 1);
             }
         }

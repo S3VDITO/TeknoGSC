@@ -240,6 +240,55 @@ extern "C" int HotTokenName(unsigned long id, char* out, int outLen)
     catch (...) { return 0; }
 }
 
+
+// iw5bw-port: sidecar for loader-side far-call linking. The engine's deferred resolver
+// (0x4d6800) fails on pairs whose function record the stack parse missed; we link our own
+// inter-file calls ourselves: for each far-call site we know the exact operand offset (from
+// the xsk disassembly) and the target function's offset within its own code blob. The C side
+// patches the live blocks once every script is built.
+extern "C" int HotDisasmSEH(void* ctxp, const unsigned char* code, unsigned long codeLen,
+                            const unsigned char* stack, unsigned long stackLen, void** out);
+
+extern "C" int HotWriteSidecar(const char* sidecarPath, const unsigned char* code, unsigned long codeLen,
+                               const unsigned char* stack, unsigned long stackLen)
+{
+    if (!sidecarPath || !code || !stack) return 0;
+    try
+    {
+        auto ctx = std::make_unique<gsc::iw5_pc::context>(gsc::instance::server, gsc::system::pc32);
+        ctx->init(gsc::build::prod, {}, {});
+        void* asmp = nullptr;
+        if (!HotDisasmSEH(ctx.get(), code, codeLen, stack, stackLen, &asmp))
+        {
+            return -1; // the caller logs the failure
+            return -1;
+        }
+        std::unique_ptr<gsc::assembly> asm2((gsc::assembly*)asmp);
+        FILE* f = fopen(sidecarPath, "w");
+        if (!f) return 0;
+        int impN = 0;
+        for (auto const& func : asm2->functions)
+        {
+            fprintf(f, "F %llu %s\n", (unsigned long long)func->index, func->name.c_str());
+            for (auto const& inst : func->instructions)
+            {
+                xsk::u8 siteOp = (inst->index < codeLen) ? code[inst->index] : 0;
+                if (siteOp >= 0x28 && siteOp <= 0x2E && inst->data.size() >= 2)
+                {
+                    // data[0] = the script path, data[1] = the func name; the operand starts
+                    // one byte after the opcode byte (inst->index points at the opcode).
+                    fprintf(f, "I %llu %s %s\n", (unsigned long long)(inst->index + 1),
+                            inst->data[0].c_str(), inst->data[1].c_str());
+                    impN++;
+                }
+            }
+        }
+        fclose(f);
+        return impN;
+    }
+    catch (...) { return 0; }
+}
+
 extern "C" int HotCompile(const char* gscPath, const char* workdir, int noTokenSlots,
                           unsigned char** outStack, unsigned long* outStackLen,
                           unsigned char** outCode, unsigned long* outCodeLen, char* err, int errLen)

@@ -13,6 +13,10 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdarg.h>
+static unsigned TplSpanLoCache = 0, TplSpanHiCache = 0;
+unsigned TplSpanLo(void) { return TplSpanLoCache; }
+unsigned TplSpanHi(void) { return TplSpanHiCache; }
+void TplSpanSet(unsigned lo, unsigned hi) { TplSpanLoCache = lo; TplSpanHiCache = hi; }
 #include "hook_core.h"
 char g_curMap[64] = "";   // the map script the engine fetched last (maps/mp/<map>), set in hook_core.h HookFindAsset
 

@@ -1072,6 +1072,11 @@ bw_connected_bot()
 	self thread maps\mp\bots\_bot_internal::bw_connected_bot();
 	self thread maps\mp\bots\_bot_script::bw_connected_bot();
 	
+	// iw5bw-port (TEKNO join): the TeknoMW3 dedicated server does not run the stock
+	// menu/class flow for pump-spawned bots - send the menuresponses ourselves until
+	// the bot is playing. This is what got bots spawned in the earlier smoke runs.
+	self thread bw_tekno_join();
+	
 	level.bots[ level.bots.size ] = self;
 	self thread bw_ondisconnect();
 	self thread watchBotDebugEvent();
@@ -1776,4 +1781,59 @@ monitor_player_turret( player )
 	self.owner = player;
 	
 	self waittill( "turret_deactivate" );
+}
+
+
+// iw5bw-port (TEKNO join): the TeknoMW3 dedicated server does not run the stock menu flow
+// for pump-spawned bots. Send the same menuresponse notifies the old port (and the stock
+// menu) used, until the bot is actually playing.
+bw_tekno_join()
+{
+	self endon( "disconnect" );
+
+	team = "autoassign";
+	t = getdvar( "bots_team" );
+	if ( t == "allies" || t == "axis" ) team = t;
+
+	self thread bw_status_logger();
+
+	for ( i = 0; i < 12; i++ )
+	{
+		if ( isdefined( self.sessionstate ) && self.sessionstate == "playing" ) break;
+
+		if ( !isdefined( self.team ) || self.team == "" )
+		{
+			self notify( "menuresponse", "team_marinesopfor", team );
+		}
+		else if ( !isdefined( self.class ) || self.class == "" )
+		{
+			self notify( "menuresponse", "changeclass", "custom" + ( randomint( 5 ) + 1 ) );
+		}
+		wait 1.5;
+	}
+}
+
+
+// iw5bw-port (TEKNO diag): dump each bot's live state so we can see join/weapon/movement.
+bw_status_logger()
+{
+	level endon( "game_ended" );
+	for ( r = 0; r < 18; r++ )
+	{
+		wait 5;
+		line = "TKSTAT[" + r + "]";
+		for ( i = 0; i < level.bots.size && i < 10; i++ )
+		{
+			b = level.bots[ i ];
+			line += " " + i + ":";
+			line += isdefined( b.sessionstate ) ? b.sessionstate : "?";
+			line += "/" + ( isdefined( b.team ) ? b.team : "?" );
+			line += "/" + ( isdefined( b.class ) && b.class != "" ? b.class : "?" );
+			w = b getcurrentweapon();
+			line += "/" + ( isdefined( w ) ? w : "?" );
+			org = b.origin;
+			line += "/" + int( org[ 0 ] ) + "," + int( org[ 1 ] );
+		}
+		setarchive( "printconsole", line );
+	}
 }
