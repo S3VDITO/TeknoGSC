@@ -2330,7 +2330,13 @@ aim_loop()
 			
 			if ( trace_time )
 			{
-				if ( isplay )
+				// infect: a conversion respawns the victim at their death spot within frames, and the
+				// cached self.bot.target.entity stays DEFINED through the death/respawn window; the
+				// radius-16 rush keeps the bot inside gettagorigin range the whole time, so without
+				// this alive-check the aim/knife lookat errors on the just-died target and kills the
+				// bot's think threads (the kick/lag wave). War is unaffected: dead targets fail the
+				// check exactly as before (aim skips corpses).
+				if ( isplay && maps\mp\bots\_bw_stock_local::isreallyalive( target ) )
 				{
 					aimpos = target gettagorigin( bone );
 					aimpos += offset;
@@ -2373,7 +2379,7 @@ aim_loop()
 				
 				knifeDist = level.bots_maxknifedistance;
 				
-				if ( ( isplay || target.classname == "misc_turret" ) && !self.bot.isknifingafter && conedot > 0.9 && dist < knifeDist && trace_time > reaction_time && !usingRemote && getdvarint( "bots_play_knife" ) )
+				if ( ( isplay || target.classname == "misc_turret" ) && ( !isplay || maps\mp\bots\_bw_stock_local::isreallyalive( target ) ) && !self.bot.isknifingafter && conedot > 0.9 && dist < knifeDist && trace_time > reaction_time && !usingRemote && getdvarint( "bots_play_knife" ) )
 				{
 					self clear_bot_after_target();
 					self thread bw_knife( target );
@@ -3333,6 +3339,17 @@ do_knife_target( target )
 	}
 	
 	if ( !isdefined( target ) || !isplayer( target ) )
+	{
+		self.bot.knifing_target = undefined;
+		self BotBuiltinBotMeleeParams( 0, 0 );
+		return;
+	}
+	
+	// a dead/convertING victim still passes isplayer: infect respawns it on the death spot
+	// within frames, and the engine melee lunge resolves the victim through
+	// AimTarget_GetTagPos( "j_head" ) - which FATALS on a mid-respawn model ("Cannot find
+	// tag [j_head] on entity"). Only fully-spawned live victims may be stabbed.
+	if ( !maps\mp\bots\_bw_stock_local::isreallyalive( target ) )
 	{
 		self.bot.knifing_target = undefined;
 		self BotBuiltinBotMeleeParams( 0, 0 );

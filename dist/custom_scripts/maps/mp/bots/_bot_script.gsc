@@ -10026,6 +10026,9 @@ bot_infect_loop()
 		
 		if ( isdefined( target ) )
 		{
+			// rush: upstream's 32 keeps the goal OUTSIDE the target's collision cylinder (a 16
+			// goal inside it bad_path-spammed: a new goal + stop_go_target_on_death thread every
+			// 0.4-0.8s tick per bot). 32 is still knife-range (128).
 			self SetScriptGoal( target.origin, 32 );
 			self thread stop_go_target_on_death( target );
 			
@@ -10053,7 +10056,9 @@ bot_infect()
 	
 	for ( ;; )
 	{
-		wait( randomintrange( 1, 3 ) );
+		// aggressive re-goal: the upstream 1-3s pause let survivors open distance after every
+		// reached goal; 0.4-0.8 keeps the chase tight (this thread is infect-only, see gate)
+		wait( 0.4 + randomfloat( 0.4 ) );
 		
 		if ( self maps\mp\bots\_bw_stock_local::isusingremote( ) || self.bot_lock_goal )
 		{

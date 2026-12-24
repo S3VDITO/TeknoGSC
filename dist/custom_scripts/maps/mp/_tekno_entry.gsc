@@ -49,4 +49,9 @@ start()
 	// MapEdit (port of the InfinityScript MapEditz.cs): structures + bot waypoint links +
 	// teleports on mapped maps. Builtins only. Disable: setdvar mapedit_disable 1.
 	thread maps\mp\_mapedit::me_init();
+
+	// Infected gametype layer: re-links the stock level.onspawnplayer (damage-override
+	// pattern via level fields, no file override - see _bw_infect.gsc header) and gives
+	// zombies the knife-only kit. Returns on the first frame for every non-infect mode.
+	thread maps\mp\bots\_bw_infect::infx_init();
 }
