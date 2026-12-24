@@ -291,6 +291,13 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
 - РЕЗУЛЬТАТ (smoke/hang7-final): skill 7 + 10 ботов: ПЕРМАНЕНТНОГО висения НЕТ; ОДИН стоп ~25 с на старте раунда, затем ВСЕ 10 ботов входят/воюют/респавнятся (20 ClientBegin, 10 BRIDGE, 18 weapon selects, HB хартбит players=10).
 - server.cfg возвращён на bots_skill 1 (стабильный режим юзера). Диаг-гейты оставлены в коде (инертны без dvars): bots_diag_noinit, skip_bwinit/chat/menu/wp, skip_burst, skip_g1/g2, g5/g6/g7/g8, skip_team/diff/add/teamdiff + bw_hb_diag (хартбит 0.5с x200, печатает level.players.size).
 
+### НОВОЕ: боты не стреляют — ноль целей (BOTT-диагностика, session evening #2)
+- Симптом юзера: "боты тупят, в меня не стреляют" на skill 1/3. Диагностика bw_hb_diag (BOTT-строки в логе): **ВСЕ 10 ботов имеют ПУСТОЙ self.bot.target на каждом тике** (BOTT ..........), при ЗДОРОВОЙ burst-системе (c=5/18, q=0 — waittill-парковки bw_target не при чём).
+- Значит `target_loop` (_bot_internal ~1682-1900) не принимает НИКОГО: цепочка фильтров = team -> sessionstate=="playing" -> isreallyalive -> FOV (conedot vs skill.fov) -> dist_max -> **bullettracepassed/SmokeTrace**. Главный подозреваемый: **трассы-билтины (bullettracepassed/bullettrace) на Tekno всегда false** -> ни одна цель не проходит проверку видимости. Побочно это же объясняет "тупят": walk/waypoints тоже используют трассы.
+- Хартбит-диагностика остаётся в _bot.gsc (bw_hb_diag: BOTT + c/limit/q каждые 2 с; 400 итераций).
+- Проверка следующей сессии: one-shot GSC-тред, вызывающий bullettracepassed(bots[0].origin + (0,0,10), bots[1].origin + (0,0,10), false, undefined) и печатающий результат через setarchive printconsole. Если false на открытой позиции -> чинить: найти у билтина рабочую сигнатуру (может 4-й параметр ignore-entnum обязателен/другой тип) или подменить на свою GSC-реализацию (простая checktrace черезbullettrace + сравнение position).
+- Также: mid-game стоп #4 (svs.time 628350, после ротации, 12 игроков) — тот же codecur-регион 0x22D44FDx при ДРУГОМ scriptId (0x119) — scriptId в VM frame = НЕ вращающийся скрипт; регион кода один и тот же между эпизодами.
+
 ### Next session (точечный добив)
 1. Спиннер = тройка team+diff+add на первом тике после host-wait. След. шаг: пер-итерационный printconsole (первые N итераций) в addBots_loop/teamBots_loop/diffBots_loop — последний принт перед стопом назовёт цикл.
 2. Проверить `level.players` в момент СТАРТА host-wait на пустом сервере (возможно undefined до первого коннекта; bot_wait_for_host крутит while(!isdefined(level.players)) wait 0.05 — кандидат-триггер; с ботами HB видел players=10 уже до 10000).

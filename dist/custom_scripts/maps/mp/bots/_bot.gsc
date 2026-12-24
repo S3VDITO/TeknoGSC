@@ -1905,8 +1905,30 @@ bw_tekno_connected_bridge()
 */
 bw_hb_diag()
 {
-	for ( i = 0; i < 200; i++ )
+	for ( i = 0; i < 400; i++ )
 	{
+		if ( isdefined( level.players ) && i % 4 == 0 )
+		{
+			line = "";
+			for ( j = 0; j < level.players.size; j++ )
+			{
+				pl = level.players[ j ];
+				if ( !pl is_bot() ) continue;
+				t = ".";
+				if ( isdefined( pl.bot ) && isdefined( pl.bot.target ) && isdefined( pl.bot.target.entity ) )
+				{
+					t = isplayer( pl.bot.target.entity ) ? "H" : "b";
+				}
+				line = line + t;
+			}
+			c = "UNDEF";
+			if ( isdefined( level.bots_target_burst_count ) ) c = "" + level.bots_target_burst_count;
+			l = "UNDEF";
+			if ( isdefined( level.bots_target_burst_limit ) ) l = "" + level.bots_target_burst_limit;
+			q = "0";
+			if ( isdefined( level.bots_target_burst_queue ) && isdefined( level.bots_target_burst_queue.head ) ) q = "1";
+			setarchive( "printconsole", "BOTT " + line + " c=" + c + "/" + l + " q=" + q );
+		}
 		p = "UNDEF";
 		if ( isdefined( level.players ) ) p = "" + level.players.size;
 		setarchive( "printconsole", "HB " + i + " players=" + p );
