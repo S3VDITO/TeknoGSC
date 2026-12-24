@@ -256,6 +256,26 @@ removed in this commit. Remaining polish (next session): (1) profile the lag (Bw
 now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if needed);
 (2) dm/infect/koth spot checks; (3) verify the kill feed (games_mp.log); (4) map rotation.
 
+
+
+## HANG REPORT (skill 7 aggression — UNSOLVED, next session first task)
+- `bots_skill 7` (max aggression, all hard) → the server FREEZES mid-burst at bot #7
+  (16 ClientBegin done, right after the connected-stage far threads for bot_Misha).
+- The frozen-state log = `C:\Games\...\gsc_hook.hang7.log` (309 lines; the tail = bot 7's
+  BRIDGE completed, then silence; 0 HANG-watchdog lines — the watchdog covers only the load).
+- bots_skill 1 = stable (bw99-101, final1: bots play/move/kill slowly). bots_skill 7 = hang.
+- The same freeze = with bots_debug 1 AND 0, with and without the env traces → not log spam.
+- The freeze point = right when the hard-skill bots start SHOOTING (the botaction
+  "+attack" flood hits the setarchive dispatcher → dll → the engine's attack → damage
+  callbacks). Suspects: (a) the dll's BotAction handler re-entrancy, (b) the varpool
+  allocator (0x4d8b50) walking a chain during the deferred store (0x4d9ab0/0x4d9220) for
+  the flood of new pair lookups, (c) the damage-callback stock chain re-entering our
+  soften/unpatch sites.
+- The diag angle: run with bots_skill 7 + `TEKNO_BOT_TRACE=1` and watch WHICH op =
+  the last DISPATCH before the freeze; also try `bots_skill 11` (= Bot Warfare's own 1
+  = the lowest of their scale) to see if the aggression LEVEL matters vs the flood.
+- The kill reward works: bots 8/9 scored 100 = one kill each at skill 1.
+
 ## Also fixed this session (already committed to dist/loader)
 - port_iw5bw.py rename tables lowercased; coll_plans keys preserved (bw_onplayerspawned disambiguated manually after each full re-port — the lowercase pass breaks the KEY matching; needs a port-script fix: keys stay source-cased, only VALUES lowercase)
 - The mecha/burst/P-mark/D-mark litter: WIPED by the final full re-port (fresh upstream files)

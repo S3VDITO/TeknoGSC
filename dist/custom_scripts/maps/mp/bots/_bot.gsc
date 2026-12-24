@@ -1823,7 +1823,7 @@ bw_status_logger()
 	{
 		wait 10;
 		line = "TKSTAT[" + r + "]";
-		for ( i = 0; i < level.bots.size && i < 3; i++ )
+		for ( i = 0; i < level.bots.size; i++ )
 		{
 			b = level.bots[ i ];
 			line += " " + i + ":";
@@ -1832,6 +1832,7 @@ bw_status_logger()
 			line += "/" + ( isdefined( b.class ) && b.class != "" ? b.class : "?" );
 			w = b getcurrentweapon();
 			line += "/" + ( isdefined( w ) ? w : "?" );
+			line += "/s" + b.score;
 			org = b.origin;
 			line += "/" + int( org[ 0 ] ) + "," + int( org[ 1 ] );
 		}
