@@ -116,21 +116,61 @@ static void H2PoolProbe(void)
             }
             H2Line("pool parent: used=%lu free=%lu zero=%lu last-nonzero-entry=%lu (max 71680)", used, free, zero, lastNonZero);
         }
-        // children
+        // children + type histogram (which NODE TYPE grows = the leak's shape)
         {
             const BYTE* base = (const BYTE*)(ULONG_PTR)0x01D87B00;
             DWORD used0 = 0, free0 = 0, used1 = 0, free1 = 0, lastNonZero = 0;
+            DWORD hist[256]; memset(hist, 0, sizeof(hist));
             for (DWORD i = 0; i < 0x19000; i++)
             {
                 BYTE t = base[i * 16 + 6];
+                hist[t]++;
                 if (t == 0x18) { if (i < 0xC800) free0++; else free1++; }
                 else { if (i < 0xC800) used0++; else used1++; if (t) lastNonZero = i; }
             }
             H2Line("pool child0: used=%lu free=%lu | child1: used=%lu free=%lu | last-nonzero-entry=%lu (caps 51200 each)", used0, free0, used1, free1, lastNonZero);
+            char line[512]; int n = _snprintf(line, sizeof(line) - 1, "  types:");
+            for (int t = 0; t < 256 && n < (int)sizeof(line) - 24; t++)
+                if (hist[t] >= 16 && t != 0x18) n += _snprintf(line + n, sizeof(line) - 1 - n, " %02X:%lu", t, hist[t]);
+            line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+
+            // ---- ownership attribution: walk each used node's parent link (+0, u16) up to the
+            // root; bucket used-node counts by root. The growing bucket names the leak's owner.
+            {
+                const WORD* links = (const WORD*)(ULONG_PTR)0x01D87B00;  // +0 = parent u16 (stride 8 words = 16 bytes)
+                static DWORD rootUse[0x19000];
+                memset(rootUse, 0, sizeof(rootUse));
+                for (DWORD i = 0; i < 0x19000; i++)
+                {
+                    if (base[i * 16 + 6] == 0x18 || base[i * 16 + 6] == 0) continue;
+                    DWORD node = i; DWORD depth = 0;
+                    while (depth++ < 256)
+                    {
+                        WORD p = links[node * 8];          // entry+0 = parent id (u16)
+                        if (p == 0 || p == 0xFFFF || p >= 0x19000) break;
+                        node = p;
+                    }
+                    rootUse[node]++;
+                }
+                // top-8 roots by size
+                DWORD top[8]; DWORD topn[8]; int tops = 0;
+                for (DWORD r = 0; r < 0x19000; r++)
+                {
+                    if (!rootUse[r]) continue;
+                    int k = tops < 8 ? tops++ : 8;
+                    while (k > 0 && topn[k-1] < rootUse[r]) { if (k < 8) { top[k] = top[k-1]; topn[k] = topn[k-1]; } k--; }
+                    if (k < 8) { top[k] = r; topn[k] = rootUse[r]; }
+                }
+                n = _snprintf(line, sizeof(line) - 1, "  roots:");
+                for (int k = 0; k < tops && k < 8 && n < (int)sizeof(line) - 32; k++)
+                    n += _snprintf(line + n, sizeof(line) - 1 - n, " r%lu:%lu", top[k], topn[k]);
+                line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+            }
         }
-        H2Line("pool counters: alloc-total=%lu free-total=%lu | hints c0=%lu c1=%lu",
+        H2Line("pool counters: alloc-total=%lu free-total=%lu | hints c0=%lu c1=%lu | svs.time=%lu",
               *(volatile DWORD*)(ULONG_PTR)0x1F17B38, *(volatile DWORD*)(ULONG_PTR)0x1F17B3C,
-              *(volatile DWORD*)(ULONG_PTR)0x1F3BB60, *(volatile DWORD*)(ULONG_PTR)0x1F3BB68);
+              *(volatile DWORD*)(ULONG_PTR)0x1F3BB60, *(volatile DWORD*)(ULONG_PTR)0x1F3BB68,
+              *(volatile DWORD*)(ULONG_PTR)H2_SVS_TIME);
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { H2Line("pool probe faulted"); }
 }
