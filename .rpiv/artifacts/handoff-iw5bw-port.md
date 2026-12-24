@@ -453,3 +453,26 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
   13 ботах 30+ мин, бакет с ростом = владелец утечки.
 - sv_maxclients домен Tekno 1..18. server.cfg: bots_add 13 (стабильный) — 17 вернуть
   после фикса утечки/расширения пулов.
+
+## SESSION FINAL (ночь 3) — NO-MONO ЭКСПЕРИМЕНТ: 3 способа, все упёрлись
+1. Переименовать InfinityScript.dll -> TeknoMW3S пишет "Could not load..." (printf, НЕ
+   MessageBox — это Com_Error движка через 0x10001b10 -> 0x4A6660!) и ЗАВИСАЕТ на загрузке
+   (игровой тред в win32u-wait, стек TeknoMW3S).
+2. Статический патч failure-пути (файл 0xB27E, 109 байт: обнулить [ebp-0x30]/image/Shutdown,
+   NOP-пад до 0x1000beeb, esp-баланс 11 push = 0x2C сходится) -> патч верный, НО сервер
+   крашится дальше (следующие NULL-deref слои TeknoMW3S — цепочка глубже).
+3. IAT-хук из лоадера (loader/nomono.c, TEKNO_NOMONO=1): 15 mono-импортов TeknoMW3S ->
+   заглушки (assembly_open -> 0x0A000001, get_image -> 0x0A000002, search_in_image/runtime_invoke
+   -> NULL). BOOT ПРОХОДИТ ЧИСТО (16 скриптов, 0 ошибок, fake handle в логе!) — НО ЗАГРУЗКА
+   МАПА ВСЁ РАВНО ВИСНЕТ: TeknoMW3S ждёт ВНУТРЕННИЙ сигнал своего скриптового подсистемы
+   (не mono-импорт — поток/handshake). Вывод: mono-слой вшит в load-path TeknoMW3S глубоко,
+   полное отключение = полная RE потоков TeknoMW3S.dll. Код оставлен (env-gated OFF) для
+   будущей сессии с rizin-обходом потоков TeknoMW3S.
+- РАБОЧИЙ РЕЖИМ ВОССТАНОВЛЕН: InfinityScript грузится штатно, 13 ботов, 0 ошибок.
+- ВАЖНЫЙ ПРОТОКОЛ (user catch): сервер = iw5mp_server.exe (лаунчер = бутстраппер!) +
+  клиент юзера тоже грузит наш d3d9.dll и пишет в те же логи. server_restart.ps1 убивает
+  и то и то (фильтр *Tekno* + *iw5*), верифицирует деплой dll, -NoMono/-Bots/-Map свитчи.
+- ТЕКУЩИЙ ПОТОЛОК БОТОВ на стоковых пулах: 13 ботов = ~79% parent после ротации
+  (56.4k/71.7k), 1 ротация переживается, далее деградация. Долгие сессии = 10 ботов.
+  17 ботов = ТОЛЬКО через релокацию child+parent пулов в свободный хвост .data
+  (см. SESSION FINAL план выше).
