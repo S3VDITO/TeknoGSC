@@ -87,7 +87,7 @@ typedef void (__cdecl *NetchanSetupFn)(int sock, void* chan, void* adr, int a4, 
 // by every Dvar_GetXxx wrapper (0x51D340/0x51D370); 0x51D370 = int __cdecl Dvar_GetInt(const char*)
 // (type 5/6 -> current int at +0xC, anything else -> atoi(current.string), 0 when the dvar does not exist).
 // dvar_t is 0x4C bytes: +0x00 name, +0x08 type (byte), +0x0C current, +0x1C latched, +0x2C resetState.
-static void* DvarFindVar(const char* name)
+void* DvarFindVar(const char* name)
 {
     void* dvar;
     __asm
@@ -469,14 +469,14 @@ void BotPump(void)
     // the stock random test-client generator must stay off (botcmd.c): a config re-exec can bring it back
     BotCmd_StockGeneratorOff();
     BotBrowserPingFix();   // belt-and-braces: the CalcPings hook covers it, this catches missed frames
-    // live-bot count for the whole pump (the auto-fill gate reads it below)
-    int liveBots = 0;
-    {   // same test as the auto-spawn block: claimed slot whose client_t is not CS_FREE
-        BYTE* c_ = (BYTE*)SVS_CLIENTS;
-        int mx_ = *(int*)SVS_MAXCLIENTS; if (mx_ > 64) mx_ = 64;
-        for (int i = 0; i < mx_; i++)
-            if (g_isBot[i] && *(int*)(c_ + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
-    }
+    // live-bot count for the whole pump (the auto-fill gate reads it below)
+    int liveBots = 0;
+    {   // same test as the auto-spawn block: claimed slot whose client_t is not CS_FREE
+        BYTE* c_ = (BYTE*)SVS_CLIENTS;
+        int mx_ = *(int*)SVS_MAXCLIENTS; if (mx_ > 64) mx_ = 64;
+        for (int i = 0; i < mx_; i++)
+            if (g_isBot[i] && *(int*)(c_ + (size_t)i * CLIENT_STRIDE) != 0) liveBots++;
+    }
     // GSC builtin path (kept for future script use): a pending claim from addtestclient()
     int claim = InterlockedExchange(&g_botPendingClaim, -1);
     if (claim >= 0) DoManualConnect(claim);

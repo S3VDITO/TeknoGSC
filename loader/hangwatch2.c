@@ -101,6 +101,7 @@ static int H2SnapshotThread(HANDLE h, DWORD tid, char out[4][256])
 // Uninitialized .data reads as 0 -> counted separately; last-nonzero index = init extent.
 static void H2PoolProbe(void)
 {
+    static DWORD hwParent = 0, hwC0 = 0, hwC1 = 0;   // high-water marks (the rotation burst peak)
     __try
     {
         // parent
@@ -114,7 +115,8 @@ static void H2PoolProbe(void)
                 else if (t == 0) zero++;
                 else { used++; lastNonZero = i; }
             }
-            H2Line("pool parent: used=%lu free=%lu zero=%lu last-nonzero-entry=%lu (max 71680)", used, free, zero, lastNonZero);
+            if (used > hwParent) hwParent = used;
+            H2Line("pool parent: used=%lu free=%lu zero=%lu last-nonzero-entry=%lu (max 71680, hw %lu)", used, free, zero, lastNonZero, hwParent);
         }
         // children + type histogram (which NODE TYPE grows = the leak's shape)
         {
@@ -128,7 +130,9 @@ static void H2PoolProbe(void)
                 if (t == 0x18) { if (i < 0xC800) free0++; else free1++; }
                 else { if (i < 0xC800) used0++; else used1++; if (t) lastNonZero = i; }
             }
-            H2Line("pool child0: used=%lu free=%lu | child1: used=%lu free=%lu | last-nonzero-entry=%lu (caps 51200 each)", used0, free0, used1, free1, lastNonZero);
+            if (used0 > hwC0) hwC0 = used0;
+            if (used1 > hwC1) hwC1 = used1;
+            H2Line("pool child0: used=%lu free=%lu | child1: used=%lu free=%lu | last-nonzero-entry=%lu (caps 51200 each, hw %lu/%lu)", used0, free0, used1, free1, lastNonZero, hwC0, hwC1);
             char line[512]; int n = _snprintf(line, sizeof(line) - 1, "  types:");
             for (int t = 0; t < 256 && n < (int)sizeof(line) - 24; t++)
                 if (hist[t] >= 16 && t != 0x18) n += _snprintf(line + n, sizeof(line) - 1 - n, " %02X:%lu", t, hist[t]);
@@ -152,7 +156,8 @@ static void H2PoolProbe(void)
                     }
                     rootUse[node]++;
                 }
-                // top-8 roots by size
+                // top-8 roots by size AND top-6 by GROWTH vs the previous tick (the leak owner)
+                static DWORD prevUse[0x19000]; static int prevInit = 0;
                 DWORD top[8]; DWORD topn[8]; int tops = 0;
                 for (DWORD r = 0; r < 0x19000; r++)
                 {
@@ -165,12 +170,82 @@ static void H2PoolProbe(void)
                 for (int k = 0; k < tops && k < 8 && n < (int)sizeof(line) - 32; k++)
                     n += _snprintf(line + n, sizeof(line) - 1 - n, " r%lu:%lu", top[k], topn[k]);
                 line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+
+                // biggest root: dump its node + sample its direct children (what IS this tree?)
+                if (tops > 0 && topn[0] > 100)
+                {
+                    DWORD R = top[0];
+                    const BYTE* rn = base + R * 16;
+                    H2Line("  root r%lu: type=%02X val=%02X%02X%02X%02X%02X%02X%02X%02X par=%u c0=%u c1=%u",
+                          R, rn[6], rn[8], rn[9], rn[10], rn[11], rn[12], rn[13], rn[14], rn[15],
+                          links[R * 8], links[R * 8 + 1], links[R * 8 + 2]);
+                    DWORD chType[256]; memset(chType, 0, sizeof(chType));
+                    DWORD shown = 0;
+                    for (DWORD i = 0; i < 0x19000 && shown < 12; i++)
+                    {
+                        if (base[i * 16 + 6] == 0x18 || base[i * 16 + 6] == 0) continue;
+                        if (links[i * 8] != (WORD)R) continue;
+                        chType[base[i * 16 + 6]]++;
+                        if (shown < 8)
+                        {
+                            const BYTE* cn = base + i * 16;
+                            H2Line("    child[%lu] t=%02X v=%02X%02X%02X%02X%02X%02X%02X%02X", i,
+                                  cn[6], cn[8], cn[9], cn[10], cn[11], cn[12], cn[13], cn[14], cn[15]);
+                        }
+                        shown++;
+                    }
+                    n = _snprintf(line, sizeof(line) - 1, "  rootkids:");
+                    for (int t = 0; t < 256 && n < (int)sizeof(line) - 24; t++)
+                        if (chType[t]) n += _snprintf(line + n, sizeof(line) - 1 - n, " %02X:%lu", t, chType[t]);
+                    line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+                }
+                if (prevInit)
+                {
+                    DWORD gtop[6]; LONG gval[6]; int gs = 0; LONG net = 0;
+                    for (DWORD r = 0; r < 0x19000; r++)
+                    {
+                        if (!rootUse[r] && !prevUse[r]) continue;
+                        LONG d = (LONG)rootUse[r] - (LONG)prevUse[r]; net += d;
+                        if (d <= 40) continue;                     // noise floor
+                        int k = gs < 6 ? gs++ : 6;
+                        while (k > 0 && gval[k-1] < d) { if (k < 6) { gtop[k] = gtop[k-1]; gval[k] = gval[k-1]; } k--; }
+                        if (k < 6) { gtop[k] = r; gval[k] = d; }
+                    }
+                    n = _snprintf(line, sizeof(line) - 1, "  growth: net=%ld", net);
+                    for (int k = 0; k < gs && k < 6 && n < (int)sizeof(line) - 32; k++)
+                        n += _snprintf(line + n, sizeof(line) - 1 - n, " r%lu:+%ld", gtop[k], gval[k]);
+                    line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+                }
+                memcpy(prevUse, rootUse, sizeof(rootUse)); prevInit = 1;
             }
         }
         H2Line("pool counters: alloc-total=%lu free-total=%lu | hints c0=%lu c1=%lu | svs.time=%lu",
               *(volatile DWORD*)(ULONG_PTR)0x1F17B38, *(volatile DWORD*)(ULONG_PTR)0x1F17B3C,
               *(volatile DWORD*)(ULONG_PTR)0x1F3BB60, *(volatile DWORD*)(ULONG_PTR)0x1F3BB68,
               *(volatile DWORD*)(ULONG_PTR)H2_SVS_TIME);
+
+        // dvar ground truth: bots_add / sv_maxclients current+latched (who really drives the bot count)
+        {
+            extern void* DvarFindVar(const char* name);   // addtestclient.c (0x51D290)
+            const char* names[2] = { "bots_add", "sv_maxclients" };
+            for (int d = 0; d < 2; d++)
+            {
+                void* dv = DvarFindVar(names[d]);
+                if (!dv) { H2Line("dvar %s: <missing>", names[d]); continue; }
+                BYTE* p = (BYTE*)dv;
+                BYTE t = p[8];
+                if (t == 5 || t == 6)
+                    H2Line("dvar %s: type=%u current=%d latched=%d", names[d], t,
+                          *(volatile int*)(ULONG_PTR)(p + 0x0C), *(volatile int*)(ULONG_PTR)(p + 0x1C));
+                else
+                {
+                    const char* s = *(const char* const*)(ULONG_PTR)(p + 0x0C);
+                    char cur[64]; cur[0] = 0;
+                    if (s) { for (int k = 0; k < 60 && s[k]; k++) cur[k] = s[k], cur[k+1] = 0; }
+                    H2Line("dvar %s: type=%u str=[%s]", names[d], t, cur);
+                }
+            }
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) { H2Line("pool probe faulted"); }
 }
@@ -189,7 +264,10 @@ static DWORD WINAPI HangWatch2Thread(LPVOID p)
     {
         Sleep(1000);
         if (g_h2Dumps >= H2_MAX_DUMPS) return 0;
-        if (++probeTick >= 30) { probeTick = 0; H2PoolProbe(); }   // periodic pool usage, 30 s
+        // adaptive cadence: 5 s while a map load/rotation is active (the spawn-storm burst
+        // lives inside the load window and a 30 s probe misses its peak), else 30 s
+        int period = g_loadActive ? 5 : 30;
+        if (++probeTick >= period) { probeTick = 0; H2PoolProbe(); }
         DWORD t = 0;
         __try { t = *(volatile DWORD*)(ULONG_PTR)H2_SVS_TIME; } __except (EXCEPTION_EXECUTE_HANDLER) { continue; }
         if (g_loadActive) { silence = 0; continue; }   // map load has its own watchdog

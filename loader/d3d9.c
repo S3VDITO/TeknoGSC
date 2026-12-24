@@ -192,6 +192,33 @@ static void EarlyInstall(void)
         Log("early: find call site not at expected state"); return;
     }
     g_orig = (FindAssetFn)origFn;
+
+    // ---- pool extension (TEKNO_POOLEXT, default ON; =0 disables): the engine's script-variable
+    // child1 region [0xC800..0x19000) exhausts at 13+ bots during rotation spawn storms
+    // ("exceeded maximum number of child1 script variables" -> waittill fails -> hot
+    // for(;;)-driver spins -> mono GameLogger crash). The .data section is 97 MB, and the
+    // 64 KB right past the pool end is zero at install time. Extend region1 to 0x10000
+    // entries (+59136 free nodes): one immediate in the pool init at 0x4d8826.
+    {
+        char v[8]; DWORD nv = GetEnvironmentVariableA("TEKNO_POOLEXT", v, sizeof(v) - 1);
+        int disabled = (nv > 0 && nv < sizeof(v) && v[0] == '0');
+        BYTE* imm = base + (0x4D8826 - preferred);          // imm32 of 'mov ecx, 0x19000'
+        const BYTE expect[4] = { 0x00, 0x90, 0x01, 0x00 };
+        const BYTE* winLo = (const BYTE*)(ULONG_PTR)0x01E77B00;   // past the current pool end
+        const BYTE* winHi = (const BYTE*)(ULONG_PTR)0x01E87B00;   // + 64 KB
+        int zeroOk = 1;
+        for (const BYTE* p = winLo; p < winHi; p += 4096)
+            if (p[0] | p[1] | p[2] | p[3] | p[2047]) { zeroOk = 0; break; }
+        if (disabled) Log("poolext: disabled by TEKNO_POOLEXT=0");
+        else if (memcmp(imm, expect, 4) != 0) Log("poolext: init bytes mismatch (%02X%02X%02X%02X) - skipped", imm[0], imm[1], imm[2], imm[3]);
+        else if (!zeroOk) Log("poolext: extension window 0x1E77B00..0x1E87B00 not zero - skipped (safety)");
+        else {
+            DWORD opv; VirtualProtect(imm, 4, PAGE_EXECUTE_READWRITE, &opv);
+            imm[0] = 0x00; imm[1] = 0x00; imm[2] = 0x01; imm[3] = 0x00;   // 0x19000 -> 0x10000
+            VirtualProtect(imm, 4, opv, &opv);
+            Log("poolext: child1 region 0xC800..0x19000 -> 0xC800..0x10000 (+59136 nodes) - pool exhaustion headroom for 13+ bots");
+        }
+    }
     // No ReadyHook here: with the detour installed before the first load, the
     // engine allocates the asset itself and we patch it in place afterwards, so
     // the engine's own ready-state bookkeeping stays untouched. (The late-bound
