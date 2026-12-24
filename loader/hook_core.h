@@ -678,6 +678,8 @@ static int BwLinkEntry(BuiltEntry* e)
 
 static void BwLinkAll(void)
 {
+    static LONG done = 0;
+    if (InterlockedCompareExchange(&done, 1, 0) != 0) return;   // linked once - skip forever (perf)
     static LONG passes = 0;
     LONG pass = InterlockedIncrement(&passes);
     int totalLeft = 0;
@@ -688,7 +690,8 @@ static void BwLinkAll(void)
             Log("bwlink: pass %ld %s left=%d (unresolved imports)", pass, g_builtTab[i].name, left);
         totalLeft += left;
     }
-    if (totalLeft == 0 && pass <= 3) Log("bwlink: pass %ld ALL LINKED", pass);
+    Log("bwlink: pass %ld totalLeft=%d", pass, totalLeft);
+    if (totalLeft == 0) Log("bwlink: ALL LINKED");
 }
 static int g_rotFix = 1;   // read once from the environment in EarlyInstall (d3d9.c)
 static void* BuiltLookup(const char* n) { for (int i = 0; i < g_builtCount; i++) if (!_stricmp(g_builtTab[i].name, n)) return g_builtTab[i].hdr; return NULL; }

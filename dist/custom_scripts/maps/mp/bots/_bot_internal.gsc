@@ -1141,6 +1141,12 @@ doBotMovement_loop( data )
 		dir = ( 127, dir[ 1 ], 0 );
 	}
 	
+	if ( isdefined( level.tkmove_probe ) && !isdefined( level.tkmove_done ) )
+	{
+		level.tkmove_done = true;
+		setarchive( "printconsole", "TKMOVE: BotBuiltinBotMovement reached by " + self.name );
+	}
+	
 	self BotBuiltinBotMovement( int( dir[ 0 ] ), int( dir[ 1 ] ) );
 	
 	if ( isdefined( self.remoteuav ) )
@@ -1176,7 +1182,13 @@ doBotMovement()
 		
 		if ( !isalive( self ) )
 		{
+			setarchive( "printconsole", "TKMOVE: bot dead, loop exit " + self.name );
 			return;
+		}
+		
+		if ( data.i == 10 || data.i == 60 )
+		{
+			setarchive( "printconsole", "TKMOVE: loop tick " + int( data.i ) + " " + self.name + " alive, prematch=" + ( isdefined( game[ "flags" ] ) ? "t" : "u" ) );
 		}
 		
 		self doBotMovement_loop( data );

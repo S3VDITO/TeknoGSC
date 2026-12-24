@@ -1798,7 +1798,7 @@ bw_tekno_join()
 
 	self thread bw_status_logger();
 
-	for ( i = 0; i < 12; i++ )
+	for ( i = 0; i < 40; i++ )
 	{
 		if ( isdefined( self.sessionstate ) && self.sessionstate == "playing" ) break;
 
@@ -1810,7 +1810,7 @@ bw_tekno_join()
 		{
 			self notify( "menuresponse", "changeclass", "custom" + ( randomint( 5 ) + 1 ) );
 		}
-		wait 1.5;
+		wait 2;
 	}
 }
 
@@ -1819,11 +1819,11 @@ bw_tekno_join()
 bw_status_logger()
 {
 	level endon( "game_ended" );
-	for ( r = 0; r < 18; r++ )
+	for ( r = 0; r < 9; r++ )
 	{
-		wait 5;
+		wait 10;
 		line = "TKSTAT[" + r + "]";
-		for ( i = 0; i < level.bots.size && i < 10; i++ )
+		for ( i = 0; i < level.bots.size && i < 3; i++ )
 		{
 			b = level.bots[ i ];
 			line += " " + i + ":";
@@ -1852,6 +1852,11 @@ bw_tekno_connected_bridge()
 		return;
 	}
 	
+	// iw5bw-port fix: upstream connected() threads _bot_internal::connected() (= bw_connected_internal)
+	// which init self.bot_pers/self.bot and start bw_onplayerspawned_internal -> spawned() -> movement.
+	// The fresh re-port lost this call: bots spawned with weapons but self.bot was undefined and
+	// doBotMovement_loop never ran (frozen bots).
+	self thread maps\mp\bots\_bot_internal::bw_connected_internal();
 	self thread maps\mp\bots\_bot_internal::bw_connected_bot();
 	setarchive( "printconsole", "BRIDGE: internal threaded " + self.name );
 	self thread maps\mp\bots\_bot_script::bw_connected_bot();

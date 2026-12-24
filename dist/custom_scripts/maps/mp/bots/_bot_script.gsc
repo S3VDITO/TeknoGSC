@@ -35,7 +35,6 @@ added_script()
 bw_connected_script()
 {
 	self endon( "disconnect" );
-	setarchive( "printconsole", "BCS: connected script enter " + self.name );
 	
 	self.killerlocation = undefined;
 	self.lastkiller = undefined;
@@ -1929,12 +1928,10 @@ onBotSpawned()
 {
 	self endon( "disconnect" );
 	level endon( "game_ended" );
-	setarchive( "printconsole", "OBS: onBotSpawned waiting " + self.name );
 	
 	for ( ;; )
 	{
 		self waittill( "bot_spawned" );
-		setarchive( "printconsole", "OBS: bot_spawned received " + self.name );
 		
 		self thread start_bot_threads();
 	}
@@ -1950,7 +1947,6 @@ start_bot_threads()
 	self endon( "death" );
 	
 	maps\mp\bots\_bw_stock_local::gameflagwait(  "prematch_done" );
-	setarchive( "printconsole", "SBT: prematch done, threads starting for " + self.name );
 	
 	// inventory usage
 	if ( getdvarint( "bots_play_killstreak" ) )
