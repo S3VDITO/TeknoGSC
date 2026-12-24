@@ -36,6 +36,11 @@ static void __cdecl Stub_Void(void* a) { (void)a; }
 static void __cdecl Stub_Noop(void) { }
 static void* __cdecl Stub_DummyDomain(const char* file, const char* ver)
 { (void)file; (void)ver; Log("nomono: mono_jit_init_version -> fake domain"); return (void*)0x0A000003; }
+// RETIRED experiment: returning NULL from assembly_open instead of a fake handle -
+// TeknoMW3S has a SECOND fatal on that path ("Could not load the InfinityScript.dll
+// assembly.") besides the SHManager-fatal we jnz->jmp'ed, so fake handles stay. The
+// runtime mono-thread crash (crash_1.dmp: C0000005 @mono+0xCE588 read @0x14) remains
+// an open issue - it needs either a real empty assembly or a deeper mono shutdown.
 
 typedef struct { const char* name; void* stub; } MonoHook;
 static const MonoHook g_monoHooks[] = {
@@ -96,6 +101,29 @@ static int NomonoPatchIat(HMODULE hMod)
     return patched;
 }
 
+// Two 1-byte jnz->jmp patches keep the whole no-mono path alive with assembly_open -> NULL:
+// 1) SHM_FATAL_RVA 0xC19E: "Could not find one or more InfinityScript.SHManager methods."
+//    (the old "map load hang" WAS this fatal: Sys_Error prints, ExitProcess(-1) stalls inside
+//    mono cleanup, and the run looks frozen).
+// 2) ASM_NULL_RVA 0xBE7C: "Could not load the %s assembly." right after mono_domain_assembly_open.
+//    With assembly_open -> NULL the image and every SHManager/GameInterface method resolve to
+//    NULL (search_in_image is stubbed), the SHManager check is skipped by patch (1), and mono
+//    itself stays booted but completely unused - no fake handles for its GC/finalizer threads
+//    to trip over (crash_1.dmp 20:35: C0000005 @mono+0xCE588 read @0x14 was exactly that).
+#define SHM_FATAL_RVA 0xC19E   // VA 0x1000C19E at the preferred base 0x10000000
+#define ASM_NULL_RVA  0xBE7C   // VA 0x1000BE7C
+static BYTE* hMod_base;
+static int NomonoPatchByte(unsigned rva, unsigned char expect, unsigned char set, const char* what)
+{
+    BYTE* site = hMod_base + rva;
+    if (*site != expect) { Log("nomono: %s site at +%X not at expected state (%02X) - NOT patched", what, rva, *site); return 0; }
+    DWORD opv; VirtualProtect(site, 1, PAGE_READWRITE, &opv);
+    *site = set;
+    VirtualProtect(site, 1, opv, &opv);
+    FlushInstructionCache(GetCurrentProcess(), site, 1);
+    return 1;
+}
+
 // called from the d3d9 telemetry thread once TeknoMW3S.dll is loaded
 void NomonoTryInstall(void)
 {
@@ -104,7 +132,10 @@ void NomonoTryInstall(void)
     if (!(nv > 0 && nv < sizeof(v) && v[0] == '1')) return;   // opt-in
     HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
     if (!m) return;
+    hMod_base = (BYTE*)m;
     int n = NomonoPatchIat(m);
+    int f1 = NomonoPatchByte(SHM_FATAL_RVA, 0x75, 0xEB, "SHManager-fatal");
+    int f2 = NomonoPatchByte(ASM_NULL_RVA, 0x75, 0xEB, "assembly-NULL-fatal");
     g_nomonoInstalled = 1;
-    Log("nomono: TEKNO_NOMONO=1 - IAT-hooked %d mono imports in TeknoMW3S.dll: InfinityScript opens to a fake handle, method lookups NULL, runtime_invoke no-op", n);
+    Log("nomono: TEKNO_NOMONO=1 - IAT-hooked %d mono imports, SHManager-fatal %s, assembly-NULL-fatal %s - mono is booted but unused", n, f1 ? "JMP-patched" : "NOT PATCHED", f2 ? "JMP-patched" : "NOT PATCHED");
 }

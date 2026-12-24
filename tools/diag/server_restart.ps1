@@ -58,7 +58,7 @@ if (-not $NoDeploy) {
 
 # ---- 4. start ONE dedicated server ---------------------------------------------------------------
 if ($NoMono) { $env:TEKNO_NOMONO = "1"; Say "TEKNO_NOMONO=1 (InfinityScript bridge disabled via IAT hooks)" }
-$args = @("-no_integrity", "+set", "dedicated", "2", "+set", "net_ip", "localhost",
+$args = @("-no_integrity", "-enable_rcon", "-enable_b3", "+set", "rcon_password", "test123", "+set", "net_authPort", "8766", "+set", "dedicated", "2", "+set", "net_ip", "localhost",
           "+set", "net_port", "27017", "+set", "net_masterServerPort", "27018",
           "+set", "net_queryPort", "27019", "+set", "net_authPort", "8766",
           "+set", "sv_config", "server.cfg", "+set", "bots_add", "$Bots",

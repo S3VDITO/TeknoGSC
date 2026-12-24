@@ -16,6 +16,19 @@
 bw_init()
 {
 	level.bw_version = "2.3.0";
+	setdvar( "scr_war_scorelimit", "200" ); // GCPROBE-TEST: fast rotations, REMOVE after the pool-leak test
+	// pool-GC probe: does a level field SURVIVE a map rotation? If the level tree is not
+	// unloaded between maps, the old nodes stay allocated forever and every round costs a
+	// full level tree (~30k nodes). This print answers it in the smoke log.
+	if ( isdefined( level.bw_gc_probe ) )
+	{
+		setarchive( "printconsole", "bw_gc_probe SURVIVED rotation value=" + level.bw_gc_probe );
+	}
+	else
+	{
+		level.bw_gc_probe = 1;
+		setarchive( "printconsole", "bw_gc_probe set (fresh level)" );
+	}
 	
 	if ( getdvar( "bots_main" ) == "" )
 	{
@@ -66,7 +79,7 @@ setarchive( "printconsole", "B7 post" );
 	
 	if ( getdvar( "bots_main_kickBotsAtEnd" ) == "" )
 	{
-		setdvar( "bots_main_kickBotsAtEnd", false ); // kicks the bots at game end
+		setdvar( "bots_main_kickBotsAtEnd", true ); // pool-leak fix: default ON — kicked bots disconnect cleanly, their variable trees are freed before the rotation
 	}
 	
 	if ( getdvar( "bots_manage_add" ) == "" )
@@ -1647,7 +1660,15 @@ addBots()
 	for ( ;; )
 	{
 		wait 3;
-		
+
+		// pool-leak fix: do not add bots during intermission — kicked-at-end bots would be
+		// immediately replaced by fresh testClients right before the rotation, and their
+		// trees would become the next map's dead weight (each rotation +18.5k orphan nodes).
+		if ( level.intermission )
+		{
+			continue;
+		}
+
 		addBots_loop();
 	}
 }

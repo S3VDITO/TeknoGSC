@@ -231,6 +231,7 @@ static void EarlyInstall(void)
     InstallBotCmd();
 #endif
     InstallExitLog();
+    extern void InstallRotKick(void); InstallRotKick();
     if (GetEnvironmentVariableA("GSC_HOOK_DUMP", NULL, 0) > 0) { InstallStockDump(); }
     // hardening R5: the memcpy NULL-guard is a live-proven workaround (bot netchan) and stays on;
     // its readable-scan is opt-in via TEKNO_MEMDIAG=1 (the VirtualQuery per copy costs frames)

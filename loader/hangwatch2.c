@@ -119,6 +119,32 @@ static void H2PoolProbe(void)
             }
             if (used > hwParent) hwParent = used;
             H2Line("pool parent: used=%lu free=%lu zero=%lu last-nonzero-entry=%lu (max 71680, hw %lu)", used, free, zero, lastNonZero, hwParent);
+            // parent free-chain health (alloc 0x4d8b50 decoded): two parity regions, sentinel
+            // heads at entries 0 (even chain, head.next = word[0x1CFBB02]) and 1 (odd, word[0x1CFBB0A]);
+            // Sys_Error fires when BOTH heads point at themselves (empty lists). Also histogram
+            // byte+4: 0x18=free, 0x10/0x11=value writes, 00=lost-or-empty nodes (the 13k holes).
+            {
+                const WORD* pw = (const WORD*)(ULONG_PTR)0x1CFBB00;
+                for (int region = 0; region < 2; region++)
+                {
+                    DWORD len = 0; WORD cur = pw[region * 4 + 1];   // head.next of the sentinel entry
+                    __try
+                    {
+                        while (cur != (WORD)region && len < 0x19000)
+                        {
+                            len++; cur = pw[cur * 4 + 1];   // cur = cur.next
+                        }
+                    }
+                    __except (EXCEPTION_EXECUTE_HANDLER) { len = 0xFFFFFFFF; }
+                    H2Line("  parent chain[%d]: head=0x%04X len=%lu", region, pw[region * 4 + 1], len);
+                }
+                char line2[512]; int n2 = _snprintf(line2, sizeof(line2) - 1, "  parent types:");
+                DWORD ph[256]; memset(ph, 0, sizeof(ph));
+                for (DWORD i = 0; i < 0x8C000 / 8; i++) ph[base[i * 8 + 4]]++;
+                for (int t = 0; t < 256 && n2 < (int)sizeof(line2) - 24; t++)
+                    if (ph[t] >= 32 && t != 0x18) n2 += _snprintf(line2 + n2, sizeof(line2) - 1 - n2, " %02X:%lu", t, ph[t]);
+                line2[n2++] = '\r'; line2[n2++] = '\n'; H2Write(line2, n2);
+            }
         }
         // children + type histogram (which NODE TYPE grows = the leak's shape)
         {
@@ -201,6 +227,63 @@ static void H2PoolProbe(void)
                         if (chType[t]) n += _snprintf(line + n, sizeof(line) - 1 - n, " %02X:%lu", t, chType[t]);
                     line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
                 }
+                // ---- level-tree attribution (pool-leak hunt): for every used node walk the
+                // parent chain to its root; if the chain passes a DIRECT child of the top root
+                // (a level-field), count the node into that field's subtree size. Single pass
+                // over the pool, no child-pointer walk (child cycles cannot hang this).
+                // Node layout (hangdump-verified): +0 parent, +2 firstChild, +4 nextSibling,
+                // +6 type, +8 nameId(u16), +8..15 value.
+                Log("H2PP: attribution phase (top root %lu, %lu nodes)", top[0], topn[0]);
+                if (tops > 0 && topn[0] > 1000)
+                {
+                    DWORD R = top[0];
+                    DWORD kidId[64]; DWORD kidSz[64]; WORD kidName[64]; int nk = 0;
+                    for (DWORD i = 0; i < 0x19000 && nk < 64; i++)
+                    {
+                        if (base[i * 16 + 6] == 0x18 || base[i * 16 + 6] == 0) continue;
+                        if (links[i * 8] != (WORD)R) continue;
+                        kidId[nk] = i; kidName[nk] = *(const WORD*)(base + i * 16 + 8); kidSz[nk] = 0; nk++;
+                    }
+                    Log("H2PP: %d direct kids of root %lu", nk, R);
+                    for (DWORD i = 0; i < 0x19000; i++)
+                    {
+                        BYTE t2 = base[i * 16 + 6];
+                        if (t2 == 0x18 || t2 == 0) continue;
+                        DWORD node = i; DWORD depth = 0; int counted = 0;
+                        while (depth++ < 256)
+                        {
+                            for (int k2 = 0; k2 < nk; k2++)
+                                if (kidId[k2] == node) { kidSz[k2]++; counted = 1; break; }
+                            if (counted) break;
+                            WORD p = links[node * 8];
+                            if (p == 0 || p == 0xFFFF || p >= 0x19000) break;
+                            node = p;
+                        }
+                    }
+                    Log("H2PP: kid walk done");
+                    // sort by size desc (insertion, top 10) and print with names
+                    static DWORD prevKidId[64]; static DWORD prevKidSz[64]; static int prevKidInit = 0;
+                    for (int a = 1; a < nk; a++)
+                    {
+                        DWORD id = kidId[a]; DWORD sz = kidSz[a]; WORD nm = kidName[a];
+                        int b = a - 1;
+                        while (b >= 0 && kidSz[b] < sz) { kidId[b+1] = kidId[b]; kidSz[b+1] = kidSz[b]; kidName[b+1] = kidName[b]; b--; }
+                        kidId[b+1] = id; kidSz[b+1] = sz; kidName[b+1] = nm;
+                    }
+                    n = _snprintf(line, sizeof(line) - 1, "  topfields (root %lu):", R);
+                    for (int a = 0; a < nk && a < 10 && n < (int)sizeof(line) - 72; a++)
+                    {
+                        const char* fn2 = "?";
+                        __try { fn2 = ((const char* (__cdecl*)(int))(ULONG_PTR)0x4D7990)((int)kidName[a]); if (!fn2 || !fn2[0]) fn2 = "?"; } __except (EXCEPTION_EXECUTE_HANDLER) { fn2 = "?"; }
+                        LONG gr = 0;
+                        if (prevKidInit) for (int p = 0; p < 64; p++) if (prevKidId[p] == kidId[a]) { gr = (LONG)kidSz[a] - (LONG)prevKidSz[p]; break; }
+                        n += _snprintf(line + n, sizeof(line) - 1 - n, " %lu[%s]=%lu(%+ld)", kidId[a], fn2, kidSz[a], gr);
+                    }
+                    line[n++] = '\r'; line[n++] = '\n'; H2Write(line, n);
+                    Log("H2PP: topfields printed");
+                    if (prevKidInit) { for (int a = 0; a < nk; a++) { prevKidId[a] = kidId[a]; prevKidSz[a] = kidSz[a]; } }
+                    else { for (int a = 0; a < nk; a++) { prevKidId[a] = kidId[a]; prevKidSz[a] = kidSz[a]; } prevKidInit = 1; }
+                }
                 if (prevInit)
                 {
                     DWORD gtop[6]; LONG gval[6]; int gs = 0; LONG net = 0;
@@ -249,7 +332,7 @@ static void H2PoolProbe(void)
             }
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) { H2Line("pool probe faulted"); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { Log("H2PP: EXCEPTION code=%08X (probe aborted)", GetExceptionCode()); H2Line("pool probe faulted"); }
 }
 
 static DWORD WINAPI HangWatch2Thread(LPVOID p)

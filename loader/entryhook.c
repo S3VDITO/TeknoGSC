@@ -54,6 +54,11 @@ static void __cdecl EntryHook(void)
     // install-poll re-assert ticked hit Tekno's bare-ret stubs (unpushed builtin return => VM
     // stack shift => silently dead mod or the 0x22E8xxxx ghost jump; smoke fix35 vs war5).
     { extern void BotCmd_Reassert(void); BotCmd_Reassert(); }
+    // rotkick zombie sweep: SV_DropClient zeroes the slot state one frame AFTER the kick (an
+    // in-wrapper sweep ran too early and swept nothing: "kicked 13, swept 0", 20:51). This
+    // entry site runs on the NEW map, the slots are long-settled here: wipe name/userinfo/
+    // g_isBot so addtestclient's SlotIsFree() re-uses slots 0..12 instead of walking up to 13+.
+    { extern void RotKickSweepPending(void); RotKickSweepPending(); }
     if (g_entryOrig) g_entryOrig();
 }
 
