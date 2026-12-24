@@ -36,3 +36,43 @@
 - Боты подключаются/входят (pump). Инициализация bw_init чистая (марки B4–B24).
 - Блокер: отложенные импорт-сайты (сток→сток и наши в _bw_stock_local) не патчатся из-за
   отсутствующих канонических строк → VM ghost при старте геймплея.
+
+
+## КАРТА ПРОЕКТА (что где лежит)
+- **Игра**: `C:\Games\Call of Duty - Modern Warfare 3` — рабочий сервер (iw5mp_server.exe, TeknoMW3).
+  - `d3d9.dll` — наш loader (деплой из `dist/d3d9.dll`; старые копии `.prev-*`).
+  - `custom_scripts/` — деплой `dist/custom_scripts` (наши .gsc + `_preload.txt`).
+  - `custom_scripts/.cache/` — xsk-скомпилированные пары (stack/.code/.hash/.imports); чистить перед тестом.
+  - `custom_scripts/stock/` — стоковые .gscbin для include-резолва компилятора.
+  - `smoke/<tag>/gsc_hook.log` — логи прогонов; `scripts/games_mp.log` — киллфид; `crash_*.dmp`.
+  - `main/default.dspl`, `admin/server.cfg` (bots_add 10, bots_skill 1).
+- **Репо**: `C:\Users\evgen\TeknoGSC-ref` (cwd по умолчанию).
+  - `loader/` — исходник loader'а: `d3d9.c` (вход+install), `hook_core.h` (весь хук-флоу,
+    varpool/pool fixes, HookFindAsset/ReadRawFile/LoadScriptHook, p90-guard/env-gated),
+    `hotload.cpp` (xsk-компилятор + HotWriteSidecar), `hotdisasm.cpp` (/EHa SEH-обёртка),
+    `botcmd.c` (setarchive-диспетчер: botmovement/botangles/botaction/... + SV_BotUsercmd),
+    `entryhook.c` (server-frame init + BotCmd_Reassert), `fixupfix.c` (Scr_FixupFarCalls +
+    soften 0x4d6858), `farlog.c` (0x4d6800 hook: BwLinkAll + ghost re-patch/unpatch + ring),
+    `crashcatch.c` (VEH: GSCVM state + farring dump), `conlog.c` (консоль→лог + FATAL dump),
+    `canonlog.c` (выключен: валил mono), `build.bat` (`cmd //c ".\build.bat"`, нужен VS).
+  - `loader/hotload.cpp` exports: HotCompile/HotSourceHash/HotTokenName/HotWriteSidecar.
+  - `dist/` — всё для деплоя: `d3d9.dll` + `custom_scripts/` (наш GSC-мод).
+  - `tools/`: `bots_smoke.ps1` (старый смок), `port_iw5bw.py` (ре-порт: re-copy + tekno_patch;
+    после него нужен ручной фикс _custom_map.gsc!), `bw_bridge.py` (выключенный мост),
+    `bw_stock_local.py` (генератор _bw_stock_local из `C:\Users\evgen\iw5-scripts`),
+    `gsc-tool.exe` (CLI xsk), `compile_all.sh`.
+  - `dist/custom_scripts/maps/mp/bots/` — мод: `_bot.gsc` (вход, connected, bw_tekno_join,
+    bw_status_logger), `_bot_script.gsc` (динамоза; диаг-принты BCS/OBS/SBT можно удалить),
+    `_bot_internal.gsc` (spawned/doBotMovement_loop/walk/bw_aim; TKMOVE-пробы можно удалить),
+    `_bot_utility.gsc`, `_bw_adapter_tekno.gsc` (bot_builtins + setarchive-обёртки),
+    `_bw_stock_local.gsc` (457 локализованных сток-функций, генерируется), `_bw_stock_bridge.gsc`
+    (пустой), `_menu.gsc`, `_wp_editor.gsc`, `_bw_stub.gsc`, `waypoints/_custom_map.gsc`
+    (ручной фикс: dispatch на bots_wp_cur + пустой doTheCheck_), `maps/mp/gametypes/_tweakables.gsc`.
+  - `.rpiv/artifacts/handoff-iw5bw-port.md` — полный handoff (читать первым!).
+- **Внешние**: `C:\Users\evgen\iw5-scripts` — стоковые исходники IW5; `third_party/gsc-tool` —
+  xsk (дизасм/опкоды); `/c/Tools/Cutter/Cutter-v2.5.0-Windows-x86_64/rizin.exe` — реверс exe.
+- **Быстрый прогон**: `%TEMP%\quickrun.sh` (bash): purge .cache → deploy → сервер N сек → kill
+  → лог в `smoke/<tag>/`. Синтаксис: `bash "$TMP/quickrun.sh" <tag> war "mp_dome,TDM_default,1" 55`.
+  Ставит TEKNO_GSC_TRACE=1, TEKNO_BOT_TRACE=1.
+- **Статус**: боты играют, двигаются, умирают/респавнятся. Остаток: лаг сервера (профилировать),
+  5/10 спавнятся с задержкой (join retry расширен), киллфид не проверен, другие режимы не гонялись.
