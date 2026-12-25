@@ -1655,12 +1655,15 @@ canSeePlayerBones( myEye, theTime, is_engine_visible )
 	if ( !isdefined( self.bot_tag_time ) || self.bot_tag_time != theTime )
 	{
 		self.bot_tag_time = theTime;
-		self.bot_tag_head = self gettagorigin( "j_head" );
+		// the ORIGIN-BASED bone points (the user directive): gettagorigin("j_head") runs the
+		// engine tag sampler which fatals on a mid-respawn model ("Cannot find tag [j_head]")
+		// - the approximations are for the visibility traces only, the hull radius dominates
+		self.bot_tag_head = self getorigin() + ( 0, 0, 52 );
 		
 		if ( level.bots_target_more_than_head )
 		{
-			self.bot_tag_ankle_le = self gettagorigin( "j_ankle_le" );
-			self.bot_tag_ankle_ri = self gettagorigin( "j_ankle_ri" );
+			self.bot_tag_ankle_le = self getorigin() + ( -12, -12, -15 );
+			self.bot_tag_ankle_ri = self getorigin() + ( 12, -12, -15 );
 		}
 	}
 	
@@ -1830,7 +1833,7 @@ target_loop( obj_info )
 			if ( usingRemote )
 			{
 				canTargetPlayer = ( !player maps\mp\bots\_bw_stock_local::_hasperk(  "specialty_blindeye" )
-					&& bullettracepassed( myEye, player gettagorigin( "j_head" ), false, vehEnt ) );
+					&& bullettracepassed( myEye, player getorigin() + ( 0, 0, 40 ), false, vehEnt ) );
 			}
 			else
 			{
@@ -2338,7 +2341,11 @@ aim_loop()
 				// check exactly as before (aim skips corpses).
 				if ( isplay && maps\mp\bots\_bw_stock_local::isreallyalive( target ) )
 				{
-					aimpos = target gettagorigin( bone );
+					// the ORIGIN-BASED aim point (the user directive): gettagorigin(bone) runs the
+					// engine tag sampler which fatals on a mid-respawn model even behind the alive
+					// guard (the swap window overlaps the alive frame) - the origin+chest-height
+					// point is always valid and the aim spread already randomizes the impact
+					aimpos = target getorigin() + ( 0, 0, 40 );
 					aimpos += offset;
 					aimpos += aimoffset;
 					aimpos += ( 0, 0, nadeAimOffset );
@@ -2347,7 +2354,7 @@ aim_loop()
 					
 					if ( isdefined( self.bot.knifing_target ) && self.bot.knifing_target == target )
 					{
-						self thread bot_lookat( target gettagorigin( "j_spine4" ), 0.05 );
+						self thread bot_lookat( target getorigin() + ( 0, 0, 45 ), 0.05 );
 					}
 					else if ( !nadeAimOffset && conedot > 0.999995 && lengthsquared( aimoffset ) < 0.05 )
 					{

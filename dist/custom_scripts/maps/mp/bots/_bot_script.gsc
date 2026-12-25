@@ -4272,7 +4272,7 @@ bot_listen_to_steps_loop()
 	
 	self BotNotifyBotEvent( "heard_target", "start", heard );
 	
-	if ( bullettracepassed( self geteye(), heard gettagorigin( "j_spineupper" ), false, heard ) )
+	if ( bullettracepassed( self geteye(), heard getorigin() + ( 0, 0, 45 ), false, heard ) )
 	{
 		self setAttacker( heard );
 		return;
@@ -4386,7 +4386,7 @@ bot_uav_think_loop()
 			
 			distSq = self.bot_pers.skill.help_dist * self.bot_pers.skill.help_dist;
 			
-			if ( distFromPlayer < distSq && bullettracepassed( self geteye(), player gettagorigin( "j_spineupper" ), false, player ) )
+			if ( distFromPlayer < distSq && bullettracepassed( self geteye(), player getorigin() + ( 0, 0, 45 ), false, player ) )
 			{
 				self setAttacker( player );
 			}
@@ -4445,7 +4445,7 @@ bot_revenge_think()
 	
 	if ( isdefined( self.lastkiller ) && maps\mp\bots\_bw_stock_local::isreallyalive(  self.lastkiller ) )
 	{
-		if ( bullettracepassed( self geteye(), self.lastkiller gettagorigin( "j_spineupper" ), false, self.lastkiller ) )
+		if ( bullettracepassed( self geteye(), self.lastkiller getorigin() + ( 0, 0, 45 ), false, self.lastkiller ) )
 		{
 			self setAttacker( self.lastkiller );
 		}
