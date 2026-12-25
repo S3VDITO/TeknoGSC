@@ -838,6 +838,26 @@ infx_held_hud()
 
 	self setplayerdata( "killstreaksState", "numAvailable", count );
 	self setplayerdata( "killstreaksState", "nextIndex", 1 );
+
+	// the C# GiveKillstreak verbatim tail: the granted tier also refreshes the count toward
+	// the NEXT tier (the helicopter grant wrote countToNext = the airdrop_assault cost)
+	if ( isdefined( self.infx_streak ) )
+	{
+		tiers[ 0 ] = 1;
+		tiers[ 1 ] = 5;
+		tiers[ 2 ] = 9;
+		tiers[ 3 ] = 18;
+		tiers[ 4 ] = 30;
+
+		for ( i = 0; i < tiers.size; i++ )
+		{
+			if ( tiers[ i ] > self.infx_streak )
+			{
+				self setplayerdata( "killstreaksState", "countToNext", tiers[ i ] );
+				break;
+			}
+		}
+	}
 }
 // the C# RemoveKillstreak: strip the held queue + the marker
 infx_held_clear( p )
