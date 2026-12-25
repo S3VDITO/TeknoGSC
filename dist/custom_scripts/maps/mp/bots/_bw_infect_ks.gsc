@@ -98,6 +98,10 @@ infx_spawn_team_kit()
 		return;
 	}
 
+	// the watch threads die on "game_ended" (the round end) - re-arm on the next spawn,
+	// otherwise the held-marker throws do nothing after a round restart
+	self.infx_watches_armed = undefined;
+
 	if ( self.pers["team"] == "axis" )
 	{
 		// C# zombie: speed 1.35, 65 hp, one stinger rocket for AA counterplay, and the
