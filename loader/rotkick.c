@@ -98,7 +98,7 @@ static void RotKickAll(void)
 #define CHILD_REGION_ENTRIES 0xC800
 #define CHILD_STRIDE      16
 #define CHILD_FREE_BYTE   6
-#define POOLKICK_COOLDOWN 12000
+#define POOLKICK_COOLDOWN 6000
 
 static DWORD g_poolkick_lastkick = 0;
 static LONG g_poolkick_pct = 75;
@@ -134,11 +134,17 @@ static DWORD WINAPI PoolAutoKickThread(LPVOID p)
     while (!g_kickFn) Sleep(1000);
     Log("poolautokick: armed (trigger %d%%)", g_poolkick_pct);
 
+    int tick = 0;
+
     for (;;)
     {
-        Sleep(5000);
+        // aggressive polling: the refill bursts add up to +29k nodes in <=30s - the old
+        // 5s cadence with a 12s cooldown answered too late and the pool died mid-storm
+        Sleep(1500);
 
         if (!g_kickFn) continue;
+
+        tick++;
 
         // the same sv gate as RotKickAll: no running server = no pools worth watching
         DWORD svr = *(volatile DWORD*)(ULONG_PTR)SV_RUNNING;
@@ -151,29 +157,38 @@ static DWORD WINAPI PoolAutoKickThread(LPVOID p)
         DWORD pct = pctP; const char* which = "parent";
         if (pctC0 > pct) { pct = pctC0; which = "child0"; }
         if (pctC1 > pct) { pct = pctC1; which = "child1"; }
+
+        // the pressure telemetry: one line a minute, so the pool levels are visible in
+        // the log BEFORE a death - the 17-bot deaths never reached the kick trigger
+        if (tick % 40 == 0)
+            Log("poolautokick: pressure parent %d%% child0 %d%% child1 %d%%", pctP, pctC0, pctC1);
+
         if (pct < (DWORD)g_poolkick_pct) continue;
 
         const DWORD now = GetTickCount();
         if (now - g_poolkick_lastkick < POOLKICK_COOLDOWN) continue;
         g_poolkick_lastkick = now;
 
-        // kick ONE bot (the lowest active slot): one tree frees ~3k nodes, the pump
-        // re-adds it and the pool breathes; the next check re-evaluates
+        // kick bot slots (the lowest active): one tree frees ~3k nodes, the pump re-adds
+        // it and the pool breathes; the next check re-evaluates.
+        // >=85% = a burst in progress: take TWO slots in one pass
+        int kicks = (pct >= 85) ? 2 : 1;
         int maxc = *(volatile int*)(ULONG_PTR)SVS_MAXCLIENTS;
         if (maxc < 1 || maxc > 64) maxc = 18;
         int kicked = -1;
-        for (int i = 0; i < maxc; i++)
+        int kicked2 = -1;
+        for (int i = 0; i < maxc && kicks > 0; i++)
         {
             if (!g_isBot[i]) continue;
             BYTE* cl = (BYTE*)(ULONG_PTR)(SVS_CLIENTS + (size_t)i * CLIENT_STRIDE);
             if (*(volatile DWORD*)cl == 0) continue;   // inactive slot
             g_kickFn(i, "pool pressure relief");
-            kicked = i;
-            break;
+            if (kicked < 0) kicked = i; else kicked2 = i;
+            kicks--;
         }
 
         if (kicked >= 0)
-            Log("poolautokick: %s %d%% (parent %d%% child %d%%/%d%%) -> kicked bot %d (the pump will re-fill)", which, pct, pctP, pctC0, pctC1, kicked);
+            Log("poolautokick: %s %d%% (parent %d%% child %d%%/%d%%) -> kicked bot %d%s (the pump will re-fill)", which, pct, pctP, pctC0, pctC1, kicked, kicked2 >= 0 ? "" : "", kicked2);
         else
             Log("poolautokick: %s %d%% but no bot slots to kick", which, pct);
     }
