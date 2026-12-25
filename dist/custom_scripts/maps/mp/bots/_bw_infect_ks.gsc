@@ -205,7 +205,8 @@ infx_spawn_team_kit()
 		self.pers[ "gamemodeLoadout" ] = sload;
 
 		// the custom streak HUD: created once per human (the queue repaints it on push/pop)
-		self thread infx_hud_create();
+		// the C#-timing killstreaksState setup (0.25s post-spawn, humans only)
+		self thread maps\mp\bots\_bw_infect_ks::infx_hud_startpack();
 
 		// the equipment top-up runs AFTER the loadout lands (a direct give here would be
 		// wiped with everything else); the betty only if the loadout did not provide it
@@ -585,185 +586,82 @@ infx_reward_ammocrate()
 	infx_held_push( "infect_sniper" );
 }
 
-// the HELD-STREAK FIFO queue: every earned tier pushes a charge, the player holds ONE
-// airdrop marker for the queue HEAD and throws it to call the next one in sequence
-// (accumulate + call one after another). The deliveries:
-//   infect_bomber      -> our jet craterun at the marker position
-//   infect_sniper/vest -> the STOCK airdropmarkeractivate -> doflyby heli -> our crates
-//   infect_juggernaut  -> the STOCK airdropmarkeractivate -> the juggernaut substring ->
-//                         doc130flyby C130 -> our jugg crate (the specialist bonus)
-//   ac130              -> the STOCK tryuseac130 via the level-field value-call (the
-//                         original ride: camera + three cannons + thermal)
-// EMPTIED the killstreaksState writes - now the REAL repaint of OUR OWN hud elems (see
-// infx_hud_create): the held charges as the dpad icons + the count text
+// the C# GiveKillstreak/Updater-style killstreaksState writes - the STOCK killstreak HUD
+// displays the held queue natively. THE TIMING DISCIPLINE (why the class crashed for us
+// before): the original C# wrote playerdata ONLY from SpawnedPlayer+250ms or from live
+// mid-game events - never inside the spawn transition, never mid-death (v0.6.0). Our
+// calls: the push fires 0.05s+ after the death frame on a live earner, the pop on the
+// live thrower, the kit writes wait 0.25s post-spawn. Humans only.
 infx_held_hud()
 {
-	if ( !isdefined( self.infx_hud_icons ) )
+	self endon( "disconnect" );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
 		return;
+
+	if ( !isdefined( self.infx_held ) )
+		self.infx_held = [];
 
 	for ( i = 0; i < 4; i++ )
 	{
-		icon = self.infx_hud_icons[ i ];
-
-		if ( !isdefined( icon ) )
-			continue;
-
-		if ( isdefined( self.infx_held ) && i < self.infx_held.size )
+		if ( i < self.infx_held.size )
 		{
-			icon maps\mp\bots\_bw_stock_local::setshader( infx_hud_shader( self.infx_held[ i ] ), 40, 40 );
-			icon.alpha = 1;
+			self setplayerdata( "killstreaksState", "hasStreak", i, 1 );
+			self setplayerdata( "killstreaksState", "icons", i, maps\mp\bots\_bw_stock_local::getkillstreakindex( infx_hud_icon( self.infx_held[ i ] ) ) );
 		}
 		else
 		{
-			icon.alpha = 0;
+			self setplayerdata( "killstreaksState", "hasStreak", i, 0 );
 		}
 	}
 
-	if ( isdefined( self.infx_hud_count ) )
-	{
-		if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
-		{
-			self.infx_hud_count settext( "^2" + self.infx_held.size );
-			self.infx_hud_count.alpha = 1;
-		}
-		else
-		{
-			self.infx_hud_count.alpha = 0;
-		}
-	}
+	self setplayerdata( "killstreaksState", "numAvailable", self.infx_held.size );
+	self setplayerdata( "killstreaksState", "nextIndex", 1 );
 }
 
-// the tier -> the dpad shader
-infx_hud_shader( content )
+// the tier -> the killstreakTable name for the icon index
+infx_hud_icon( content )
 {
 	if ( content == "infect_vest" )
-		return "dpad_killstreak_deployable_vest";
+		return "deployable_vest";
 
 	if ( content == "infect_juggernaut" )
-		return "dpad_killstreak_airdrop_juggernaut";
+		return "airdrop_juggernaut";
 
 	if ( content == "ac130" )
-		return "dpad_killstreak_ac130";
+		return "ac130";
 
-	return "dpad_killstreak_carepackage";
+	return "airdrop_assault";
 }
 
-// the custom streak HUD: 4 icon slots stacked vertically + the count text, bottom-right.
-// HUMANS ONLY, created once per player, repainted by infx_held_hud on every push/pop.
-// Pure client hud elems - zero playerdata, the stock display channel is not touched.
-infx_hud_create()
+// the C# HumanStartPack playerdata setup: the ladder tiers grayed into the streak slots
+// (icons without hasStreak), the count running toward the first rank. The C#-exact safe
+// timing: 0.25s AFTER the spawn settled (their SpawnedPlayer+AfterDelay(250)), humans only.
+infx_hud_startpack()
 {
 	self endon( "disconnect" );
 
-	if ( isdefined( self.infx_hud_icons ) )
+	wait 0.25;
+
+	if ( !isalive( self ) )
 		return;
 
 	if ( self maps\mp\bots\_bot_utility::is_bot() )
 		return;
 
-	if ( isdefined( self.infx_hud_icons ) )
-		return;
-
-	if ( self maps\mp\bots\_bot_utility::is_bot() )
-		return;
-
-	self.infx_hud_icons = [];
-
-	for ( i = 0; i < 4; i++ )
-	{
-		icon = self maps\mp\bots\_bw_stock_local::createicon( "white", 40, 40 );
-		icon maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150 - i * 46, -120, 0 );
-		icon.sort = 3;
-		icon.alpha = 0;
-		self.infx_hud_icons[ self.infx_hud_icons.size ] = icon;
-	}
-
-	self.infx_hud_count = self maps\mp\bots\_bw_stock_local::createfontstring( "objective", 1.6 );
-	self.infx_hud_count maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -100, -95, 0 );
-	self.infx_hud_count.sort = 3;
-	self.infx_hud_count.color = ( 0.2, 0.9, 0.2 );
-	self.infx_hud_count.glowcolor = ( 0.1, 0.6, 0.1 );
-	self.infx_hud_count.alpha = 0;
-
-	// the ladder progress bar: THE STOCK CREATEBAR (the dom/koth capture bar mechanism -
-	// the battle-tested frac-based renderer, zero setshader churn - the same code path the
-	// C# plugin's CreateBar wrapped)
-	self.infx_hud_bar = self maps\mp\bots\_bw_stock_local::createbar( ( 0.2, 0.85, 0.2 ), 120, 8 );
-	self.infx_hud_bar maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -72, 0 );
-
-	// the call hint: the text is PREBUILT CONSTANT and set once (the runtime-concatenated
-	// settext was the SL churn suspect); only the alpha toggles per repaint
-	hint = self maps\mp\bots\_bw_stock_local::createfontstring( "objective", 1.3 );
-	hint maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -56, 0 );
-	hint.sort = 3;
-	hint.color = ( 0.75, 0.95, 0.75 );
-	hint settext( "^2{{+attack}}^7 Throw the marker!" );
-	hint.alpha = 0;
-	self.infx_hud_hint = hint;
-
-	self thread infx_hud_progress();
+	self setplayerdata( "killstreaksState", "countToNext", 5 );
+	self setplayerdata( "killstreaksState", "nextIndex", 1 );
+	self setplayerdata( "killstreaksState", "hasStreak", 0, 0 );
+	self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 1, 0 );
+	self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "deployable_vest" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 2, 0 );
+	self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_juggernaut" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
 }
 
-// the ladder progress bar repaint: the kills within the current segment [prevTier..nextTier]
-// via the STOCK updatebar (frac-based) + the hint alpha. Called on a 0.5s poll, no touch
-// of the kill path, no string building in the loop.
-infx_hud_progress()
-{
-	if ( !isdefined( self.infx_hud_bar ) )
-		return;
-
-	self endon( "disconnect" );
-
-	tiers[ 0 ] = 1;
-	tiers[ 1 ] = 5;
-	tiers[ 2 ] = 9;
-	tiers[ 3 ] = 18;
-	tiers[ 4 ] = 30;
-
-	for ( ;; )
-	{
-		streak = ( isdefined( self.infx_streak ) ) ? self.infx_streak : 0;
-		next = 0;
-		prev = 0;
-
-		foreach ( t in tiers )
-		{
-			if ( t > streak )
-			{
-				next = t;
-				break;
-			}
-
-			prev = t;
-		}
-
-		frac = 1;
-
-		if ( next > 0 )
-			frac = ( streak - prev ) / ( next - prev );
-
-		if ( frac < 0 )
-			frac = 0;
-
-		if ( isdefined( self.infx_hud_bar ) )
-		{
-			self.infx_hud_bar maps\mp\bots\_bw_stock_local::updatebar( frac );
-		}
-
-		if ( isdefined( self.infx_hud_hint ) )
-		{
-			if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
-				self.infx_hud_hint.alpha = 0.9;
-			else
-				self.infx_hud_hint.alpha = 0;
-		}
-
-		// the ladder moves on kills and on push/pop - a 0.5s poll keeps the bar honest
-		// without touching the kill path (waittill chains die with the thread on disconnect)
-		wait 0.5;
-	}
-}
-
+// the HELD-STREAK FIFO queue: every earned tier pushes a charge, the player holds ONE
+// airdrop marker for the queue HEAD and throws it to call the next one in sequence
 infx_held_push( content )
 {
 	self endon( "disconnect" );
@@ -778,20 +676,19 @@ infx_held_push( content )
 	{
 		self.infx_watches_armed = 1;
 		self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, undefined );
-		self thread infx_watch_heldmarker();
+		self thread maps\mp\bots\_bw_infect_ks::infx_watch_heldmarker();
 	}
 
 	wait 0.05;
 	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
 	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
 	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + self.infx_held.size + " streak(s) - throw the marker" );
-	self thread infx_held_hud();
+	self thread maps\mp\bots\_bw_infect_ks::infx_held_hud();
 }
 
 // the persistent marker watch (the stock watchairdropmarker shape + the queue router):
 // the throw routes by the HEAD content - our activations for the bomber/ac130, and the
-// crate tiers ride THE BOMBER ARCHITECTURE (our jet; the stock heli doflyby is the
-// ghost surface and is gone)
+// crate tiers ride THE BOMBER ARCHITECTURE (our jet; the stock heli doflyby is gone)
 infx_watch_heldmarker()
 {
 	level endon( "game_ended" );
@@ -816,20 +713,18 @@ infx_watch_heldmarker()
 
 		if ( content == "infect_bomber" )
 		{
-			gent thread infx_bomber_marker_activate();
+			gent thread maps\mp\bots\_bw_infect_ks::infx_bomber_marker_activate();
 		}
 		else if ( content == "ac130" )
 		{
-			gent thread infx_ac130_marker_activate();
+			gent thread maps\mp\bots\_bw_infect_ks::infx_ac130_marker_activate();
 		}
 		else
 		{
-			// sniper/vest/jugg: THE BOMBER ARCHITECTURE (our jet, our landing) - the stock
-			// airdropmarkeractivate -> doflyby -> the heli carrier is the ghost surface
-			gent thread infx_crate_marker_activate( content );
+			gent thread maps\mp\bots\_bw_infect_ks::infx_crate_marker_activate( content );
 		}
 
-		infx_held_pop( self );
+		maps\mp\bots\_bw_infect_ks::infx_held_pop( self );
 	}
 }
 
@@ -856,21 +751,7 @@ infx_held_pop( p )
 		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
 	}
 
-	p thread infx_held_hud();
-}
-
-infx_hud_icon( content )
-{
-	if ( content == "infect_vest" )
-		return "deployable_vest";
-
-	if ( content == "infect_juggernaut" )
-		return "airdrop_juggernaut";
-
-	if ( content == "ac130" )
-		return "ac130";
-
-	return "airdrop_assault";
+	p thread maps\mp\bots\_bw_infect_ks::infx_held_hud();
 }
 
 // the C# RemoveKillstreak: strip the held queue + the marker
@@ -1256,8 +1137,17 @@ infx_all_perks_bonus()
 			maps\mp\bots\_bw_stock_local::giveperk( pro, 0 );
 	}
 
-	/* the killstreaksState specialist writes REMOVED - the VM-corruption class (see the
-	   spawn-kit comment); the perks themselves are the gameplay */
+	// the C# AllPerksBonus specialist HUD verbatim - fires on the crate CAPTURE (a live
+	// capturer mid-game = the safe timing discipline); the perk icons into the streak
+	// slots + hasStreak 4 + isSpecialist = the stock specialist layout
+	self setplayerdata( "killstreaksState", "hasStreak", 1, 1 );
+	self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "specialty_autospot_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 2, 1 );
+	self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "_specialty_blastshield_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 3, 1 );
+	self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "specialty_scavenger_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 4, 1 );
+	self setplayerdata( "killstreaksState", "isSpecialist", 1 );
 }
 
 // the juggernaut crate (the infect_juggernaut droptype: the stock airdropmarkeractivate
