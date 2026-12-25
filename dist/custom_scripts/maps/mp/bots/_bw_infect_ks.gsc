@@ -293,7 +293,7 @@ infx_survivor_equipment()
 	}
 
 	self setoffhandprimaryclass( "other" );
-	maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
 }
 
 // the tactical insertion marker + quickdraw PRO post-spawn (v0.6.0 recipe): the stock TI
@@ -716,8 +716,8 @@ infx_held_push( content )
 	weapon = infx_tier_weapon( content );
 	aslot = infx_tier_actionslot( content );
 
-	maps\mp\bots\_bw_stock_local::_giveweapon( weapon );
-	maps\mp\bots\_bw_stock_local::_setactionslot( aslot, "weapon", weapon );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( weapon );
+	self maps\mp\bots\_bw_stock_local::_setactionslot( aslot, "weapon", weapon );
 
 	if ( !isdefined( self.infx_slots[ content ] ) )
 		self.infx_slots[ content ] = 1;
@@ -1504,8 +1504,8 @@ infx_use_stock_ac130()
 	{
 		// the refund: the weapon back into its action slot, the watch re-armed
 		setarchive( "printconsole", "INFECT KS: stock AC130 refused - refunding the charge" );
-		maps\mp\bots\_bw_stock_local::_giveweapon( "killstreak_ac130_mp" );
-		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "killstreak_ac130_mp" );
+		self maps\mp\bots\_bw_stock_local::_giveweapon( "killstreak_ac130_mp" );
+		self maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "killstreak_ac130_mp" );
 		self thread maps\mp\bots\_bw_infect_ks::infx_watch_ac130weapon();
 	}
 }
