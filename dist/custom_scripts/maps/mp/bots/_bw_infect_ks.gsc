@@ -61,6 +61,8 @@ infx_ks_init()
 	precacheshader( "dpad_killstreak_airdrop_juggernaut" );
 	precacheshader( "dpad_killstreak_ac130" );
 	precacheshader( "white" );
+	precacheshader( "progress_bar_fill" );
+	precacheshader( "progress_bar_bg" );
 
 	// dvar-gated synthetic test of the bomber-marker activation glue (the mapedit_selftest
 	// pattern): +set infx_selftest 1 -> a fake marker entity notifies "explode" into
@@ -651,14 +653,13 @@ infx_hud_shader( content )
 // Pure client hud elems - zero playerdata, the stock display channel is not touched.
 infx_hud_create()
 {
-	/* DISABLED (the 12-25 evening crash): the user's connect (the HUD create burst) collided
-	   with a crate landing in the same frame and the SL/INDEX table blew - 0x4DC85D reading
-	   0x3FFFFC (the 4MB table boundary), the same subsystem as the -249 MT_AllocIndex
-	   freeze. The stock cratesetupforuse objective icons run in that same frame. The HUD
-	   code stays for the SL-limit investigation (rizin the table base/limit first). */
-	return;
-
 	self endon( "disconnect" );
+
+	if ( isdefined( self.infx_hud_icons ) )
+		return;
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+		return;
 
 	if ( isdefined( self.infx_hud_icons ) )
 		return;
@@ -684,27 +685,19 @@ infx_hud_create()
 	self.infx_hud_count.glowcolor = ( 0.1, 0.6, 0.1 );
 	self.infx_hud_count.alpha = 0;
 
-	// the ladder progress bar: the dark background + the green fill anchored to its LEFT
-	// edge (setpoint to the bg elem - the fill grows right as the width is re-set)
-	barbg = self maps\mp\bots\_bw_stock_local::createicon( "white", 124, 10 );
-	barbg maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -72, 0 );
-	barbg.color = ( 0.05, 0.05, 0.05 );
-	barbg.alpha = 0.55;
-	barbg.sort = 2;
-	self.infx_hud_barbg = barbg;
+	// the ladder progress bar: THE STOCK CREATEBAR (the dom/koth capture bar mechanism -
+	// the battle-tested frac-based renderer, zero setshader churn - the same code path the
+	// C# plugin's CreateBar wrapped)
+	self.infx_hud_bar = self maps\mp\bots\_bw_stock_local::createbar( ( 0.2, 0.85, 0.2 ), 120, 8 );
+	self.infx_hud_bar maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -72, 0 );
 
-	barfill = self maps\mp\bots\_bw_stock_local::createicon( "white", 2, 8 );
-	barfill maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM LEFT", barbg, 2, 0, 0 );
-	barfill.color = ( 0.2, 0.85, 0.2 );
-	barfill.alpha = 0.85;
-	barfill.sort = 3;
-	self.infx_hud_barfill = barfill;
-
-	// the call hint: shown while the queue holds charges
+	// the call hint: the text is PREBUILT CONSTANT and set once (the runtime-concatenated
+	// settext was the SL churn suspect); only the alpha toggles per repaint
 	hint = self maps\mp\bots\_bw_stock_local::createfontstring( "objective", 1.3 );
 	hint maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -56, 0 );
 	hint.sort = 3;
 	hint.color = ( 0.75, 0.95, 0.75 );
+	hint settext( "^2{{+attack}}^7 Throw the marker!" );
 	hint.alpha = 0;
 	self.infx_hud_hint = hint;
 
@@ -712,10 +705,11 @@ infx_hud_create()
 }
 
 // the ladder progress bar repaint: the kills within the current segment [prevTier..nextTier]
-// scaled over the 120px bar + the call hint visibility. Called per kill and on push/pop.
+// via the STOCK updatebar (frac-based) + the hint alpha. Called on a 0.5s poll, no touch
+// of the kill path, no string building in the loop.
 infx_hud_progress()
 {
-	if ( !isdefined( self.infx_hud_barfill ) )
+	if ( !isdefined( self.infx_hud_bar ) )
 		return;
 
 	self endon( "disconnect" );
@@ -751,29 +745,17 @@ infx_hud_progress()
 		if ( frac < 0 )
 			frac = 0;
 
-		if ( isdefined( self.infx_hud_barfill ) )
+		if ( isdefined( self.infx_hud_bar ) )
 		{
-			w = 2 + int( 120 * frac );
-
-			if ( w > 120 )
-				w = 120;
-
-			self.infx_hud_barfill maps\mp\bots\_bw_stock_local::setshader( "white", w, 8 );
+			self.infx_hud_bar maps\mp\bots\_bw_stock_local::updatebar( frac );
 		}
 
 		if ( isdefined( self.infx_hud_hint ) )
 		{
 			if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
-			{
-				// the native button glyph tokens render in any hud text (the renderer parses
-				// {{+action}} at draw time, the same way the stock localized hints do)
-				self.infx_hud_hint settext( "^2{{+attack}}^7 Throw the marker!" );
 				self.infx_hud_hint.alpha = 0.9;
-			}
 			else
-			{
 				self.infx_hud_hint.alpha = 0;
-			}
 		}
 
 		// the ladder moves on kills and on push/pop - a 0.5s poll keeps the bar honest
