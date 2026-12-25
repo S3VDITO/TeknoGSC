@@ -783,6 +783,24 @@ infx_register_crate( crate )
 	level.infx_crates[ level.infx_crates.size ] = crate;
 }
 
+// explicit deregistration - a deleted entity's reference stays isdefined-true in GSC, so
+// the bot scans (the bomb run / the cover duty) would camp the dead crate position
+// forever without it
+infx_unregister_crate( crate )
+{
+	if ( !isdefined( level.infx_crates ) )
+		return;
+
+	for ( i = 0; i < level.infx_crates.size; i++ )
+	{
+		if ( level.infx_crates[ i ] == crate )
+		{
+			level.infx_crates[ i ] = undefined;
+			return;
+		}
+	}
+}
+
 // our crate type thinks (the stock killstreakcratethink shape, our apply): self = the
 // crate, var_0 = the droptype. The stock capture thinks notify "captured" with the capturer.
 infx_sniper_cratethink( var_0 )
