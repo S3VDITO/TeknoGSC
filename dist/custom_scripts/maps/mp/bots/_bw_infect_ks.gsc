@@ -940,18 +940,52 @@ infx_vest_cratethink( var_0 )
 	}
 }
 
+// the delayed weapon switch: the stock capture/restore flows switch weapons too - this
+// lands 0.5s later and wins (the C# never raced the stock because their capture flow
+// was their own)
+infx_delayed_switch( weapon )
+{
+	self endon( "disconnect" );
+
+	wait 0.5;
+
+	if ( !isalive( self ) )
+		return;
+
+	if ( !self hasweapon( weapon ) )
+		return;
+
+	self switchtoweapon( weapon );
+}
+
 // the crate contents: the C# Sniper 1:1 (CarePackage.cs Sniper) - TakeAllWeapons, a
 // random sniper + a random assault secondary, the Marksman Pro perks, claymore + smoke.
 infx_crate_sniper()
 {
 	self endon( "disconnect" );
 
+	// the base/attach/loadout triplets: the full name for the direct give, the raw base +
+	// the CAC attachment slots for the gamemodeLoadout mirror (the class system composes
+	// _mp itself; the sniper default scope attaches automatically)
+	sniperbase[ 0 ] = "iw5_msr";
+	sniperbase[ 1 ] = "iw5_l96a1";
+	sniperbase[ 2 ] = "iw5_dragunov";
+	sniperbase[ 3 ] = "iw5_mk14";
 	snipers[ 0 ] = "iw5_msr_mp_xmags_msrscope";
 	snipers[ 1 ] = "iw5_l96a1_mp_xmags_l96a1scope";
 	snipers[ 2 ] = "iw5_dragunov_mp_xmags_dragunovscope";
 	snipers[ 3 ] = "iw5_mk14_mp_acog_xmags";
-	rifle = snipers[ randomint( snipers.size ) ];
+	idx = randomint( snipers.size );
+	rifle = snipers[ idx ];
+	riflebase = sniperbase[ idx ];
 
+	assaultbase[ 0 ] = "iw5_ak47";
+	assaultbase[ 1 ] = "iw5_m4";
+	assaultbase[ 2 ] = "iw5_cm901";
+	assaultbase[ 3 ] = "iw5_g36c";
+	assaultbase[ 4 ] = "iw5_scar";
+	assaultbase[ 5 ] = "iw5_fad";
+	assaultbase[ 6 ] = "iw5_acr";
 	assaults[ 0 ] = "iw5_ak47_mp_reflex_xmags";
 	assaults[ 1 ] = "iw5_m4_mp_reflex_xmags";
 	assaults[ 2 ] = "iw5_cm901_mp_reflex_xmags";
@@ -959,7 +993,9 @@ infx_crate_sniper()
 	assaults[ 4 ] = "iw5_scar_mp_reflex_xmags";
 	assaults[ 5 ] = "iw5_fad_mp_reflex_xmags";
 	assaults[ 6 ] = "iw5_acr_mp_reflex_xmags";
-	assault = assaults[ randomint( assaults.size ) ];
+	idx = randomint( assaults.size );
+	assault = assaults[ idx ];
+	assaultbase_name = assaultbase[ idx ];
 
 	weapons = self getweaponslistall();
 
@@ -979,15 +1015,36 @@ infx_crate_sniper()
 	}
 
 	self.health = 100;
+	self maps\mp\bots\_bw_stock_local::_giveweapon( assault );
 	self maps\mp\bots\_bw_stock_local::_giveweapon( rifle );
 	self givemaxammo();
-	self switchtoweapon( rifle );
-	self maps\mp\bots\_bw_stock_local::_giveweapon( assault );
+	// the stock useholdthink restore-switch (back to the pre-capture weapon) lands right
+	// after the capture completes and BEATS ours - the C# never raced this (their own
+	// capture flow), so the rifle re-switch runs delayed, after the stock settles
+	self thread maps\mp\bots\_bw_infect_ks::infx_delayed_switch( rifle );
 
 	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_autospot", 0 );
 	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_holdbreath", 0 );
 	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_longerrange", 0 );
 	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_overkillpro", 0 );
+
+	// the LOADOUT MIRROR (the zload trick): the kit persists across respawns - the class
+	// perks stay, the guns come from the loadout. The direct gives above handle THIS life;
+	// this block handles the next one.
+	lo = self.pers[ "gamemodeLoadout" ];
+
+	if ( isdefined( lo ) )
+	{
+		lo[ "loadoutPrimary" ] = riflebase;
+		lo[ "loadoutPrimaryAttachment" ] = "xmags";
+		lo[ "loadoutPrimaryAttachment2" ] = "none";
+		lo[ "loadoutPrimaryBuff" ] = "specialty_null";
+		lo[ "loadoutSecondary" ] = assaultbase_name;
+		lo[ "loadoutSecondaryAttachment" ] = "reflex";
+		lo[ "loadoutSecondaryAttachment2" ] = "xmags";
+		lo[ "loadoutSecondaryBuff" ] = "specialty_null";
+		self.pers[ "gamemodeLoadout" ] = lo;
+	}
 
 	self setoffhandprimaryclass( "other" );
 	self maps\mp\bots\_bw_stock_local::_giveweapon( "claymore_mp" );
@@ -1085,10 +1142,10 @@ infx_apply_jugg_kit()
 		}
 	}
 
-	self maps\mp\bots\_bw_stock_local::_giveweapon( lmg );
 	self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fmg9_mp_akimbo_xmags_silencer" );
-	self switchtoweapon( lmg );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( lmg );
 	self givemaxammo();
+	self thread maps\mp\bots\_bw_infect_ks::infx_delayed_switch( lmg );
 	self setoffhandsecondaryclass( "smoke" );
 	self maps\mp\bots\_bw_stock_local::_giveweapon( "smoke_grenade_mp" );
 
