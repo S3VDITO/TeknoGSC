@@ -549,3 +549,26 @@ now gated to one pass; TKSTAT reduced to 3 bots/10s — further trimming if need
 3. Mono-runtime краш (@mono+0xCE588) мог остаться и на NULL-assembly — наблюдать (старые краши
    были на фейках; NULL-путь mono не трогает вообще, теоретически чисто).
 4. sv_maxclients домен 1..18 (Tekno clamp) — 17 ботов + юзер = нужен домен-патч в TeknoMW3S.
+
+## SESSION 2026-12-25 evening — INFECT: бомбер через маркер + трап на зомби (11a6c24)
+- Стрик 1 (бомбер): люди получают СТОКОВЫЙ airdrop-маркер (как 5/9), бросок -> наш клон
+  watchairdropmarker (тело стоковое: threwairdropmarker/airdropdetonateonstuck/owner) ->
+  своя активация (форма стокового airdropmarkeractivate: waittill explode ->
+  isemped/isairdenied -> 0.05с) -> infx_jet_craterun на ПОЗИЦИИ МАРКЕРА (МиГ летит туда,
+  куда упал маркер). Стоковый путь уводил бы маркер в doflyby = вертолёт-носитель.
+  killstreakfuncs[helicopter] re-route оставлен как защитный fallback. Боты — instant.
+- ЗОМБИ + ЯЩИК = ВЗРЫВ: axis-captor любого нашего ящика -> стоковая трап-цепочка:
+  infx_crate_trap_explode (чемодан-бомба как в trapcratethink: bomb+killcament на
+  bullettrace-точке пола) -> локализованный detonatetrap (swap на prop_suitcase_bomb,
+  javelin_clu_lock, 1с пауза, cobra-death fx, radiusdamage 400/200/50 = килл credится
+  ВЛАДЕЛЬЦУ ящика, deletecrate). chopper_fx[explode][death][cobra] грузится сток-инитом
+  в каждом режиме (_killstreaks::init -> _helicopter::init -> makehelitype). detonatetrap
+  сам владеет ящиком с ветки трапа — deletecrate НЕ шлёт "death", двойного делита нет.
+- _bw_stock_local регенерирован (+71 строк: detonatetrap + play_sound_in_space), 640
+  emitted; MISSING(10) = наши infx_* self-qualified вызовы + waittillmatch-шум — как было.
+- Самотест: dvar infx_selftest (T+25 fake-marker explode -> craterun; T+30 трап на
+  скрипт-модели). ВАЖНО: +set ЧЕРЕЗ TeknoMW3_Server_Launcher ДОХОДИТ (infxm2 подтвердил).
+- LIVE: infxm1 — человек (S3VDIT0) в wild'е заработал 1, бросил маркер, ящик упал.
+  infxm2 — самотест полный + bot_Boris/bot_Oleg ladder-1 инстант-прогоны, 0 крашей.
+- Урок: в edit'е комментарий без if-блока = функция-гейт молча не работает; compile не
+  ловит (код валиден), ловит только отсутствие print'а в логе.
