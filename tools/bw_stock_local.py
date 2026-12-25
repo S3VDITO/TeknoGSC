@@ -89,7 +89,18 @@ JUNK_PREFIXES = ("_unnamed/", "maps/_", "scripts/_")
 # as dangling far imports on dead paths. Stubs keep every call site LOCAL and safe.
 #   isingrindzone   - koth grind-zone check (war/dm never call it); false = conservative
 #   waittillhostmigrationdone / waitlong... - host migration never runs on our dedicated
-STUBS = {
+FORCE_STUBS = {
+    "callback_vehicledamage": """
+callback_vehicledamage( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9, var_10, var_11 )
+{
+    // TEKNO-STUB: the airdrop-heli damage callback (the heli-kill reward cluster:
+    // giverankxp/xpeventpopup/vehiclekilled/updatedamagefeedback) recursed to a GSC stack
+    // overflow on this build. The crate heli is pure delivery - no heli-kill rewards; the
+    // engine still explodes the heli at scripted thresholds and helidestroyed keeps the
+    // drop-on-death behavior.
+    return;
+}
+""",
     "setdamagestate": """
 setdamagestate( var_0 )
 {
@@ -98,6 +109,9 @@ setdamagestate( var_0 )
     self.damagestate = var_0;
 }
 """,
+}
+
+STUBS = {
     "isingrindzone": """
 isingrindzone()
 {
@@ -211,6 +225,8 @@ RX_QUAL = re.compile(r"(?:maps|common_scripts|scripts)\\+[a-zA-Z_\\]+::([a-z_][a
 RX_QUAL_FULL = re.compile(r"((?:maps|common_scripts|scripts)\\+[a-zA-Z_\\]+)::([a-z_][a-z0-9_]*)\s*\(", re.I)
 RX_UNQUAL = re.compile(r"(?<![\w:.])([a-z_][a-z0-9_]*)\s*\(")
 
+RX_BARE_REF = re.compile(r"::([a-z_][a-z0-9_]*)\b(?!\s*\()", re.I)
+
 def scan_body(body, home_script):
     """yield (script_or_None, func) referenced by the body"""
     out = []
@@ -219,6 +235,12 @@ def scan_body(body, home_script):
         if scr.split("/")[-1] in BUILT: continue
         out.append((scr, m.group(2)))
     for m in RX_UNQUAL.finditer(body):
+        name = m.group(1)
+        if name in BUILTINS or name in KEYWORDS: continue
+        out.append((None, name))
+    # bare function REFERENCES ( ::name without a call paren - callback fields etc.):
+    # if not pulled, the emitted body keeps an unresolvable ::ref and the compiler dies
+    for m in RX_BARE_REF.finditer(body):
         name = m.group(1)
         if name in BUILTINS or name in KEYWORDS: continue
         out.append((None, name))
@@ -245,6 +267,11 @@ def main():
         script, func = work.popleft()
         key = (script, func)
         if func in emitted: continue
+        if func in FORCE_STUBS:
+            emitted[func] = "teknostub"
+            bodies.append(("teknostub", func, FORCE_STUBS[func]))
+            continue
+
         body = extract_func(src_path(script), func)
         if body is None:
             # same-script-first failed: try the other scripts defining this name
@@ -264,9 +291,17 @@ def main():
         for ref_script, ref_name in scan_body(body, script):
             if ref_name in emitted: continue
             if ref_script is None:
+                if ref_name in FORCE_STUBS and ref_name not in emitted:
+                    emitted[ref_name] = "teknostub"
+                    bodies.append(("teknostub", ref_name, FORCE_STUBS[ref_name]))
+                    continue
+
                 cands = INDEX.get(ref_name)
                 if not cands:
                     if ref_name in STUBS and ref_name not in emitted:
+                        emitted[ref_name] = "teknostub"
+                        bodies.append(("teknostub", ref_name, FORCE_STUBS[ref_name]))
+                    elif ref_name in STUBS and ref_name not in emitted:
                         # engine methods absent from both the decompile and the builtin tables
                         # (setdamagestate / waittillmatch): emit the stub right here - the
                         # qualify pass below then binds every call site to it
@@ -297,11 +332,19 @@ def main():
             if start == 0 or body[start-1] == "\n":
                 return m.group(0)
             return prefix + m.group("nm") + "("
+        def repl_ref(m):
+            start = m.start()
+            if start == 0 or body[start-1] == "\n":
+                return m.group(0)
+            return prefix + m.group("nm")
         for name in emitted_names:
             rx_plain = re.compile(r"(?<!::)\b(?P<nm>%s)\s*\(" % re.escape(name))
             body = rx_plain.sub(repl, body)
             rx_qual = re.compile(r"(?:maps|common_scripts|scripts)\\+[a-zA-Z_\\]+::\b(?P<nm>%s)\s*\(" % re.escape(name))
             body = rx_qual.sub(repl, body)
+            # bare ::refs (function-pointer fields, e.g. specialdamagecallback = ::cb)
+            rx_ref = re.compile(r"::(?P<nm>%s)\b(?!\s*\()" % re.escape(name))
+            body = rx_ref.sub(repl_ref, body)
         return body
     bodies = [(s, f, qualify(b)) for (s, f, b) in bodies]
     out = ["// _bw_stock_local.gsc - LOCAL copies of stock script functions used by the iw5bw split.",

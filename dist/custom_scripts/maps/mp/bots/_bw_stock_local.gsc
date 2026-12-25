@@ -240,7 +240,7 @@ trigger_off( var_0, var_1 )
     if ( isdefined( var_0 ) && isdefined( var_1 ) )
     {
         var_2 = getentarray( var_0, var_1 );
-        maps\mp\bots\_bw_stock_local::array_thread( var_2, ::trigger_off_proc );
+        maps\mp\bots\_bw_stock_local::array_thread( var_2, maps\mp\bots\_bw_stock_local::trigger_off_proc );
     }
     else
         maps\mp\bots\_bw_stock_local::trigger_off_proc();
@@ -1492,6 +1492,15 @@ currentactivevehiclecount( var_0 )
     return var_1;
 }
 
+// --- maps/mp/_utility::decrementfauxvehiclecount ---
+decrementfauxvehiclecount()
+{
+    level.fauxvehiclecount--;
+
+    if ( level.fauxvehiclecount < 0 )
+        level.fauxvehiclecount = 0;
+}
+
 // --- maps/mp/_utility::freezecontrolswrapper ---
 freezecontrolswrapper( var_0 )
 {
@@ -1764,6 +1773,12 @@ incplayerstat( var_0, var_1 )
 {
     var_2 = self.stats["stats_" + var_0];
     var_2.value += var_1;
+}
+
+// --- maps/mp/_utility::incrementfauxvehiclecount ---
+incrementfauxvehiclecount()
+{
+    level.fauxvehiclecount++;
 }
 
 // --- maps/mp/_utility::inovertime ---
@@ -2237,6 +2252,30 @@ playsoundinspace( var_0, var_1 )
 privatematch()
 {
     return level.onlinegame && getdvarint( "xblive_privatematch" );
+}
+
+// --- maps/mp/_utility::queueremovefirst ---
+queueremovefirst( var_0 )
+{
+    var_1 = undefined;
+    var_2 = [];
+
+    foreach ( var_4 in level.queues[var_0] )
+    {
+        if ( !isdefined( var_4 ) )
+            continue;
+
+        if ( !isdefined( var_1 ) )
+        {
+            var_1 = var_4;
+            continue;
+        }
+
+        var_2[var_2.size] = var_4;
+    }
+
+    level.queues[var_0] = var_2;
+    return var_1;
 }
 
 // --- maps/mp/_utility::rankingenabled ---
@@ -3541,6 +3580,20 @@ iscamounlocked( var_0, var_1 )
     return 0;
 }
 
+// --- maps/mp/gametypes/_class::isperkupgraded ---
+isperkupgraded( var_0 )
+{
+    var_1 = tablelookup( "mp/perktable.csv", 1, var_0, 8 );
+
+    if ( var_1 == "" || var_1 == "specialty_null" )
+        return 0;
+
+    if ( !self isitemunlocked( var_1 ) )
+        return 0;
+
+    return 1;
+}
+
 // --- maps/mp/gametypes/_class::isvalidattachment ---
 isvalidattachment( var_0, var_1 )
 {
@@ -4288,6 +4341,74 @@ erasefinalkillcam()
     level.finalkillcam_timerecorded["none"] = undefined;
     level.finalkillcam_timegameended["none"] = undefined;
     level.finalkillcam_winner = undefined;
+}
+
+// --- maps/mp/gametypes/_damagefeedback::updatedamagefeedback ---
+updatedamagefeedback( var_0 )
+{
+    if ( !isplayer( self ) )
+        return;
+
+    var_1 = -12;
+    var_2 = -12;
+
+    if ( getdvarint( "camera_thirdPerson" ) )
+        var_3 = self getthirdpersoncrosshairoffset() * 240;
+    else
+        var_3 = getdvarfloat( "cg_crosshairVerticalOffset" ) * 240;
+
+    if ( level.splitscreen || self issplitscreenplayer() )
+        var_3 *= 0.5;
+
+    var_4 = 0;
+    var_5 = 1;
+
+    if ( var_0 == "hitBodyArmor" )
+    {
+        self.hud_damagefeedback setshader( "damage_feedback_j", 24, 48 );
+        self playlocalsound( "MP_hit_alert" );
+    }
+    else if ( var_0 == "hitLightArmor" )
+    {
+        self.hud_damagefeedback setshader( "damage_feedback_lightarmor", 24, 48 );
+        self playlocalsound( "MP_hit_alert" );
+    }
+    else if ( var_0 == "hitJuggernaut" )
+    {
+        self.hud_damagefeedback setshader( "damage_feedback_juggernaut", 24, 48 );
+        self playlocalsound( "MP_hit_alert" );
+    }
+    else if ( var_0 == "none" )
+        return;
+    else if ( var_0 == "scavenger" && !level.hardcoremode )
+    {
+        var_1 = -36;
+        var_2 = 32;
+        self.hud_damagefeedback setshader( "scavenger_pickup", 64, 32 );
+        var_4 = 2.5;
+    }
+    else
+    {
+        self.hud_damagefeedback setshader( "damage_feedback", 24, 48 );
+        self playlocalsound( "MP_hit_alert" );
+    }
+
+    self.hud_damagefeedback.alpha = var_5;
+
+    if ( var_4 != 0 )
+        self.hud_damagefeedback fadeovertime( var_4 );
+    else
+        self.hud_damagefeedback fadeovertime( 1 );
+
+    self.hud_damagefeedback.alpha = 0;
+
+    if ( self.hud_damagefeedback.x != var_1 )
+        self.hud_damagefeedback.x = var_1;
+
+    var_2 -= int( var_3 );
+
+    if ( self.hud_damagefeedback.y != var_2 )
+        self.hud_damagefeedback.y = var_2;
 }
 
 // --- maps/mp/gametypes/_gamelogic::checkforbestweapon ---
@@ -6962,6 +7083,31 @@ isdoingsplash()
     return 0;
 }
 
+// --- maps/mp/gametypes/_hud_message::killstreaksplashnotify ---
+killstreaksplashnotify( var_0, var_1, var_2 )
+{
+    self endon( "disconnect" );
+    waittillframeend;
+
+    if ( level.gameended )
+        return;
+
+    var_3 = spawnstruct();
+
+    if ( isdefined( var_2 ) )
+        var_3.name = var_0 + "_" + var_2;
+    else
+        var_3.name = var_0;
+
+    var_3.type = "killstreak";
+    var_3.optionalnumber = var_1;
+    var_3.sound = maps\mp\bots\_bw_stock_local::getkillstreaksound( var_0 );
+    var_3.leadersound = var_0;
+    var_3.leadersoundgroup = "killstreak_earned";
+    var_3.slot = 0;
+    thread maps\mp\bots\_bw_stock_local::actionnotify( var_3 );
+}
+
 // --- maps/mp/gametypes/_hud_message::notifymessage ---
 notifymessage( var_0 )
 {
@@ -8270,6 +8416,50 @@ domissioncallback( var_0, var_1 )
     }
 }
 
+// --- maps/mp/gametypes/_missions::genericchallenge ---
+genericchallenge( var_0, var_1 )
+{
+    switch ( var_0 )
+    {
+        case "hijacker_airdrop":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_smoothcriminal" );
+            break;
+        case "hijacker_airdrop_mega":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_poolshark" );
+            break;
+        case "wargasm":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_wargasm" );
+            break;
+        case "weapon_assault":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_surgical_assault" );
+            break;
+        case "weapon_smg":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_surgical_smg" );
+            break;
+        case "weapon_lmg":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_surgical_lmg" );
+            break;
+        case "weapon_sniper":
+            maps\mp\bots\_bw_stock_local::processchallenge( "ch_surgical_sniper" );
+            break;
+        case "shield_damage":
+            if ( !maps\mp\bots\_bw_stock_local::isjuggernaut() )
+                maps\mp\bots\_bw_stock_local::processchallenge( "ch_shield_damage", var_1 );
+
+            break;
+        case "shield_bullet_hits":
+            if ( !maps\mp\bots\_bw_stock_local::isjuggernaut() )
+                maps\mp\bots\_bw_stock_local::processchallenge( "ch_shield_bullet", var_1 );
+
+            break;
+        case "shield_explosive_hits":
+            if ( !maps\mp\bots\_bw_stock_local::isjuggernaut() )
+                maps\mp\bots\_bw_stock_local::processchallenge( "ch_shield_explosive", var_1 );
+
+            break;
+    }
+}
+
 // --- maps/mp/gametypes/_missions::getchallengefilter ---
 getchallengefilter( var_0 )
 {
@@ -8486,6 +8676,71 @@ usehardpoint( var_0 )
     var_1.player = self;
     var_1.hardpointtype = var_0;
     maps\mp\bots\_bw_stock_local::domissioncallback( "playerHardpoint", var_1 );
+}
+
+// --- maps/mp/gametypes/_missions::vehiclekilled ---
+vehiclekilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6 )
+{
+    var_7 = spawnstruct();
+    var_7.vehicle = var_1;
+    var_7.victim = var_0;
+    var_7.einflictor = var_2;
+    var_7.attacker = var_3;
+    var_7.idamage = var_4;
+    var_7.smeansofdeath = var_5;
+    var_7.sweapon = var_6;
+    var_7.time = gettime();
+
+    if ( isdefined( var_3 ) && isplayer( var_3 ) && ( !isdefined( var_0 ) || var_3 != var_0 ) && !maps\mp\bots\_bw_stock_local::iskillstreakweapon( var_6 ) )
+    {
+        var_3 maps\mp\bots\_bw_stock_local::giveadrenaline( "vehicleDestroyed" );
+
+        switch ( var_6 )
+        {
+            case "stinger_mp":
+                if ( isdefined( var_1.helitype ) && ( var_1.helitype == "flares" || var_1.helitype == "littlebird" || var_1.helitype == "helicopter" || var_1.helitype == "airdrop" ) )
+                    var_3 maps\mp\bots\_bw_stock_local::processchallenge( "pr_expert_stinger" );
+
+                var_3 maps\mp\bots\_bw_stock_local::processchallenge( "ch_marksman_stinger" );
+                var_3 maps\mp\bots\_bw_stock_local::processchallenge( "pr_marksman_stinger" );
+                break;
+            default:
+                var_8 = maps\mp\bots\_bw_stock_local::getbaseweaponname( var_6 );
+
+                if ( isdefined( level.challengeinfo["ch_marksman_" + var_8] ) )
+                    var_3 maps\mp\bots\_bw_stock_local::processchallenge( "ch_marksman_" + var_8 );
+
+                if ( isdefined( level.challengeinfo["pr_marksman_" + var_8] ) )
+                    var_3 maps\mp\bots\_bw_stock_local::processchallenge( "pr_marksman_" + var_8 );
+
+                break;
+        }
+
+        switch ( var_6 )
+        {
+            case "stinger_mp":
+            case "iw5_smaw_mp":
+            case "javelin_mp":
+                if ( var_3 isitemunlocked( "specialty_fasterlockon" ) && var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_fasterlockon" ) )
+                    var_3 maps\mp\bots\_bw_stock_local::processchallenge( "ch_fasterlockon" );
+
+                break;
+        }
+
+        if ( var_3 isitemunlocked( "specialty_blindeye" ) && var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_blindeye" ) )
+        {
+            var_9 = 1;
+
+            if ( isdefined( var_3.scramproxyperk ) && var_3.scramproxyperk )
+                var_9 = 0;
+
+            if ( isdefined( var_3.spawnperk ) && var_3.spawnperk )
+                var_9 = 0;
+
+            if ( var_9 )
+                var_3 maps\mp\bots\_bw_stock_local::processchallenge( "ch_blindeye_pro" );
+        }
+    }
 }
 
 // --- maps/mp/gametypes/_objpoints::createteamobjpoint ---
@@ -10217,6 +10472,36 @@ bombsquadvisibilityupdater( var_0, var_1 )
     }
 }
 
+// --- maps/mp/gametypes/_weapons::friendlyfirecheck ---
+friendlyfirecheck( var_0, var_1, var_2 )
+{
+    if ( !isdefined( var_0 ) )
+        return 1;
+
+    if ( !level.teambased )
+        return 1;
+
+    var_3 = var_1.team;
+    var_4 = level.friendlyfire;
+
+    if ( isdefined( var_2 ) )
+        var_4 = var_2;
+
+    if ( var_4 != 0 )
+        return 1;
+
+    if ( var_1 == var_0 )
+        return 1;
+
+    if ( !isdefined( var_3 ) )
+        return 1;
+
+    if ( var_3 != var_0.team )
+        return 1;
+
+    return 0;
+}
+
 // --- maps/mp/gametypes/_weapons::isaltmodeweapon ---
 isaltmodeweapon( var_0 )
 {
@@ -10493,6 +10778,80 @@ staticeffect( var_0 )
     wait(var_0);
     var_2 destroy();
     var_1 destroy();
+}
+
+// --- maps/mp/killstreaks/_airdrop::addcratetype ---
+addcratetype( var_0, var_1, var_2, var_3 )
+{
+    level.cratetypes[var_0][var_1] = var_2;
+    level.cratefuncs[var_0][var_1] = var_3;
+}
+
+// --- maps/mp/killstreaks/_airdrop::airdropdetonateonstuck ---
+airdropdetonateonstuck()
+{
+    self endon( "death" );
+    self waittill( "missile_stuck" );
+    self detonate();
+}
+
+// --- maps/mp/killstreaks/_airdrop::airdropmarkeractivate ---
+airdropmarkeractivate( var_0, var_1 )
+{
+    level endon( "game_ended" );
+    self notify( "airDropMarkerActivate" );
+    self endon( "airDropMarkerActivate" );
+    self waittill( "explode", var_2 );
+    var_3 = self.owner;
+
+    if ( !isdefined( var_3 ) )
+        return;
+
+    if ( var_3 maps\mp\bots\_bw_stock_local::isemped() )
+        return;
+
+    if ( var_3 maps\mp\bots\_bw_stock_local::isairdenied() )
+        return;
+
+    if ( issubstr( tolower( var_0 ), "escort_airdrop" ) && isdefined( level.chopper ) )
+        return;
+
+    wait 0.05;
+
+    if ( issubstr( tolower( var_0 ), "juggernaut" ) )
+        level maps\mp\bots\_bw_stock_local::doc130flyby( var_3, var_2, randomfloat( 360 ), var_0 );
+    else if ( issubstr( tolower( var_0 ), "escort_airdrop" ) )
+        var_3 maps\mp\bots\_bw_stock_local::finishsupportescortusage( var_1, var_2, randomfloat( 360 ), "escort_airdrop" );
+    else
+        level maps\mp\bots\_bw_stock_local::doflyby( var_3, var_2, randomfloat( 360 ), var_0 );
+}
+
+// --- maps/mp/killstreaks/_airdrop::beginairdropmarkertracking ---
+beginairdropmarkertracking()
+{
+    level endon( "game_ended" );
+    self notify( "beginAirDropMarkerTracking" );
+    self endon( "beginAirDropMarkerTracking" );
+    self endon( "death" );
+    self endon( "disconnect" );
+    maps\mp\bots\_bw_stock_local::waittill_any( "grenade_fire", "weapon_change" );
+    maps\mp\bots\_bw_stock_local::_enableusability();
+}
+
+// --- maps/mp/killstreaks/_airdrop::c130setup ---
+c130setup( var_0, var_1, var_2 )
+{
+    var_3 = vectortoangles( var_2 - var_1 );
+    var_4 = spawnplane( var_0, "script_model", var_1, "compass_objpoint_c130_friendly", "compass_objpoint_c130_enemy" );
+    var_4 setmodel( "vehicle_ac130_low_mp" );
+
+    if ( !isdefined( var_4 ) )
+        return;
+
+    var_4.owner = var_0;
+    var_4.team = var_0.team;
+    level.c130 = var_4;
+    return var_4;
 }
 
 // --- maps/mp/killstreaks/_airdrop::cratemodelplayerupdater ---
@@ -10847,12 +11206,387 @@ deleteuseent( var_0 )
     self delete();
 }
 
+// --- maps/mp/killstreaks/_airdrop::doc130flyby ---
+doc130flyby( var_0, var_1, var_2, var_3 )
+{
+    var_4 = 18000;
+    var_5 = 3000;
+    var_6 = vectortoyaw( var_1 - var_0.origin );
+    var_7 = ( 0, var_6, 0 );
+    var_8 = maps\mp\bots\_bw_stock_local::getflyheightoffset( var_1 );
+    var_9 = var_1 + anglestoforward( var_7 ) * ( -1 * var_4 );
+    var_9 = var_9 * ( 1.0, 1.0, 0.0 ) + ( 0, 0, var_8 );
+    var_10 = var_1 + anglestoforward( var_7 ) * var_4;
+    var_10 = var_10 * ( 1.0, 1.0, 0.0 ) + ( 0, 0, var_8 );
+    var_11 = length( var_9 - var_10 );
+    var_12 = var_11 / var_5;
+    var_13 = maps\mp\bots\_bw_stock_local::c130setup( var_0, var_9, var_10 );
+    var_13.veh_speed = var_5;
+    var_13.droptype = var_3;
+    var_13 playloopsound( "veh_ac130_dist_loop" );
+    var_13.angles = var_7;
+    var_14 = anglestoforward( var_7 );
+    var_13 moveto( var_10, var_12, 0, 0 );
+    var_15 = distance2d( var_13.origin, var_1 );
+    var_16 = 0;
+
+    for (;;)
+    {
+        var_17 = distance2d( var_13.origin, var_1 );
+
+        if ( var_17 < var_15 )
+            var_15 = var_17;
+        else if ( var_17 > var_15 )
+            break;
+
+        if ( var_17 < 320 )
+            break;
+        else if ( var_17 < 768 )
+        {
+            earthquake( 0.15, 1.5, var_1, 1500 );
+
+            if ( !var_16 )
+            {
+                var_13 playsound( "veh_ac130_sonic_boom" );
+                var_16 = 1;
+            }
+        }
+
+        wait 0.05;
+    }
+
+    wait 0.05;
+    var_18 = ( 0.25, 0.0, 0.0 );
+    var_19[0] = var_13 thread maps\mp\bots\_bw_stock_local::dropthecrate( var_1, var_3, var_8, 0, undefined, var_9, var_18 );
+    wait 0.05;
+    var_13 notify( "drop_crate" );
+    var_20 = var_1 + anglestoforward( var_7 ) * ( var_4 * 1.5 );
+    var_13 moveto( var_20, var_12 / 2, 0, 0 );
+    wait 6;
+    var_13 delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::doflyby ---
+doflyby( var_0, var_1, var_2, var_3, var_4, var_5 )
+{
+    if ( !isdefined( var_0 ) )
+        return;
+
+    var_6 = maps\mp\bots\_bw_stock_local::getflyheightoffset( var_1 );
+
+    if ( isdefined( var_4 ) )
+        var_6 += var_4;
+
+    foreach ( var_8 in level.littlebirds )
+    {
+        if ( isdefined( var_8.droptype ) )
+            var_6 += 128;
+    }
+
+    var_10 = var_1 * ( 1.0, 1.0, 0.0 ) + ( 0, 0, var_6 );
+    var_11 = maps\mp\bots\_bw_stock_local::getpathstart( var_10, var_2 );
+    var_12 = maps\mp\bots\_bw_stock_local::getpathend( var_10, var_2 );
+    var_10 += anglestoforward( ( 0, var_2, 0 ) ) * -50;
+    var_13 = maps\mp\bots\_bw_stock_local::helisetup( var_0, var_11, var_10 );
+    var_13 endon( "death" );
+
+    if ( !isdefined( var_5 ) )
+        var_5 = undefined;
+
+    var_13.droptype = var_3;
+    var_13 setvehgoalpos( var_10, 1 );
+    var_13 thread maps\mp\bots\_bw_stock_local::dropthecrate( var_1, var_3, var_6, 0, var_5, var_11 );
+    wait 2;
+    var_13 vehicle_setspeed( 75, 40 );
+    var_13 setyawspeed( 180, 180, 180, 0.3 );
+    var_13 waittill( "goal" );
+    wait 0.1;
+    var_13 notify( "drop_crate" );
+    var_13 setvehgoalpos( var_12, 1 );
+    var_13 vehicle_setspeed( 300, 75 );
+    var_13.leaving = 1;
+    var_13 waittill( "goal" );
+    var_13 notify( "leaving" );
+    var_13 notify( "delete" );
+    maps\mp\bots\_bw_stock_local::decrementfauxvehiclecount();
+    var_13 delete();
+}
+
 // --- maps/mp/killstreaks/_airdrop::dropcrateexistence ---
 dropcrateexistence()
 {
     level endon( "game_ended" );
     self waittill( "death" );
     level.numdropcrates--;
+}
+
+// --- maps/mp/killstreaks/_airdrop::dropthecrate ---
+dropthecrate( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8 )
+{
+    var_9 = [];
+    self.owner endon( "disconnect" );
+
+    if ( !isdefined( var_4 ) )
+    {
+        if ( isdefined( var_7 ) )
+        {
+            var_10 = undefined;
+            var_11 = undefined;
+
+            for ( var_12 = 0; var_12 < 100; var_12++ )
+            {
+                var_11 = maps\mp\bots\_bw_stock_local::getcratetypefordroptype( var_1 );
+                var_10 = 0;
+
+                for ( var_13 = 0; var_13 < var_7.size; var_13++ )
+                {
+                    if ( var_11 == var_7[var_13] )
+                    {
+                        var_10 = 1;
+                        break;
+                    }
+                }
+
+                if ( var_10 == 0 )
+                    break;
+            }
+
+            if ( var_10 == 1 )
+                var_11 = maps\mp\bots\_bw_stock_local::getcratetypefordroptype( var_1 );
+        }
+        else
+            var_11 = maps\mp\bots\_bw_stock_local::getcratetypefordroptype( var_1 );
+    }
+    else
+        var_11 = var_4;
+
+    if ( !isdefined( var_6 ) )
+        var_6 = ( randomint( 5 ), randomint( 5 ), randomint( 5 ) );
+
+    var_9 = maps\mp\bots\_bw_stock_local::createairdropcrate( self.owner, var_1, var_11, var_5 );
+
+    switch ( var_1 )
+    {
+        case "airdrop_juggernaut":
+        case "airdrop_juggernaut_recon":
+        case "airdrop_mega":
+        case "nuke_drop":
+            var_9 linkto( self, "tag_ground", ( 64.0, 32.0, -128.0 ), ( 0.0, 0.0, 0.0 ) );
+            break;
+        case "airdrop_escort":
+        case "airdrop_osprey_gunner":
+            var_9 linkto( self, var_8, ( 0.0, 0.0, 0.0 ), ( 0.0, 0.0, 0.0 ) );
+            break;
+        default:
+            var_9 linkto( self, "tag_ground", ( 32.0, 0.0, 5.0 ), ( 0.0, 0.0, 0.0 ) );
+            break;
+    }
+
+    var_9.angles = ( 0.0, 0.0, 0.0 );
+    var_9 show();
+    var_14 = self.veh_speed;
+    thread maps\mp\bots\_bw_stock_local::waitfordropcratemsg( var_9, var_6, var_1, var_11 );
+    return var_11;
+}
+
+// --- maps/mp/killstreaks/_airdrop::droptimeout ---
+droptimeout( var_0, var_1, var_2 )
+{
+    level endon( "game_ended" );
+    var_0 endon( "death" );
+
+    if ( var_0.droptype == "nuke_drop" )
+        return;
+
+    maps\mp\gametypes\_hostmigration::waitlongdurationwithhostmigrationpause( 90.0 );
+
+    while ( var_0.curprogress != 0 )
+        wait 1;
+
+    var_0 maps\mp\bots\_bw_stock_local::deletecrate();
+}
+
+// --- maps/mp/killstreaks/_airdrop::getcratetypefordroptype ---
+getcratetypefordroptype( var_0 )
+{
+    switch ( var_0 )
+    {
+        case "airdrop_sentry_minigun":
+            return "sentry";
+        case "airdrop_predator_missile":
+            return "predator_missile";
+        case "airdrop_juggernaut":
+            return "airdrop_juggernaut";
+        case "airdrop_juggernaut_def":
+            return "airdrop_juggernaut_def";
+        case "airdrop_juggernaut_gl":
+            return "airdrop_juggernaut_gl";
+        case "airdrop_juggernaut_recon":
+            return "airdrop_juggernaut_recon";
+        case "airdrop_trap":
+            return "airdrop_trap";
+        case "airdrop_trophy":
+            return "airdrop_trophy";
+        case "airdrop_remote_tank":
+            return "remote_tank";
+        case "airdrop_assault":
+        case "airdrop_mega":
+        case "airdrop_escort":
+        case "airdrop_support":
+        case "airdrop_grnd":
+        case "airdrop_grnd_mega":
+        default:
+            return maps\mp\bots\_bw_stock_local::getrandomcratetype( var_0 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::getflyheightoffset ---
+getflyheightoffset( var_0 )
+{
+    var_1 = 850;
+    var_2 = getent( "airstrikeheight", "targetname" );
+
+    if ( !isdefined( var_2 ) )
+    {
+        if ( isdefined( level.airstrikeheightscale ) )
+        {
+            if ( level.airstrikeheightscale > 2 )
+            {
+                var_1 = 1500;
+                return var_1 * level.airstrikeheightscale;
+            }
+
+            return var_1 * level.airstrikeheightscale + 256 + var_0[2];
+        }
+        else
+            return var_1 + var_0[2];
+    }
+    else
+        return var_2.origin[2];
+}
+
+// --- maps/mp/killstreaks/_airdrop::getpathend ---
+getpathend( var_0, var_1 )
+{
+    var_2 = 150;
+    var_3 = 15000;
+    var_4 = ( 0, var_1, 0 );
+    var_5 = var_0 + anglestoforward( var_4 + ( 0.0, 90.0, 0.0 ) ) * var_3;
+    var_5 += ( ( randomfloat( 2 ) - 1 ) * var_2, ( randomfloat( 2 ) - 1 ) * var_2, 0 );
+    return var_5;
+}
+
+// --- maps/mp/killstreaks/_airdrop::getpathstart ---
+getpathstart( var_0, var_1 )
+{
+    var_2 = 100;
+    var_3 = 15000;
+    var_4 = ( 0, var_1, 0 );
+    var_5 = var_0 + anglestoforward( var_4 ) * ( -1 * var_3 );
+    var_5 += ( ( randomfloat( 2 ) - 1 ) * var_2, ( randomfloat( 2 ) - 1 ) * var_2, 0 );
+    return var_5;
+}
+
+// --- maps/mp/killstreaks/_airdrop::getrandomcratetype ---
+getrandomcratetype( var_0 )
+{
+    var_1 = randomint( level.cratemaxval[var_0] );
+
+    if ( isdefined( self.owner ) && self.owner maps\mp\bots\_bw_stock_local::_hasperk( "specialty_luckycharm" ) )
+        var_2 = 1;
+    else
+        var_2 = 0;
+
+    var_3 = undefined;
+
+    foreach ( var_6, var_5 in level.cratetypes[var_0] )
+    {
+        if ( !var_5 )
+            continue;
+
+        var_3 = var_6;
+
+        if ( var_5 > var_1 )
+        {
+            if ( var_2 )
+            {
+                var_2 = 0;
+                continue;
+            }
+
+            break;
+        }
+    }
+
+    return var_3;
+}
+
+// --- maps/mp/killstreaks/_airdrop::heli_existence ---
+heli_existence()
+{
+    maps\mp\bots\_bw_stock_local::waittill_any( "crashing", "leaving" );
+    self notify( "helicopter_gone" );
+}
+
+// --- maps/mp/killstreaks/_airdrop::heli_handledamage ---
+heli_handledamage()
+{
+    self endon( "death" );
+    level endon( "game_ended" );
+
+    for (;;)
+    {
+        self waittill( "damage", var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 );
+
+        if ( isdefined( self.specialdamagecallback ) )
+            self [[ self.specialdamagecallback ]]( undefined, var_1, var_0, var_8, var_4, var_9, var_3, var_2, undefined, undefined, var_5, var_7 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::helidestroyed ---
+helidestroyed()
+{
+    self endon( "leaving" );
+    self endon( "helicopter_gone" );
+    self waittill( "death" );
+
+    if ( !isdefined( self ) )
+        return;
+
+    self vehicle_setspeed( 25, 5 );
+    thread maps\mp\bots\_bw_stock_local::lbspin( randomintrange( 180, 220 ) );
+    wait(randomfloatrange( 0.5, 1.5 ));
+    self notify( "drop_crate" );
+    maps\mp\bots\_bw_stock_local::lbexplode();
+}
+
+// --- maps/mp/killstreaks/_airdrop::helisetup ---
+helisetup( var_0, var_1, var_2 )
+{
+    var_3 = vectortoangles( var_2 - var_1 );
+    var_4 = spawnhelicopter( var_0, var_1, var_3, "littlebird_mp", "vehicle_little_bird_armed" );
+
+    if ( !isdefined( var_4 ) )
+        return;
+
+    var_4 maps\mp\bots\_bw_stock_local::addtolittlebirdlist();
+    var_4 thread maps\mp\bots\_bw_stock_local::removefromlittlebirdlistondeath();
+    var_4.health = 999999;
+    var_4.maxhealth = 500;
+    var_4.damagetaken = 0;
+    var_4 setcandamage( 1 );
+    var_4.owner = var_0;
+    var_4.team = var_0.team;
+    var_4.isairdrop = 1;
+    var_4 thread maps\mp\bots\_bw_stock_local::watchtimeout();
+    var_4 thread maps\mp\bots\_bw_stock_local::heli_existence();
+    var_4 thread maps\mp\bots\_bw_stock_local::helidestroyed();
+    var_4 thread maps\mp\bots\_bw_stock_local::heli_handledamage();
+    var_4 setmaxpitchroll( 45, 85 );
+    var_4 vehicle_setspeed( 250, 175 );
+    var_4.helitype = "airdrop";
+    var_4.specialdamagecallback = maps\mp\bots\_bw_stock_local::callback_vehicledamage;
+    return var_4;
 }
 
 // --- maps/mp/killstreaks/_airdrop::isairdropmarker ---
@@ -10871,6 +11605,31 @@ isairdropmarker( var_0 )
             return 1;
         default:
             return 0;
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::lbexplode ---
+lbexplode()
+{
+    var_0 = self.origin + ( 0.0, 0.0, 1.0 ) - self.origin;
+    playfx( level.chopper_fx["explode"]["death"]["cobra"], self.origin, var_0 );
+    self playsound( "cobra_helicopter_crash" );
+    self notify( "explode" );
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::lbspin ---
+lbspin( var_0 )
+{
+    self endon( "explode" );
+    playfxontag( level.chopper_fx["explode"]["medium"], self, "tail_rotor_jnt" );
+    playfxontag( level.chopper_fx["fire"]["trail"]["medium"], self, "tail_rotor_jnt" );
+    self setyawspeed( var_0, var_0, var_0 );
+
+    while ( isdefined( self ) )
+    {
+        self settargetyaw( self.angles[1] + var_0 * 0.9 );
+        wait 1;
     }
 }
 
@@ -10914,6 +11673,17 @@ personalusebar( var_0, var_1 )
 
     var_2 maps\mp\bots\_bw_stock_local::destroyelem();
     var_3 maps\mp\bots\_bw_stock_local::destroyelem();
+}
+
+// --- maps/mp/killstreaks/_airdrop::physicswaiter ---
+physicswaiter( var_0, var_1 )
+{
+    self waittill( "physics_finished" );
+    self thread [[ level.cratefuncs[var_0][var_1] ]]( var_0 );
+    level thread maps\mp\bots\_bw_stock_local::droptimeout( self, self.owner, var_1 );
+
+    if ( abs( self.origin[2] - level.lowspawn.origin[2] ) > 3000 )
+        maps\mp\bots\_bw_stock_local::deletecrate();
 }
 
 // --- maps/mp/killstreaks/_airdrop::setusablebyteam ---
@@ -11032,6 +11802,757 @@ validateopenconditions( var_0 )
     return 1;
 }
 
+// --- maps/mp/killstreaks/_airdrop::waitfordropcratemsg ---
+waitfordropcratemsg( var_0, var_1, var_2, var_3 )
+{
+    self waittill( "drop_crate" );
+    var_0 unlink();
+    var_0 physicslaunchserver( ( 0.0, 0.0, 0.0 ), var_1 );
+    var_0 thread maps\mp\bots\_bw_stock_local::physicswaiter( var_2, var_3 );
+
+    if ( isdefined( var_0.killcament ) )
+    {
+        var_0.killcament unlink();
+        var_4 = bullettrace( var_0.origin, var_0.origin + ( 0.0, 0.0, -10000.0 ), 0, var_0 );
+        var_5 = distance( var_0.origin, var_4["position"] );
+        var_6 = var_5 / 800;
+        var_0.killcament moveto( var_4["position"] + ( 0.0, 0.0, 300.0 ), var_6 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::watchairdropmarker ---
+watchairdropmarker( var_0, var_1, var_2 )
+{
+    level endon( "game_ended" );
+    self notify( "watchAirDropMarker" );
+    self endon( "watchAirDropMarker" );
+    self endon( "disconnect" );
+    self endon( "markerDetermined" );
+
+    for (;;)
+    {
+        self waittill( "grenade_fire", var_3, var_4 );
+
+        if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( var_4 ) )
+            continue;
+
+        self.threwairdropmarker = 1;
+        var_3 thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
+        var_3.owner = self;
+        var_3.weaponname = var_4;
+        var_3 thread maps\mp\bots\_bw_stock_local::airdropmarkeractivate( var_2 );
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::watchairdropmarkerusage ---
+watchairdropmarkerusage( var_0, var_1, var_2 )
+{
+    level endon( "game_ended" );
+    self notify( "watchAirDropMarkerUsage" );
+    self endon( "watchAirDropMarkerUsage" );
+    self endon( "disconnect" );
+    self endon( "markerDetermined" );
+
+    for (;;)
+    {
+        self waittill( "grenade_pullback", var_3 );
+
+        if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( var_3 ) )
+            continue;
+
+        maps\mp\bots\_bw_stock_local::_disableusability();
+        maps\mp\bots\_bw_stock_local::beginairdropmarkertracking();
+    }
+}
+
+// --- maps/mp/killstreaks/_airdrop::watchtimeout ---
+watchtimeout()
+{
+    level endon( "game_ended" );
+    self endon( "leaving" );
+    self endon( "helicopter_gone" );
+    self endon( "death" );
+    maps\mp\gametypes\_hostmigration::waitlongdurationwithhostmigrationpause( 25.0 );
+    self notify( "death" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshipflydefense ---
+airshipflydefense( var_0, var_1, var_2, var_3, var_4, var_5 )
+{
+    self notify( "airshipFlyDefense" );
+    self endon( "airshipFlyDefense" );
+    self endon( "helicopter_removed" );
+    self endon( "death" );
+    thread maps\mp\bots\_bw_stock_local::getbestheight( var_2 );
+    maps\mp\bots\_bw_stock_local::heli_fly_simple_path( var_1 );
+    self.pathgoal = var_2;
+    var_6 = self.angles;
+    self setyawspeed( 30, 30, 30, 0.3 );
+    var_7 = self.origin;
+    var_8 = self.angles[1];
+    var_9 = self.angles[0];
+    self.timeout = level.ospreysettings[self.ospreytype].timeout;
+    self setvehgoalpos( var_2, 1 );
+    var_10 = gettime();
+    self waittill( "goal" );
+    var_11 = ( gettime() - var_10 ) * 0.001;
+    self.timeout -= var_11;
+    thread maps\mp\bots\_bw_stock_local::airshippitchpropsup();
+    var_12 = var_2 * ( 1.0, 1.0, 0.0 );
+    var_12 += ( 0, 0, self.bestheight );
+    self vehicle_setspeed( 25, 10, 10 );
+    self setyawspeed( 20, 10, 10, 0.3 );
+    self setvehgoalpos( var_12, 1 );
+    var_10 = gettime();
+    self waittill( "goal" );
+    var_11 = ( gettime() - var_10 ) * 0.001;
+    self.timeout -= var_11;
+    self sethoverparams( 65, 50, 50 );
+    maps\mp\bots\_bw_stock_local::ospreydropcrateslowimpulse( 1, level.ospreysettings[self.ospreytype].tagdropcrates, var_12 );
+    thread maps\mp\bots\_bw_stock_local::killguysnearcrates( var_5 );
+    self waittill( "leaving" );
+    self notify( "osprey_leaving" );
+    thread maps\mp\bots\_bw_stock_local::airshippitchpropsdown();
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshipfx ---
+airshipfx()
+{
+    self endon( "death" );
+    wait 0.05;
+    playfxontag( level.chopper_fx["anim"]["blades_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+    wait 0.05;
+    playfxontag( level.chopper_fx["anim"]["hatch_left_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+    wait 0.05;
+    playfxontag( level.chopper_fx["anim"]["hatch_right_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    wait 0.05;
+    playfxontag( level.chopper_fx["light"]["belly"], self, "tag_light_belly" );
+    wait 0.05;
+    playfxontag( level.chopper_fx["light"]["tail"], self, "tag_light_tail" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshippitchhatchdown ---
+airshippitchhatchdown()
+{
+    self endon( "crashing" );
+    self endon( "death" );
+    stopfxontag( level.chopper_fx["anim"]["hatch_left_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+    playfxontag( level.chopper_fx["anim"]["hatch_left_anim_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+    stopfxontag( level.chopper_fx["anim"]["hatch_right_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    playfxontag( level.chopper_fx["anim"]["hatch_right_anim_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    wait 1.0;
+
+    if ( isdefined( self ) )
+    {
+        playfxontag( level.chopper_fx["anim"]["hatch_left_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+        playfxontag( level.chopper_fx["anim"]["hatch_right_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    }
+
+    self notify( "hatch_down" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshippitchhatchup ---
+airshippitchhatchup()
+{
+    self endon( "crashing" );
+    self endon( "death" );
+    stopfxontag( level.chopper_fx["anim"]["hatch_left_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+    playfxontag( level.chopper_fx["anim"]["hatch_left_anim_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+    stopfxontag( level.chopper_fx["anim"]["hatch_right_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    playfxontag( level.chopper_fx["anim"]["hatch_right_anim_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    wait 1.0;
+
+    if ( isdefined( self ) )
+    {
+        playfxontag( level.chopper_fx["anim"]["hatch_left_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchl );
+        playfxontag( level.chopper_fx["anim"]["hatch_right_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, level.ospreysettings[self.ospreytype].taghatchr );
+    }
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshippitchpropsdown ---
+airshippitchpropsdown()
+{
+    self endon( "crashing" );
+    self endon( "death" );
+    stopfxontag( level.chopper_fx["anim"]["blades_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+    playfxontag( level.chopper_fx["anim"]["blades_anim_down"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+    wait 1.0;
+
+    if ( isdefined( self ) )
+        playfxontag( level.chopper_fx["anim"]["blades_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::airshippitchpropsup ---
+airshippitchpropsup()
+{
+    self endon( "crashing" );
+    self endon( "death" );
+    stopfxontag( level.chopper_fx["anim"]["blades_static_down"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+    playfxontag( level.chopper_fx["anim"]["blades_anim_up"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+    wait 1.0;
+
+    if ( isdefined( self ) )
+        playfxontag( level.chopper_fx["anim"]["blades_static_up"][level.ospreysettings[self.ospreytype].modelbase], self, "TAG_BLADES_ATTACH" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::aishootplayer ---
+aishootplayer( var_0, var_1 )
+{
+    self notify( "aiShootPlayer" );
+    self endon( "aiShootPlayer" );
+    self endon( "helicopter_removed" );
+    self endon( "leaving" );
+    var_0 endon( "death" );
+    self setturrettargetent( var_0 );
+    self setlookatent( var_0 );
+    thread maps\mp\bots\_bw_stock_local::targetdeathwaiter( var_0 );
+    var_2 = 6;
+    var_3 = 2;
+
+    for (;;)
+    {
+        var_2--;
+        self fireweapon( "tag_flash", var_0 );
+        wait 0.15;
+
+        if ( var_2 <= 0 )
+        {
+            var_3--;
+            var_2 = 6;
+
+            if ( distancesquared( var_0.origin, var_1 ) > 500000 || var_3 <= 0 || !maps\mp\bots\_bw_stock_local::isreallyalive( var_0 ) )
+            {
+                self notify( "abandon_target" );
+                return;
+            }
+
+            wait 1;
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::createairship ---
+createairship( var_0, var_1, var_2, var_3, var_4, var_5 )
+{
+    var_6 = spawnhelicopter( var_0, var_2, var_3, level.ospreysettings[var_5].vehicle, level.ospreysettings[var_5].modelbase );
+
+    if ( !isdefined( var_6 ) )
+        return undefined;
+
+    var_6.ospreytype = var_5;
+    var_6.heli_type = level.ospreysettings[var_5].modelbase;
+    var_6.helitype = level.ospreysettings[var_5].helitype;
+    var_6.attractor = missile_createattractorent( var_6, level.heli_attract_strength , level.heli_attract_range );
+    var_6.lifeid = var_1;
+    var_6.team = var_0.pers["team"];
+    var_6.pers["team"] = var_0.pers["team"];
+    var_6.owner = var_0;
+    var_6.maxhealth = level.ospreysettings[var_5].maxhealth;
+    var_6.zoffset = ( 0.0, 0.0, 0.0 );
+    var_6.targeting_delay = level.heli_targeting_delay;
+    var_6.primarytarget = undefined;
+    var_6.secondarytarget = undefined;
+    var_6.attacker = undefined;
+    var_6.currentstate = "ok";
+    var_6.droptype = level.ospreysettings[var_5].droptype;
+    level.chopper = var_6;
+    var_6 maps\mp\bots\_bw_stock_local::addtohelilist();
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_flares_monitor();
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_leave_on_disconnect( var_0 );
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_leave_on_changeteams( var_0 );
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_leave_on_gameended( var_0 );
+    var_7 = level.ospreysettings[var_5].timeout;
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_leave_on_timeout( var_7 );
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_damage_monitor();
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_health();
+    var_6 thread maps\mp\bots\_bw_stock_local::heli_existance();
+    var_6 thread maps\mp\bots\_bw_stock_local::airshipfx();
+
+    if ( var_5 == "escort_airdrop" )
+    {
+        var_8 = var_6.origin + ( anglestoforward( var_6.angles ) * -200 + anglestoright( var_6.angles ) * -200 ) + ( 0.0, 0.0, 200.0 );
+        var_6.killcament = spawn( "script_model", var_8 );
+        var_6.killcament setscriptmoverkillcam( "explosive" );
+        var_6.killcament linkto( var_6, "tag_origin" );
+    }
+
+    return var_6;
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::finishsupportescortusage ---
+finishsupportescortusage( var_0, var_1, var_2, var_3 )
+{
+    self notify( "used" );
+    var_4 = ( 0, var_2, 0 );
+    var_5 = 12000;
+    var_6 = getent( "airstrikeheight", "targetname" );
+    var_7 = var_6.origin[2];
+    var_8 = level.heli_start_nodes[randomint( level.heli_start_nodes.size )];
+    var_9 = var_8.origin;
+    var_10 = ( var_1[0], var_1[1], var_7 );
+    var_11 = var_1 + anglestoforward( var_4 ) * var_5;
+    var_12 = vectortoangles( var_10 - var_9 );
+    var_13 = var_1;
+    var_1 = ( var_1[0], var_1[1], var_7 );
+    var_14 = maps\mp\bots\_bw_stock_local::createairship( self, var_0, var_9, var_12, var_1, var_3 );
+    var_9 = var_8;
+    maps\mp\bots\_bw_stock_local::usesupportescortairdrop( var_0, var_14, var_9, var_10, var_11, var_7, var_13 );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::getbestheight ---
+getbestheight( var_0 )
+{
+    self endon( "helicopter_removed" );
+    self endon( "heightReturned" );
+    var_1 = getent( "airstrikeheight", "targetname" );
+
+    if ( isdefined( var_1 ) )
+        var_2 = var_1.origin[2];
+    else if ( isdefined( level.airstrikeheightscale ) )
+        var_2 = 850 * level.airstrikeheightscale;
+    else
+        var_2 = 850;
+
+    self.bestheight = var_2;
+    var_3 = 200;
+    var_4 = 0;
+    var_5 = 0;
+
+    for ( var_6 = 0; var_6 < 125; var_6++ )
+    {
+        wait 0.05;
+        var_7 = var_6 % 8;
+        var_8 = var_6 * 3;
+
+        switch ( var_7 )
+        {
+            case 0:
+                var_4 = var_8;
+                var_5 = var_8;
+                break;
+            case 1:
+                var_4 = var_8 * -1;
+                var_5 = var_8 * -1;
+                break;
+            case 2:
+                var_4 = var_8 * -1;
+                var_5 = var_8;
+                break;
+            case 3:
+                var_4 = var_8;
+                var_5 = var_8 * -1;
+                break;
+            case 4:
+                var_4 = 0;
+                var_5 = var_8 * -1;
+                break;
+            case 5:
+                var_4 = var_8 * -1;
+                var_5 = 0;
+                break;
+            case 6:
+                var_4 = var_8;
+                var_5 = 0;
+                break;
+            case 7:
+                var_4 = 0;
+                var_5 = var_8;
+                break;
+            default:
+                break;
+        }
+
+        var_9 = bullettrace( var_0 + ( var_4, var_5, 1000 ), var_0 + ( var_4, var_5, -10000 ), 1, self );
+
+        if ( var_9["position"][2] > var_3 )
+            var_3 = var_9["position"][2];
+    }
+
+    self.bestheight = var_3 + 300;
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::killguysnearcrates ---
+killguysnearcrates( var_0 )
+{
+    self endon( "osprey_leaving" );
+    self endon( "helicopter_removed" );
+    self endon( "death" );
+    var_1 = var_0;
+
+    for (;;)
+    {
+        foreach ( var_3 in level.players )
+        {
+            wait 0.05;
+
+            if ( !isdefined( self ) )
+                return;
+
+            if ( !isdefined( var_3 ) )
+                continue;
+
+            if ( !maps\mp\bots\_bw_stock_local::isreallyalive( var_3 ) )
+                continue;
+
+            if ( level.teambased && var_3.team == self.team )
+                continue;
+
+            if ( isdefined( self.owner ) && var_3 == self.owner )
+                continue;
+
+            if ( var_3 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_blindeye" ) )
+                continue;
+
+            if ( distancesquared( var_1, var_3.origin ) > 500000 )
+                continue;
+
+            thread maps\mp\bots\_bw_stock_local::aishootplayer( var_3, var_1 );
+            maps\mp\bots\_bw_stock_local::waitforconfirmation();
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::ospreydropcrateslowimpulse ---
+ospreydropcrateslowimpulse( var_0, var_1, var_2 )
+{
+    thread maps\mp\bots\_bw_stock_local::airshippitchhatchdown();
+    self waittill( "hatch_down" );
+    var_3[0] = thread maps\mp\bots\_bw_stock_local::dropthecrate( undefined, self.droptype, undefined, 0, undefined, self.origin, ( randomint( 10 ), randomint( 10 ), randomint( 10 ) ), undefined, var_1 );
+    wait 0.05;
+    self notify( "drop_crate" );
+    wait(var_0);
+    var_3[1] = thread maps\mp\bots\_bw_stock_local::dropthecrate( undefined, self.droptype, undefined, 0, undefined, self.origin, ( randomint( 100 ), randomint( 100 ), randomint( 100 ) ), var_3, var_1 );
+    wait 0.05;
+    self notify( "drop_crate" );
+    wait(var_0);
+    var_3[2] = thread maps\mp\bots\_bw_stock_local::dropthecrate( undefined, self.droptype, undefined, 0, undefined, self.origin, ( randomint( 50 ), randomint( 50 ), randomint( 50 ) ), var_3, var_1 );
+    wait 0.05;
+    self notify( "drop_crate" );
+    wait(var_0);
+    var_3[3] = thread maps\mp\bots\_bw_stock_local::dropthecrate( undefined, self.droptype, undefined, 0, undefined, self.origin, ( randomintrange( -100, 0 ), randomintrange( -100, 0 ), randomintrange( -100, 0 ) ), var_3, var_1 );
+    wait 0.05;
+    self notify( "drop_crate" );
+    wait(var_0);
+    thread maps\mp\bots\_bw_stock_local::dropthecrate( undefined, self.droptype, undefined, 0, undefined, self.origin, ( randomintrange( -50, 0 ), randomintrange( -50, 0 ), randomintrange( -50, 0 ) ), var_3, var_1 );
+    wait 0.05;
+    self notify( "drop_crate" );
+    wait 1.0;
+    thread maps\mp\bots\_bw_stock_local::airshippitchhatchup();
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::targetdeathwaiter ---
+targetdeathwaiter( var_0 )
+{
+    self endon( "abandon_target" );
+    self endon( "leaving" );
+    self endon( "helicopter_removed" );
+    var_0 waittill( "death" );
+    self notify( "target_killed" );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::usesupportescortairdrop ---
+usesupportescortairdrop( var_0, var_1, var_2, var_3, var_4, var_5, var_6 )
+{
+    var_1 thread maps\mp\bots\_bw_stock_local::airshipflydefense( self, var_2, var_3, var_4, var_5, var_6 );
+}
+
+// --- maps/mp/killstreaks/_escortairdrop::waitforconfirmation ---
+waitforconfirmation()
+{
+    self endon( "helicopter_removed" );
+    self endon( "leaving" );
+    self endon( "target_killed" );
+    self endon( "abandon_target" );
+
+    for (;;)
+        wait 0.05;
+}
+
+// --- maps/mp/killstreaks/_helicopter::addrecentdamage ---
+addrecentdamage( var_0 )
+{
+    self endon( "death" );
+    self.recentdamageamount += var_0;
+    wait 4.0;
+    self.recentdamageamount -= var_0;
+}
+
+// --- maps/mp/killstreaks/_helicopter::addtohelilist ---
+addtohelilist()
+{
+    level.helis[self getentitynumber()] = self;
+}
+
+// --- maps/mp/killstreaks/_helicopter::addtolittlebirdlist ---
+addtolittlebirdlist()
+{
+    level.littlebirds[self getentitynumber()] = self;
+}
+
+// --- maps/mp/killstreaks/_helicopter::attack_primary ---
+attack_primary()
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+
+    for (;;)
+    {
+        wait 0.05;
+
+        if ( !isalive( self.primarytarget ) )
+            continue;
+
+        var_0 = self.primarytarget;
+        var_0.antithreat = 0;
+
+        if ( randomint( 5 ) < 3 )
+            var_1 = var_0.angles[1] + randomfloatrange( -30, 30 );
+        else
+            var_1 = randomint( 360 );
+
+        var_2 = 96;
+        var_3 = cos( var_1 ) * var_2;
+        var_4 = sin( var_1 ) * var_2;
+        self setturrettargetent( var_0, ( var_3, var_4, 40 ) );
+        maps\mp\bots\_bw_stock_local::waitontargetordeath( var_0, 3.0 );
+
+        if ( !isalive( var_0 ) || !self vehicle_canturrettargetpoint( var_0.origin + ( 0.0, 0.0, 40.0 ) ) )
+            continue;
+
+        var_5 = weaponfiretime( "cobra_20mm_mp" );
+        var_6 = 1;
+        var_7 = 0;
+        self playloopsound( "weap_cobra_20mm_fire_npc" );
+
+        for ( var_8 = 0; var_8 < level.heli_turretclipsize; var_8++ )
+        {
+            if ( self.empgrenaded )
+                break;
+
+            self setvehweapon( "cobra_20mm_mp" );
+            self fireweapon( "tag_flash" );
+
+            if ( var_8 < level.heli_turretclipsize - 1 )
+                wait(var_5);
+
+            if ( !isdefined( var_0 ) )
+                break;
+
+            if ( self vehicle_canturrettargetpoint( var_0.origin + ( 0.0, 0.0, 40.0 ), 1, self ) )
+            {
+                var_6 = max( var_6 - 0.05, 0 );
+                var_7 = 0;
+            }
+            else
+                var_7++;
+
+            if ( var_7 > 10 )
+                break;
+
+            var_9 = ( var_3 * var_6 + randomfloatrange( -6, 6 ), var_4 * var_6 + randomfloatrange( -6, 6 ), 40 + randomfloatrange( -6, 6 ) );
+            self setturrettargetent( var_0, var_9 );
+        }
+
+        self stoploopsound();
+
+        if ( isalive( var_0 ) )
+            var_0.antithreat += 100;
+
+        wait(randomfloatrange( 0.5, 2.0 ));
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::attack_secondary ---
+attack_secondary()
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+
+    for (;;)
+    {
+        if ( isdefined( self.secondarytarget ) )
+        {
+            self.secondarytarget.antithreat = undefined;
+            self.missiletarget = self.secondarytarget;
+            var_0 = 0;
+
+            while ( isdefined( self.missiletarget ) && isalive( self.missiletarget ) )
+            {
+                if ( maps\mp\bots\_bw_stock_local::missile_target_sight_check( self.missiletarget ) )
+                    thread maps\mp\bots\_bw_stock_local::missile_support( self.missiletarget, level.heli_missile_rof );
+                else
+                    break;
+
+                self waittill( "missile ready" );
+
+                if ( !isdefined( self.secondarytarget ) || isdefined( self.secondarytarget ) && self.missiletarget != self.secondarytarget )
+                    break;
+            }
+
+            if ( isdefined( self.missiletarget ) )
+                self.missiletarget.antithreat = undefined;
+        }
+
+        self waittill( "secondary acquired" );
+        maps\mp\bots\_bw_stock_local::check_owner();
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::attack_targets ---
+attack_targets()
+{
+    thread maps\mp\bots\_bw_stock_local::attack_primary();
+    thread maps\mp\bots\_bw_stock_local::attack_secondary();
+}
+
+// --- maps/mp/killstreaks/_helicopter::cantarget_turret ---
+cantarget_turret( var_0 )
+{
+    var_1 = 1;
+
+    if ( !isalive( var_0 ) || var_0.sessionstate != "playing" )
+        return 0;
+
+    if ( self.helitype == "remote_mortar" )
+    {
+        if ( var_0 sightconetrace( self.origin, self ) < 1 )
+            return 0;
+    }
+    else if ( self.helitype != "flares" )
+    {
+        if ( !self vehicle_canturrettargetpoint( var_0.origin + ( 0.0, 0.0, 40.0 ), 1, self ) )
+            return 0;
+    }
+
+    if ( distance( var_0.origin, self.origin ) > level.heli_visual_range )
+        return 0;
+
+    if ( level.teambased && var_0.pers["team"] == self.team )
+        return 0;
+
+    if ( var_0 == self.owner )
+        return 0;
+
+    if ( isdefined( var_0.spawntime ) && ( gettime() - var_0.spawntime ) / 1000 <= 5 )
+        return 0;
+
+    if ( var_0 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_blindeye" ) )
+        return 0;
+
+    var_2 = self.origin + ( 0.0, 0.0, -160.0 );
+    var_3 = anglestoforward( self.angles );
+    var_4 = var_2 + 144 * var_3;
+
+    if ( var_0 sightconetrace( var_4, self ) < level.heli_target_recognition )
+        return 0;
+
+    return var_1;
+}
+
+// --- maps/mp/killstreaks/_helicopter::check_owner ---
+check_owner()
+{
+    if ( !isdefined( self.owner ) || !isdefined( self.owner.pers["team"] ) || self.owner.pers["team"] != self.team )
+    {
+        thread maps\mp\bots\_bw_stock_local::heli_leave();
+        return 0;
+    }
+
+    return 1;
+}
+
+// --- maps/mp/killstreaks/_helicopter::debug_print3d_simple ---
+debug_print3d_simple( var_0, var_1, var_2, var_3 )
+{
+    if ( isdefined( level.heli_debug ) && level.heli_debug == 1.0 )
+    {
+        if ( isdefined( var_3 ) )
+            thread maps\mp\bots\_bw_stock_local::draw_text( var_0, ( 0.8, 0.8, 0.8 ), var_1, var_2, var_3 );
+        else
+            thread maps\mp\bots\_bw_stock_local::draw_text( var_0, ( 0.8, 0.8, 0.8 ), var_1, var_2, 0 );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::deleteaftertime ---
+deleteaftertime( var_0 )
+{
+    wait(var_0);
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_helicopter::deleteturretswhendone ---
+deleteturretswhendone()
+{
+    self waittill( "helicopter_done" );
+    self.mgturretright delete();
+    self.mgturretleft delete();
+}
+
+// --- maps/mp/killstreaks/_helicopter::deployflares ---
+deployflares()
+{
+    var_0 = spawn( "script_origin", self.origin + ( 0.0, 0.0, -256.0 ) );
+    var_0.angles = self.angles;
+    var_0 movegravity( ( 0.0, 0.0, -1.0 ), 5.0 );
+    var_0 thread maps\mp\bots\_bw_stock_local::deleteaftertime( 5.0 );
+    return var_0;
+}
+
+// --- maps/mp/killstreaks/_helicopter::draw_text ---
+draw_text( var_0, var_1, var_2, var_3, var_4 )
+{
+    if ( var_4 == 0 )
+    {
+        while ( isdefined( var_2 ) )
+            wait 0.05;
+    }
+    else
+    {
+        for ( var_5 = 0; var_5 < var_4; var_5++ )
+        {
+            if ( !isdefined( var_2 ) )
+                break;
+
+            wait 0.05;
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::endride ---
+endride( var_0 )
+{
+    self remotecamerasoundscapeoff();
+    self thermalvisionoff();
+    self thermalvisionfofoverlayoff();
+    self unlink();
+    self switchtoweapon( maps\mp\bots\_bw_stock_local::getlastweapon() );
+    maps\mp\bots\_bw_stock_local::clearusingremote();
+
+    if ( getdvarint( "camera_thirdPerson" ) )
+        maps\mp\bots\_bw_stock_local::setthirdpersondof( 1 );
+
+    self visionsetthermalforplayer( game["thermal_vision"], 0 );
+
+    if ( isdefined( var_0 ) )
+    {
+        var_1 = maps\mp\bots\_bw_stock_local::getkillstreakweapon( "helicopter_minigun" );
+        self takeweapon( var_1 );
+        var_0 vehicleturretcontroloff( self );
+    }
+
+    self notify( "heliPlayer_removed" );
+}
+
+// --- maps/mp/killstreaks/_helicopter::endrideonhelicopterdone ---
+endrideonhelicopterdone( var_0 )
+{
+    self endon( "disconnect" );
+    var_0 waittill( "helicopter_done" );
+    maps\mp\bots\_bw_stock_local::endride( var_0 );
+}
+
 // --- maps/mp/killstreaks/_helicopter::exceededmaxlittlebirds ---
 exceededmaxlittlebirds( var_0 )
 {
@@ -11039,6 +12560,1565 @@ exceededmaxlittlebirds( var_0 )
         return 1;
     else
         return 0;
+}
+
+// --- maps/mp/killstreaks/_helicopter::fire_missile ---
+fire_missile( var_0, var_1, var_2 )
+{
+    if ( !isdefined( var_1 ) )
+        var_1 = 1;
+
+    var_3 = undefined;
+    var_4 = undefined;
+    var_5 = "cobra_20mm_mp";
+    var_6 = [];
+
+    switch ( var_0 )
+    {
+        case "ffar":
+            var_3 = "harrier_FFAR_mp";
+            var_6[0] = "tag_store_r_2";
+            break;
+        default:
+            break;
+    }
+
+    var_4 = weaponfiretime( var_3 );
+    self setvehweapon( var_3 );
+    var_7 = -1;
+
+    for ( var_8 = 0; var_8 < var_1; var_8++ )
+    {
+        var_7++;
+
+        if ( var_7 >= var_6.size )
+            var_7 = 0;
+
+        self setvehweapon( "harrier_FFAR_mp" );
+
+        if ( isdefined( var_2 ) )
+        {
+            var_9 = self fireweapon( var_6[var_7], var_2 );
+            var_9 missile_setflightmodedirect();
+            var_9 missile_settargetent( var_2 );
+        }
+        else
+        {
+            var_9 = self fireweapon( var_6[var_7] );
+            var_9 missile_setflightmodedirect();
+            var_9 missile_settargetent( var_2 );
+        }
+
+        if ( var_8 < var_1 - 1 )
+            wait(var_4);
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::get_best_area_attack_node ---
+get_best_area_attack_node( var_0 )
+{
+    return maps\mp\bots\_bw_stock_local::updateareanodes( var_0 );
+}
+
+// --- maps/mp/killstreaks/_helicopter::getbestprimarytarget ---
+getbestprimarytarget( var_0 )
+{
+    foreach ( var_2 in var_0 )
+        maps\mp\bots\_bw_stock_local::update_player_threat( var_2 );
+
+    var_4 = 0;
+    var_5 = undefined;
+    var_6 = getentarray( "minimap_corner", "targetname" );
+
+    foreach ( var_2 in var_0 )
+    {
+        if ( var_6.size == 2 )
+        {
+            var_8 = var_6[0].origin;
+            var_9 = var_6[0].origin;
+
+            if ( var_6[1].origin[0] > var_9[0] )
+                var_9 = ( var_6[1].origin[0], var_9[1], var_9[2] );
+            else
+                var_8 = ( var_6[1].origin[0], var_8[1], var_8[2] );
+
+            if ( var_6[1].origin[1] > var_9[1] )
+                var_9 = ( var_9[0], var_6[1].origin[1], var_9[2] );
+            else
+                var_8 = ( var_8[0], var_6[1].origin[1], var_8[2] );
+
+            if ( var_2.origin[0] < var_8[0] || var_2.origin[0] > var_9[0] || var_2.origin[1] < var_8[1] || var_2.origin[1] > var_9[1] )
+                continue;
+        }
+
+        if ( var_2.threatlevel < var_4 )
+            continue;
+
+        var_4 = var_2.threatlevel;
+        var_5 = var_2;
+    }
+
+    return var_5;
+}
+
+// --- maps/mp/killstreaks/_helicopter::getoriginoffsets ---
+getoriginoffsets( var_0 )
+{
+    var_1 = self.origin;
+    var_2 = var_0.origin;
+    var_3 = 0;
+    var_4 = 40;
+    var_5 = ( 0.0, 0.0, -196.0 );
+
+    for ( var_6 = bullettrace( var_1 + var_5, var_2 + var_5, 0, self ); distancesquared( var_6["position"], var_2 + var_5 ) > 10 && var_3 < var_4; var_6 = bullettrace( var_1 + var_5, var_2 + var_5, 0, self ) )
+    {
+        if ( var_1[2] < var_2[2] )
+            var_1 += ( 0.0, 0.0, 128.0 );
+        else if ( var_1[2] > var_2[2] )
+            var_2 += ( 0.0, 0.0, 128.0 );
+        else
+        {
+            var_1 += ( 0.0, 0.0, 128.0 );
+            var_2 += ( 0.0, 0.0, 128.0 );
+        }
+
+        var_3++;
+    }
+
+    var_7 = [];
+    var_7["start"] = var_1;
+    var_7["end"] = var_2;
+    return var_7;
+}
+
+// --- maps/mp/killstreaks/_helicopter::handleincomingsam ---
+handleincomingsam( var_0 )
+{
+    level endon( "game_ended" );
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+    self endon( "helicopter_done" );
+
+    for (;;)
+    {
+        level waittill( "sam_fired", var_1, var_2, var_3 );
+
+        if ( !isdefined( var_3 ) || var_3 != self )
+            continue;
+
+        if ( isdefined( var_0 ) )
+        {
+            level thread [[ var_0 ]]( var_1, var_1.team, var_3, var_2 );
+            continue;
+        }
+
+        level thread maps\mp\bots\_bw_stock_local::watchsamproximity( var_1, var_1.team, var_3, var_2 );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::handleincomingstinger ---
+handleincomingstinger( var_0 )
+{
+    level endon( "game_ended" );
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+    self endon( "helicopter_done" );
+
+    for (;;)
+    {
+        level waittill( "stinger_fired", var_1, var_2, var_3 );
+
+        if ( !isdefined( var_3 ) || var_3 != self )
+            continue;
+
+        if ( isdefined( var_0 ) )
+        {
+            var_2 thread [[ var_0 ]]( var_1, var_1.team, var_3 );
+            continue;
+        }
+
+        var_2 thread maps\mp\bots\_bw_stock_local::watchstingerproximity( var_1, var_1.team, var_3 );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_crash ---
+heli_crash()
+{
+    self notify( "crashing" );
+    var_0 = level.heli_crash_nodes[randomint( level.heli_crash_nodes.size )];
+    thread maps\mp\bots\_bw_stock_local::heli_spin( 180 );
+    thread maps\mp\bots\_bw_stock_local::heli_secondary_explosions();
+    maps\mp\bots\_bw_stock_local::heli_fly_simple_path( var_0 );
+    thread maps\mp\bots\_bw_stock_local::heli_explode();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_damage_monitor ---
+heli_damage_monitor()
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+    self.health = 999999;
+    self.damagetaken = 0;
+    self.recentdamageamount = 0;
+
+    for (;;)
+    {
+        self waittill( "damage", var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9 );
+
+        if ( isdefined( var_1.class ) && var_1.class == "worldspawn" )
+            continue;
+        else if ( var_1 == self )
+            continue;
+
+        if ( !maps\mp\bots\_bw_stock_local::friendlyfirecheck( self.owner, var_1 ) )
+            continue;
+
+        self.attacker = var_1;
+        var_10 = var_0;
+
+        if ( isplayer( var_1 ) )
+        {
+            var_1 maps\mp\bots\_bw_stock_local::updatedamagefeedback( "" );
+
+            if ( var_4 == "MOD_RIFLE_BULLET" || var_4 == "MOD_PISTOL_BULLET" )
+            {
+                if ( self.helitype == "flares" )
+                    var_10 *= level.heli_armor_bulletdamage;
+
+                if ( var_1 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_armorpiercing" ) )
+                    var_10 += var_0 * level.armorpiercingmod;
+            }
+        }
+
+        if ( isdefined( var_1.owner ) && isplayer( var_1.owner ) )
+            var_1.owner maps\mp\bots\_bw_stock_local::updatedamagefeedback( "helicopter" );
+
+        if ( isdefined( var_9 ) )
+        {
+            switch ( var_9 )
+            {
+                case "ac130_105mm_mp":
+                case "ac130_40mm_mp":
+                case "remotemissile_projectile_mp":
+                case "remote_mortar_missile_mp":
+                case "stinger_mp":
+                case "javelin_mp":
+                    self.largeprojectiledamage = 1;
+                    var_10 = self.maxhealth + 1;
+                    break;
+                case "sam_projectile_mp":
+                    self.largeprojectiledamage = 1;
+
+                    switch ( self.helitype )
+                    {
+                        case "osprey":
+                        case "osprey_gunner":
+                        case "flares":
+                            var_10 = self.maxhealth * 0.07;
+                            break;
+                        case "littlebird":
+                        case "helicopter":
+                            var_10 = self.maxhealth * 0.09;
+                            break;
+                    }
+
+                    break;
+                case "emp_grenade_mp":
+                    var_10 = 0;
+                    thread maps\mp\bots\_bw_stock_local::heli_empgrenaded();
+                    break;
+                case "osprey_player_minigun_mp":
+                    self.largeprojectiledamage = 0;
+                    var_10 *= 2;
+                    break;
+            }
+        }
+
+        self.damagetaken += var_10;
+        thread maps\mp\bots\_bw_stock_local::addrecentdamage( var_10 );
+
+        if ( self.damagetaken >= self.maxhealth )
+        {
+            if ( level.teambased && self.team != var_1.team || !level.teambased )
+            {
+                var_11 = undefined;
+
+                if ( isdefined( var_1.owner ) && ( !isdefined( self.owner ) || var_1.owner != self.owner ) )
+                    var_11 = var_1.owner;
+                else if ( !isdefined( var_1.owner ) && var_1.classname == "script_vehicle" )
+                    return;
+                else if ( !isdefined( self.owner ) || var_1 != self.owner )
+                    var_11 = var_1;
+
+                if ( isdefined( var_11 ) )
+                {
+                    var_11 notify( "destroyed_helicopter" );
+
+                    switch ( self.helitype )
+                    {
+                        case "flares":
+                            var_11 thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"SPLASHES_DESTROYED_PAVELOW" );
+                            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "callout_destroyed_helicopter_flares", var_11 );
+                            var_12 = 400;
+                            break;
+                        case "minigun":
+                            var_11 thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"SPLASHES_DESTROYED_MINIGUNNER" );
+                            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "callout_destroyed_helicopter_minigun", var_11 );
+                            var_12 = 300;
+                            break;
+                        case "osprey":
+                        case "osprey_gunner":
+                            var_11 thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"SPLASHES_DESTROYED_OSPREY" );
+                            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "callout_destroyed_osprey", var_11 );
+                            var_12 = 300;
+                            break;
+                        case "littlebird":
+                            var_11 thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"SPLASHES_DESTROYED_LITTLE_BIRD" );
+                            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "callout_destroyed_little_bird", var_11 );
+                            var_12 = 200;
+                        default:
+                            var_11 thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"SPLASHES_DESTROYED_HELICOPTER" );
+                            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "callout_destroyed_helicopter", var_11 );
+                            var_12 = 200;
+                            break;
+                    }
+
+                    var_11 thread maps\mp\bots\_bw_stock_local::giverankxp( "kill", var_12, var_9, var_4 );
+                    thread maps\mp\bots\_bw_stock_local::vehiclekilled( self.owner, self, undefined, var_11, var_0, var_4, var_9 );
+                }
+            }
+        }
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_empgrenaded ---
+heli_empgrenaded()
+{
+    self notify( "heli_EMPGrenaded" );
+    self endon( "heli_EMPGrenaded" );
+    self endon( "death" );
+    self endon( "leaving" );
+    self endon( "crashing" );
+    self.owner endon( "disconnect" );
+    level endon( "game_ended" );
+    self.empgrenaded = 1;
+
+    if ( isdefined( self.mgturretleft ) )
+        self.mgturretleft notify( "stop_shooting" );
+
+    if ( isdefined( self.mgturretright ) )
+        self.mgturretright notify( "stop_shooting" );
+
+    wait 3.5;
+    self.empgrenaded = 0;
+
+    if ( isdefined( self.mgturretleft ) )
+        self.mgturretleft notify( "turretstatechange" );
+
+    if ( isdefined( self.mgturretright ) )
+        self.mgturretright notify( "turretstatechange" );
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_existance ---
+heli_existance()
+{
+    var_0 = self getentitynumber();
+    maps\mp\bots\_bw_stock_local::waittill_any( "death", "crashing", "leaving" );
+    maps\mp\bots\_bw_stock_local::removefromhelilist( var_0 );
+    self notify( "helicopter_done" );
+    self notify( "helicopter_removed" );
+    var_1 = undefined;
+    var_2 = maps\mp\bots\_bw_stock_local::queueremovefirst( "helicopter" );
+
+    if ( !isdefined( var_2 ) )
+        level.chopper = undefined;
+    else
+    {
+        var_1 = var_2.player;
+        var_3 = var_2.lifeid;
+        var_4 = var_2.streakname;
+        var_5 = var_2.helitype;
+        var_2 delete();
+
+        if ( isdefined( var_1 ) && ( var_1.sessionstate == "playing" || var_1.sessionstate == "dead" ) )
+        {
+            var_1 maps\mp\bots\_bw_stock_local::usedkillstreak( var_4, 1 );
+            var_1 maps\mp\bots\_bw_stock_local::starthelicopter( var_3, var_5 );
+            return;
+        }
+
+        level.chopper = undefined;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_explode ---
+heli_explode( var_0 )
+{
+    self notify( "death" );
+
+    if ( isdefined( var_0 ) && isdefined( level.chopper_fx["explode"]["air_death"][self.heli_type] ) )
+    {
+        var_1 = self gettagangles( "tag_deathfx" );
+        playfx( level.chopper_fx["explode"]["air_death"][self.heli_type], self gettagorigin( "tag_deathfx" ), anglestoforward( var_1 ), anglestoup( var_1 ) );
+    }
+    else
+    {
+        var_2 = self.origin;
+        var_3 = self.origin + ( 0.0, 0.0, 1.0 ) - self.origin;
+        playfx( level.chopper_fx["explode"]["death"][self.heli_type], var_2, var_3 );
+    }
+
+    self playsound( level.heli_sound[self.team]["crash"] );
+    wait 0.05;
+
+    if ( isdefined( self.killcament ) )
+        self.killcament delete();
+
+    maps\mp\bots\_bw_stock_local::decrementfauxvehiclecount();
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_flares_monitor ---
+heli_flares_monitor()
+{
+    switch ( self.helitype )
+    {
+        case "osprey_gunner":
+            self.numflares = 2;
+            break;
+        default:
+            self.numflares = 1;
+            break;
+    }
+
+    thread maps\mp\bots\_bw_stock_local::handleincomingsam();
+    thread maps\mp\bots\_bw_stock_local::handleincomingstinger();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_fly_loop_path ---
+heli_fly_loop_path( var_0 )
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+    self notify( "flying" );
+    self endon( "flying" );
+    maps\mp\bots\_bw_stock_local::heli_reset();
+    thread maps\mp\bots\_bw_stock_local::heli_loop_speed_control( var_0 );
+
+    for ( var_1 = var_0; isdefined( var_1.target ); var_1 = var_2 )
+    {
+        var_2 = getent( var_1.target, "targetname" );
+
+        if ( isdefined( var_1.script_airspeed ) && isdefined( var_1.script_accel ) )
+        {
+            self.desired_speed = var_1.script_airspeed;
+            self.desired_accel = var_1.script_accel;
+        }
+        else
+        {
+            self.desired_speed = 30 + randomint( 20 );
+            self.desired_accel = 15 + randomint( 15 );
+        }
+
+        if ( self.helitype == "flares" )
+        {
+            self.desired_speed *= 0.5;
+            self.desired_accel *= 0.5;
+        }
+
+        if ( isdefined( var_2.script_delay ) && isdefined( self.primarytarget ) && !maps\mp\bots\_bw_stock_local::heli_is_threatened() )
+        {
+            self setvehgoalpos( var_2.origin + self.zoffset, 1 );
+            self waittill( "near_goal" );
+            wait(var_2.script_delay);
+            continue;
+        }
+
+        self setvehgoalpos( var_2.origin + self.zoffset, 0 );
+        self waittill( "near_goal" );
+        self setgoalyaw( var_2.angles[1] );
+        self waittillmatch( "goal" );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_fly_simple_path ---
+heli_fly_simple_path( var_0 )
+{
+    self endon( "death" );
+    self endon( "leaving" );
+    self notify( "flying" );
+    self endon( "flying" );
+    maps\mp\bots\_bw_stock_local::heli_reset();
+
+    for ( var_1 = var_0; isdefined( var_1.target ); var_1 = var_2 )
+    {
+        var_2 = getent( var_1.target, "targetname" );
+
+        if ( isdefined( var_1.script_airspeed ) && isdefined( var_1.script_accel ) )
+        {
+            var_3 = var_1.script_airspeed;
+            var_4 = var_1.script_accel;
+        }
+        else
+        {
+            var_3 = 30 + randomint( 20 );
+            var_4 = 15 + randomint( 15 );
+        }
+
+        self vehicle_setspeed( var_3, var_4 );
+
+        if ( !isdefined( var_2.target ) )
+        {
+            self setvehgoalpos( var_2.origin + self.zoffset, 1 );
+            self waittill( "near_goal" );
+            continue;
+        }
+
+        self setvehgoalpos( var_2.origin + self.zoffset, 0 );
+        self waittill( "near_goal" );
+        self setgoalyaw( var_2.angles[1] );
+        self waittillmatch( "goal" );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_fly_well ---
+heli_fly_well( var_0 )
+{
+    self notify( "flying" );
+    self endon( "flying" );
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+
+    for (;;)
+    {
+        var_1 = maps\mp\bots\_bw_stock_local::get_best_area_attack_node( var_0 );
+        maps\mp\bots\_bw_stock_local::traveltonode( var_1 );
+
+        if ( isdefined( var_1.script_airspeed ) && isdefined( var_1.script_accel ) )
+        {
+            var_2 = var_1.script_airspeed;
+            var_3 = var_1.script_accel;
+        }
+        else
+        {
+            var_2 = 30 + randomint( 20 );
+            var_3 = 15 + randomint( 15 );
+        }
+
+        self vehicle_setspeed( var_2, var_3 );
+        self setvehgoalpos( var_1.origin + self.zoffset, 1 );
+        self setgoalyaw( var_1.angles[1] + level.heli_angle_offset );
+
+        if ( level.heli_forced_wait != 0 )
+        {
+            self waittill( "near_goal" );
+            wait(level.heli_forced_wait);
+            continue;
+        }
+
+        if ( !isdefined( var_1.script_delay ) )
+        {
+            self waittill( "near_goal" );
+            wait(5 + randomint( 5 ));
+            continue;
+        }
+
+        self waittillmatch( "goal" );
+        wait(var_1.script_delay);
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_health ---
+heli_health()
+{
+    self endon( "death" );
+    self endon( "leaving" );
+    self endon( "crashing" );
+    self.currentstate = "ok";
+    self.laststate = "ok";
+    self maps\mp\bots\_bw_stock_local::setdamagestate( 3 );
+    var_0 = 3;
+    self maps\mp\bots\_bw_stock_local::setdamagestate( var_0 );
+
+    for (;;)
+    {
+        if ( self.damagetaken >= self.maxhealth * 0.33 && var_0 == 3 )
+        {
+            var_0 = 2;
+            self maps\mp\bots\_bw_stock_local::setdamagestate( var_0 );
+            self.currentstate = "light smoke";
+            playfxontag( level.chopper_fx["damage"]["light_smoke"], self, "tag_engine_left" );
+        }
+        else if ( self.damagetaken >= self.maxhealth * 0.66 && var_0 == 2 )
+        {
+            var_0 = 1;
+            self maps\mp\bots\_bw_stock_local::setdamagestate( var_0 );
+            self.currentstate = "heavy smoke";
+            stopfxontag( level.chopper_fx["damage"]["light_smoke"], self, "tag_engine_left" );
+            playfxontag( level.chopper_fx["damage"]["heavy_smoke"], self, "tag_engine_left" );
+        }
+        else if ( self.damagetaken > self.maxhealth )
+        {
+            var_0 = 0;
+            self maps\mp\bots\_bw_stock_local::setdamagestate( var_0 );
+            stopfxontag( level.chopper_fx["damage"]["heavy_smoke"], self, "tag_engine_left" );
+
+            if ( isdefined( self.largeprojectiledamage ) && self.largeprojectiledamage )
+                thread maps\mp\bots\_bw_stock_local::heli_explode( 1 );
+            else
+            {
+                playfxontag( level.chopper_fx["damage"]["on_fire"], self, "tag_engine_left" );
+                thread maps\mp\bots\_bw_stock_local::heli_crash();
+            }
+        }
+
+        wait 0.05;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_is_threatened ---
+heli_is_threatened()
+{
+    if ( self.recentdamageamount > 50 )
+        return 1;
+
+    if ( self.currentstate == "heavy smoke" )
+        return 1;
+
+    return 0;
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave ---
+heli_leave( var_0 )
+{
+    self notify( "leaving" );
+
+    if ( isdefined( self.helitype ) && self.helitype == "osprey" && isdefined( self.pathgoal ) )
+    {
+        self setvehgoalpos( self.pathgoal, 1 );
+        maps\mp\bots\_bw_stock_local::waittill_any_timeout( 5, "goal" );
+    }
+
+    if ( !isdefined( var_0 ) )
+    {
+        var_1 = level.heli_leave_nodes[randomint( level.heli_leave_nodes.size )];
+        var_0 = var_1.origin;
+    }
+
+    var_2 = spawn( "script_origin", var_0 );
+
+    if ( isdefined( var_2 ) )
+    {
+        self setlookatent( var_2 );
+        var_2 thread maps\mp\bots\_bw_stock_local::wait_and_delete( 3.0 );
+    }
+
+    maps\mp\bots\_bw_stock_local::heli_reset();
+    self vehicle_setspeed( 100, 45 );
+    self setvehgoalpos( var_0, 1 );
+    self waittillmatch( "goal" );
+    self notify( "death" );
+    wait 0.05;
+
+    if ( isdefined( self.killcament ) )
+        self.killcament delete();
+
+    maps\mp\bots\_bw_stock_local::decrementfauxvehiclecount();
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave_on_changeteams ---
+heli_leave_on_changeteams( var_0 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    var_0 maps\mp\bots\_bw_stock_local::waittill_any( "joined_team", "joined_spectators" );
+    thread maps\mp\bots\_bw_stock_local::heli_leave();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave_on_disconnect ---
+heli_leave_on_disconnect( var_0 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    var_0 waittill( "disconnect" );
+    thread maps\mp\bots\_bw_stock_local::heli_leave();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave_on_gameended ---
+heli_leave_on_gameended( var_0 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    level waittill( "game_ended" );
+    thread maps\mp\bots\_bw_stock_local::heli_leave();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave_on_spawned ---
+heli_leave_on_spawned( var_0 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    var_0 waittill( "spawned" );
+    thread maps\mp\bots\_bw_stock_local::heli_leave();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_leave_on_timeout ---
+heli_leave_on_timeout( var_0 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    maps\mp\gametypes\_hostmigration::waitlongdurationwithhostmigrationpause( var_0 );
+    thread maps\mp\bots\_bw_stock_local::heli_leave();
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_loop_speed_control ---
+heli_loop_speed_control( var_0 )
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+
+    if ( isdefined( var_0.script_airspeed ) && isdefined( var_0.script_accel ) )
+    {
+        self.desired_speed = var_0.script_airspeed;
+        self.desired_accel = var_0.script_accel;
+    }
+    else
+    {
+        self.desired_speed = 30 + randomint( 20 );
+        self.desired_accel = 15 + randomint( 15 );
+    }
+
+    var_1 = 0;
+    var_2 = 0;
+
+    for (;;)
+    {
+        var_3 = self.desired_speed;
+        var_4 = self.desired_accel;
+
+        if ( self.helitype != "flares" && isdefined( self.primarytarget ) && !maps\mp\bots\_bw_stock_local::heli_is_threatened() )
+            var_3 *= 0.25;
+
+        if ( var_1 != var_3 || var_2 != var_4 )
+        {
+            self vehicle_setspeed( var_3, var_4 );
+            var_1 = var_3;
+            var_2 = var_4;
+        }
+
+        wait 0.05;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_reset ---
+heli_reset()
+{
+    self cleartargetyaw();
+    self cleargoalyaw();
+    self vehicle_setspeed( 60, 25 );
+    self setyawspeed( 75, 45, 45 );
+    self setmaxpitchroll( 30, 30 );
+    self setneargoalnotifydist( 256 );
+    self setturningability( 0.9 );
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_secondary_explosions ---
+heli_secondary_explosions()
+{
+    playfxontag( level.chopper_fx["explode"]["large"], self, "tag_engine_left" );
+    self playsound( level.heli_sound[self.team]["hitsecondary"] );
+    wait 3.0;
+
+    if ( !isdefined( self ) )
+        return;
+
+    playfxontag( level.chopper_fx["explode"]["large"], self, "tag_engine_left" );
+    self playsound( level.heli_sound[self.team]["hitsecondary"] );
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_spin ---
+heli_spin( var_0 )
+{
+    self endon( "death" );
+    self playsound( level.heli_sound[self.team]["hit"] );
+    thread maps\mp\bots\_bw_stock_local::spinsoundshortly();
+    self setyawspeed( var_0, var_0, var_0 );
+
+    while ( isdefined( self ) )
+    {
+        self settargetyaw( self.angles[1] + var_0 * 0.9 );
+        wait 1;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_targeting ---
+heli_targeting()
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+
+    for (;;)
+    {
+        var_0 = [];
+        self.primarytarget = undefined;
+        self.secondarytarget = undefined;
+        var_1 = level.players;
+
+        foreach ( var_3 in level.players )
+        {
+            if ( !maps\mp\bots\_bw_stock_local::cantarget_turret( var_3 ) )
+                continue;
+
+            var_0[var_0.size] = var_3;
+        }
+
+        if ( var_0.size )
+        {
+            for ( var_5 = maps\mp\bots\_bw_stock_local::getbestprimarytarget( var_0 ); !isdefined( var_5 ); var_5 = maps\mp\bots\_bw_stock_local::getbestprimarytarget( var_0 ) )
+                wait 0.05;
+
+            self.primarytarget = var_5;
+            self notify( "primary acquired" );
+        }
+
+        if ( isdefined( level.harriers ) )
+        {
+            foreach ( var_7 in level.harriers )
+            {
+                if ( !isdefined( var_7 ) )
+                    continue;
+
+                if ( level.teambased && var_7.team != self.team || !level.teambased && var_7.owner != self.owner )
+                {
+                    self notify( "secondary acquired" );
+                    self.secondarytarget = var_7;
+                }
+            }
+        }
+
+        wait 0.5;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::heli_think ---
+heli_think( var_0, var_1, var_2, var_3, var_4 )
+{
+    var_5 = var_2.origin;
+    var_6 = var_2.angles;
+
+    switch ( var_4 )
+    {
+        case "minigun":
+            var_7 = "cobra_minigun_mp";
+
+            if ( var_1.team == "allies" )
+                var_8 = "vehicle_apache_mp";
+            else
+                var_8 = "vehicle_mi-28_mp";
+
+            break;
+        case "flares":
+            var_7 = "pavelow_mp";
+
+            if ( var_1.team == "allies" )
+                var_8 = "vehicle_pavelow";
+            else
+                var_8 = "vehicle_pavelow_opfor";
+
+            break;
+        default:
+            var_7 = "cobra_mp";
+
+            if ( var_1.team == "allies" )
+                var_8 = "vehicle_cobra_helicopter_fly_low";
+            else
+                var_8 = "vehicle_mi24p_hind_mp";
+
+            break;
+    }
+
+    var_9 = maps\mp\bots\_bw_stock_local::spawn_helicopter( var_1, var_5, var_6, var_7, var_8 );
+
+    if ( !isdefined( var_9 ) )
+        return;
+
+    level.chopper = var_9;
+    var_9.helitype = var_4;
+    var_9.lifeid = var_0;
+    var_9.team = var_3;
+    var_9.pers["team"] = var_3;
+    var_9.owner = var_1;
+
+    if ( var_4 == "flares" )
+        var_9.maxhealth = level.heli_maxhealth * 2;
+    else
+        var_9.maxhealth = level.heli_maxhealth;
+
+    var_9.targeting_delay = level.heli_targeting_delay;
+    var_9.primarytarget = undefined;
+    var_9.secondarytarget = undefined;
+    var_9.attacker = undefined;
+    var_9.currentstate = "ok";
+    var_9.empgrenaded = 0;
+
+    if ( var_4 == "flares" || var_4 == "minigun" )
+        var_9 thread maps\mp\bots\_bw_stock_local::heli_flares_monitor();
+
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_disconnect( var_1 );
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_changeteams( var_1 );
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_gameended( var_1 );
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_damage_monitor();
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_health();
+    var_9 thread maps\mp\bots\_bw_stock_local::heli_existance();
+    var_9 endon( "helicopter_done" );
+    var_9 endon( "crashing" );
+    var_9 endon( "leaving" );
+    var_9 endon( "death" );
+
+    if ( var_4 == "minigun" )
+    {
+        var_1 thread maps\mp\bots\_bw_stock_local::heliride( var_0, var_9 );
+        var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_spawned( var_1 );
+    }
+
+    var_10 = getentarray( "heli_attack_area", "targetname" );
+    var_11 = level.heli_loop_nodes[randomint( level.heli_loop_nodes.size )];
+
+    switch ( var_4 )
+    {
+        case "minigun":
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_targeting();
+            var_9 maps\mp\bots\_bw_stock_local::heli_fly_simple_path( var_2 );
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_timeout( 40.0 );
+
+            if ( var_10.size )
+                var_9 thread maps\mp\bots\_bw_stock_local::heli_fly_well( var_10 );
+            else
+                var_9 thread maps\mp\bots\_bw_stock_local::heli_fly_loop_path( var_11 );
+
+            break;
+        case "flares":
+            var_9 thread maps\mp\bots\_bw_stock_local::makegunship();
+            thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "used_helicopter_flares", var_1 );
+            var_9 maps\mp\bots\_bw_stock_local::heli_fly_simple_path( var_2 );
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_timeout( 60.0 );
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_fly_loop_path( var_11 );
+            break;
+        default:
+            var_9 thread maps\mp\bots\_bw_stock_local::attack_targets();
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_targeting();
+            var_9 maps\mp\bots\_bw_stock_local::heli_fly_simple_path( var_2 );
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_leave_on_timeout( 60.0 );
+            var_9 thread maps\mp\bots\_bw_stock_local::heli_fly_loop_path( var_11 );
+            break;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::helidialog ---
+helidialog( var_0 )
+{
+    if ( gettime() - level.lasthelidialogtime < 6000 )
+        return;
+
+    level.lasthelidialogtime = gettime();
+    var_1 = randomint( level.helidialog[var_0].size );
+    var_2 = level.helidialog[var_0][var_1];
+    var_3 = maps\mp\bots\_bw_stock_local::getteamvoiceprefix( self.team ) + var_2;
+    self playlocalsound( var_3 );
+}
+
+// --- maps/mp/killstreaks/_helicopter::heliride ---
+heliride( var_0, var_1 )
+{
+    self endon( "disconnect" );
+    var_1 endon( "helicopter_done" );
+    thread maps\mp\bots\_bw_stock_local::teamplayercardsplash( "used_helicopter_minigun", self );
+    self visionsetthermalforplayer( "black_bw", 0 );
+    maps\mp\bots\_bw_stock_local::_giveweapon( "heli_remote_mp" );
+    self switchtoweapon( "heli_remote_mp" );
+    self visionsetthermalforplayer( game["thermal_vision"], 6 );
+    self thermalvisionon();
+    self thermalvisionfofoverlayon();
+    thread maps\mp\bots\_bw_stock_local::thermalvision( var_1 );
+
+    if ( getdvarint( "camera_thirdPerson" ) )
+        maps\mp\bots\_bw_stock_local::setthirdpersondof( 0 );
+
+    var_1 vehicleturretcontrolon( self );
+    self playerlinkweaponviewtodelta( var_1, "tag_player", 1.0, 180, 180, 0, 180, 1 );
+    var_1.gunner = self;
+    self.heliridelifeid = var_0;
+    thread maps\mp\bots\_bw_stock_local::endrideonhelicopterdone( var_1 );
+    thread maps\mp\bots\_bw_stock_local::weaponlockthink( var_1 );
+
+    for (;;)
+    {
+        var_1 waittill( "turret_fire" );
+        var_1 fireweapon();
+        earthquake( 0.2, 1, var_1.origin, 1000 );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::makegunship ---
+makegunship()
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    wait 0.5;
+    var_0 = spawnturret( "misc_turret", self.origin, "pavelow_minigun_mp" );
+    var_0.lifeid = self.lifeid;
+    var_0 linkto( self, "tag_gunner_left", ( 0.0, 0.0, 0.0 ), ( 0.0, 0.0, 0.0 ) );
+    var_0 setmodel( "weapon_minigun" );
+    var_0.owner = self.owner;
+    var_0.team = self.team;
+    var_0 maketurretinoperable();
+    var_0.pers["team"] = self.team;
+    var_0.killcament = self;
+    self.mgturretleft = var_0;
+    self.mgturretleft setdefaultdroppitch( 0 );
+    var_0 = spawnturret( "misc_turret", self.origin, "pavelow_minigun_mp" );
+    var_0.lifeid = self.lifeid;
+    var_0 linkto( self, "tag_gunner_right", ( 0.0, 0.0, 0.0 ), ( 0.0, 0.0, 0.0 ) );
+    var_0 setmodel( "weapon_minigun" );
+    var_0.owner = self.owner;
+    var_0.team = self.team;
+    var_0 maketurretinoperable();
+    var_0.pers["team"] = self.team;
+    var_0.killcament = self;
+    self.mgturretright = var_0;
+    self.mgturretright setdefaultdroppitch( 0 );
+
+    if ( level.teambased )
+    {
+        self.mgturretleft setturretteam( self.team );
+        self.mgturretright setturretteam( self.team );
+    }
+
+    self.mgturretleft setmode( "auto_nonai" );
+    self.mgturretright setmode( "auto_nonai" );
+    self.mgturretleft setsentryowner( self.owner );
+    self.mgturretright setsentryowner( self.owner );
+    self.mgturretleft setturretminimapvisible( 0 );
+    self.mgturretright setturretminimapvisible( 0 );
+    self.mgturretleft.chopper = self;
+    self.mgturretright.chopper = self;
+    self.mgturretleft thread maps\mp\bots\_bw_stock_local::sentry_attacktargets();
+    self.mgturretright thread maps\mp\bots\_bw_stock_local::sentry_attacktargets();
+    thread maps\mp\bots\_bw_stock_local::deleteturretswhendone();
+}
+
+// --- maps/mp/killstreaks/_helicopter::missile_support ---
+missile_support( var_0, var_1 )
+{
+    self endon( "death" );
+    self endon( "crashing" );
+    self endon( "leaving" );
+
+    if ( isdefined( var_0 ) )
+    {
+        if ( level.teambased )
+        {
+            if ( isdefined( var_0.owner ) && var_0.team != self.team )
+            {
+                maps\mp\bots\_bw_stock_local::fire_missile( "ffar", 1, var_0 );
+                self notify( "missile fired" );
+            }
+        }
+        else if ( isdefined( var_0.owner ) && var_0.owner != self.owner )
+        {
+            maps\mp\bots\_bw_stock_local::fire_missile( "ffar", 1, var_0 );
+            self notify( "missile fired" );
+        }
+    }
+
+    wait(var_1);
+    self notify( "missile ready" );
+    return;
+}
+
+// --- maps/mp/killstreaks/_helicopter::missile_target_sight_check ---
+missile_target_sight_check( var_0 )
+{
+    var_1 = vectornormalize( var_0.origin - self.origin );
+    var_2 = anglestoforward( self.angles );
+    var_3 = vectornormalize( var_2 );
+    var_4 = vectordot( var_1, var_3 );
+
+    if ( var_4 >= level.heli_missile_target_cone )
+    {
+        maps\mp\bots\_bw_stock_local::debug_print3d_simple( "Missile sight: " + var_4, self, ( 0.0, 0.0, -40.0 ), 40 );
+        return 1;
+    }
+
+    return 0;
+}
+
+// --- maps/mp/killstreaks/_helicopter::pavelowmadeselectionvo ---
+pavelowmadeselectionvo()
+{
+    self endon( "death" );
+    self endon( "disconnect" );
+    self playlocalsound( game["voice"][self.team] + "KS_hqr_pavelow" );
+    wait 3.5;
+    self playlocalsound( game["voice"][self.team] + "KS_pvl_inbound" );
+}
+
+// --- maps/mp/killstreaks/_helicopter::playflarefx ---
+playflarefx()
+{
+    for ( var_0 = 0; var_0 < 10; var_0++ )
+    {
+        if ( !isdefined( self ) )
+            return;
+
+        playfxontag( level._effect["ac130_flare"], self, "TAG_FLARE" );
+        wait 0.15;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::removefromhelilist ---
+removefromhelilist( var_0 )
+{
+    level.helis[var_0] = undefined;
+}
+
+// --- maps/mp/killstreaks/_helicopter::removefromlittlebirdlistondeath ---
+removefromlittlebirdlistondeath()
+{
+    var_0 = self getentitynumber();
+    self waittill( "death" );
+    level.littlebirds[var_0] = undefined;
+}
+
+// --- maps/mp/killstreaks/_helicopter::sentry_attacktargets ---
+sentry_attacktargets()
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    level endon( "game_ended" );
+
+    for (;;)
+    {
+        self waittill( "turretstatechange" );
+
+        if ( self isfiringturret() && !self.chopper.empgrenaded )
+        {
+            thread maps\mp\bots\_bw_stock_local::sentry_burstfirestart();
+            continue;
+        }
+
+        thread maps\mp\bots\_bw_stock_local::sentry_burstfirestop();
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::sentry_burstfirestart ---
+sentry_burstfirestart()
+{
+    self endon( "death" );
+    self endon( "stop_shooting" );
+    self endon( "leaving" );
+    level endon( "game_ended" );
+    var_0 = 0.1;
+    var_1 = 40;
+    var_2 = 80;
+    var_3 = 1.0;
+    var_4 = 2.0;
+
+    for (;;)
+    {
+        var_5 = randomintrange( var_1, var_2 + 1 );
+
+        for ( var_6 = 0; var_6 < var_5; var_6++ )
+        {
+            var_7 = self getturrettarget( 0 );
+
+            if ( isdefined( var_7 ) && ( !isdefined( var_7.spawntime ) || ( gettime() - var_7.spawntime ) / 1000 > 5 ) )
+                self shootturret();
+
+            wait(var_0);
+        }
+
+        wait(randomfloatrange( var_3, var_4 ));
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::sentry_burstfirestop ---
+sentry_burstfirestop()
+{
+    self notify( "stop_shooting" );
+}
+
+// --- maps/mp/killstreaks/_helicopter::spawn_helicopter ---
+spawn_helicopter( var_0, var_1, var_2, var_3, var_4 )
+{
+    var_5 = spawnhelicopter( var_0, var_1, var_2, var_3, var_4 );
+
+    if ( !isdefined( var_5 ) )
+        return undefined;
+
+    var_5.heli_type = level.heli_types[var_4];
+    var_5 thread [[ level.lightfxfunc[var_5.heli_type] ]]();
+    var_5 maps\mp\bots\_bw_stock_local::addtohelilist();
+    var_5.zoffset = ( 0, 0, var_5 gettagorigin( "tag_origin" )[2] - var_5 gettagorigin( "tag_ground" )[2] );
+    var_5.attractor = missile_createattractorent( var_5, level.heli_attract_strength , level.heli_attract_range );
+    return var_5;
+}
+
+// --- maps/mp/killstreaks/_helicopter::spinsoundshortly ---
+spinsoundshortly()
+{
+    self endon( "death" );
+    wait 0.25;
+    self stoploopsound();
+    wait 0.05;
+    self playloopsound( level.heli_sound[self.team]["spinloop"] );
+    wait 0.05;
+    self playloopsound( level.heli_sound[self.team]["spinstart"] );
+}
+
+// --- maps/mp/killstreaks/_helicopter::starthelicopter ---
+starthelicopter( var_0, var_1 )
+{
+    maps\mp\bots\_bw_stock_local::incrementfauxvehiclecount();
+
+    if ( !isdefined( var_1 ) )
+        var_1 = "";
+
+    switch ( var_1 )
+    {
+        case "flares":
+            thread maps\mp\bots\_bw_stock_local::pavelowmadeselectionvo();
+            var_2 = "helicopter_flares";
+            break;
+        case "minigun":
+            var_2 = "helicopter_minigun";
+            break;
+        default:
+            var_2 = "helicopter";
+            break;
+    }
+
+    var_3 = self.pers["team"];
+    var_4 = level.heli_start_nodes[randomint( level.heli_start_nodes.size )];
+    maps\mp\bots\_bw_stock_local::logkillstreakevent( var_2, self.origin );
+    thread maps\mp\bots\_bw_stock_local::heli_think( var_0, self, var_4, self.pers["team"], var_1 );
+}
+
+// --- maps/mp/killstreaks/_helicopter::thermalvision ---
+thermalvision( var_0 )
+{
+    var_0 endon( "helicopter_done" );
+
+    if ( maps\mp\bots\_bw_stock_local::getintproperty( "ac130_thermal_enabled", 1 ) == 0 )
+        return;
+
+    var_1 = 0;
+    self visionsetthermalforplayer( level.ac130.enhanced_vision, 1 );
+    self.lastvisionsetthermal = level.ac130.enhanced_vision;
+    self thermalvisionoff();
+    self notifyonplayercommand( "switch thermal", "+usereload" );
+    self notifyonplayercommand( "switch thermal", "+activate" );
+
+    for (;;)
+    {
+        self waittill( "switch thermal" );
+
+        if ( !var_1 )
+        {
+            self visionsetthermalforplayer( level.ac130.thermal_vision, 0.62 );
+            self.lastvisionsetthermal = level.ac130.thermal_vision;
+            self thermalvisionon();
+        }
+        else
+        {
+            self visionsetthermalforplayer( level.ac130.enhanced_vision, 0.51 );
+            self.lastvisionsetthermal = level.ac130.enhanced_vision;
+            self thermalvisionoff();
+        }
+
+        var_1 = !var_1;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::traveltonode ---
+traveltonode( var_0 )
+{
+    var_1 = maps\mp\bots\_bw_stock_local::getoriginoffsets( var_0 );
+
+    if ( var_1["start"] != self.origin )
+    {
+        if ( isdefined( var_0.script_airspeed ) && isdefined( var_0.script_accel ) )
+        {
+            var_2 = var_0.script_airspeed;
+            var_3 = var_0.script_accel;
+        }
+        else
+        {
+            var_2 = 30 + randomint( 20 );
+            var_3 = 15 + randomint( 15 );
+        }
+
+        self vehicle_setspeed( var_2, var_3 );
+        self setvehgoalpos( var_1["start"] + ( 0.0, 0.0, 30.0 ), 0 );
+        self setgoalyaw( var_0.angles[1] + level.heli_angle_offset );
+        self waittill( "goal" );
+    }
+
+    if ( var_1["end"] != var_0.origin )
+    {
+        if ( isdefined( var_0.script_airspeed ) && isdefined( var_0.script_accel ) )
+        {
+            var_2 = var_0.script_airspeed;
+            var_3 = var_0.script_accel;
+        }
+        else
+        {
+            var_2 = 30 + randomint( 20 );
+            var_3 = 15 + randomint( 15 );
+        }
+
+        self vehicle_setspeed( var_2, var_3 );
+        self setvehgoalpos( var_1["end"] + ( 0.0, 0.0, 30.0 ), 0 );
+        self setgoalyaw( var_0.angles[1] + level.heli_angle_offset );
+        self waittill( "goal" );
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::update_player_threat ---
+update_player_threat( var_0 )
+{
+    var_0.threatlevel = 0;
+    var_1 = distance( var_0.origin, self.origin );
+    var_0.threatlevel += ( level.heli_visual_range - var_1 ) / level.heli_visual_range * 100;
+
+    if ( isdefined( self.attacker ) && var_0 == self.attacker )
+        var_0.threatlevel += 100;
+
+    var_0.threatlevel += var_0.score * 4;
+
+    if ( isdefined( var_0.antithreat ) )
+        var_0.threatlevel -= var_0.antithreat;
+
+    if ( var_0.threatlevel <= 0 )
+        var_0.threatlevel = 1;
+}
+
+// --- maps/mp/killstreaks/_helicopter::updateareanodes ---
+updateareanodes( var_0 )
+{
+    var_1 = [];
+
+    foreach ( var_3 in var_0 )
+    {
+        var_3.validplayers = [];
+        var_3.nodescore = 0;
+    }
+
+    foreach ( var_6 in level.players )
+    {
+        if ( !isalive( var_6 ) )
+            continue;
+
+        if ( var_6.team == self.team )
+            continue;
+
+        foreach ( var_3 in var_0 )
+        {
+            if ( distancesquared( var_6.origin, var_3.origin ) > 1048576 )
+                continue;
+
+            var_3.validplayers[var_3.validplayers.size] = var_6;
+        }
+    }
+
+    var_10 = var_0[0];
+
+    foreach ( var_3 in var_0 )
+    {
+        var_12 = getent( var_3.target, "targetname" );
+
+        foreach ( var_6 in var_3.validplayers )
+        {
+            var_3.nodescore += 1;
+
+            if ( bullettracepassed( var_6.origin + ( 0.0, 0.0, 32.0 ), var_12.origin, 0, var_6 ) )
+                var_3.nodescore += 3;
+        }
+
+        if ( var_3.nodescore > var_10.nodescore )
+            var_10 = var_3;
+    }
+
+    return getent( var_10.target, "targetname" );
+}
+
+// --- maps/mp/killstreaks/_helicopter::wait_and_delete ---
+wait_and_delete( var_0 )
+{
+    self endon( "death" );
+    level endon( "game_ended" );
+    wait(var_0);
+    self delete();
+}
+
+// --- maps/mp/killstreaks/_helicopter::waitontargetordeath ---
+waitontargetordeath( var_0, var_1 )
+{
+    self endon( "death" );
+    self endon( "helicopter_done" );
+    var_0 endon( "death" );
+    var_0 endon( "disconnect" );
+    maps\mp\bots\_bw_stock_local::waittill_notify_or_timeout( "turret_on_target", var_1 );
+}
+
+// --- maps/mp/killstreaks/_helicopter::watchsamproximity ---
+watchsamproximity( var_0, var_1, var_2, var_3 )
+{
+    level endon( "game_ended" );
+    var_2 endon( "death" );
+
+    for (;;)
+    {
+        var_4 = var_2 getpointinbounds( 0, 0, 0 );
+        var_5 = [];
+
+        for ( var_6 = 0; var_6 < var_3.size; var_6++ )
+        {
+            if ( isdefined( var_3[var_6] ) )
+                var_5[var_6] = distance( var_3[var_6].origin, var_4 );
+        }
+
+        for ( var_6 = 0; var_6 < var_5.size; var_6++ )
+        {
+            if ( isdefined( var_5[var_6] ) )
+            {
+                if ( var_5[var_6] < 4000 && var_2.numflares > 0 )
+                {
+                    var_2.numflares--;
+                    var_2 thread maps\mp\bots\_bw_stock_local::playflarefx();
+                    var_7 = var_2 maps\mp\bots\_bw_stock_local::deployflares();
+
+                    for ( var_8 = 0; var_8 < var_3.size; var_8++ )
+                    {
+                        if ( isdefined( var_3[var_8] ) )
+                            var_3[var_8] missile_settargetent( var_7 );
+                    }
+
+                    return;
+                }
+            }
+        }
+
+        wait 0.05;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::watchstingerproximity ---
+watchstingerproximity( var_0, var_1, var_2 )
+{
+    self endon( "death" );
+
+    for (;;)
+    {
+        if ( !isdefined( var_2 ) )
+            break;
+
+        var_3 = var_2 getpointinbounds( 0, 0, 0 );
+        var_4 = distance( self.origin, var_3 );
+
+        if ( var_4 < 4000 && var_2.numflares > 0 )
+        {
+            var_2.numflares--;
+            var_2 thread maps\mp\bots\_bw_stock_local::playflarefx();
+            var_5 = var_2 maps\mp\bots\_bw_stock_local::deployflares();
+            self missile_settargetent( var_5 );
+            return;
+        }
+
+        wait 0.05;
+    }
+}
+
+// --- maps/mp/killstreaks/_helicopter::weaponlockthink ---
+weaponlockthink( var_0 )
+{
+    self endon( "disconnect" );
+    var_0 endon( "helicopter_done" );
+
+    if ( !isdefined( level.helitargetorigin ) )
+    {
+        level.helitargetorigin = spawn( "script_origin", ( 0.0, 0.0, 0.0 ) );
+        level.helitargetorigin hide();
+    }
+
+    for (;;)
+    {
+        var_1 = bullettrace( self geteye(), self geteye() + anglestoforward( self getplayerangles() ) * 100000, 1, self );
+        level.helitargetorigin.origin = var_1["position"];
+        var_2 = [];
+        var_3 = [];
+
+        foreach ( var_5 in level.players )
+        {
+            if ( !isalive( var_5 ) )
+                continue;
+
+            if ( level.teambased && var_5.team == self.team )
+                continue;
+
+            if ( var_5 == self )
+                continue;
+
+            if ( var_5 maps\mp\bots\_bw_stock_local::_hasperk( "specialty_blindeye" ) )
+                continue;
+
+            if ( isdefined( var_5.spawntime ) && ( gettime() - var_5.spawntime ) / 1000 <= 5 )
+                continue;
+
+            var_5.remotehelilos = 1;
+
+            if ( !bullettracepassed( self geteye(), var_5.origin + ( 0.0, 0.0, 32.0 ), 0, var_0 ) )
+            {
+                var_3[var_3.size] = var_5;
+                continue;
+            }
+
+            var_2[var_2.size] = var_5;
+        }
+
+        var_7 = [];
+        var_7 = var_2;
+
+        foreach ( var_9 in var_3 )
+            var_2[var_2.size] = var_9;
+
+        if ( var_7.size != 0 )
+        {
+            var_11 = sortbydistance( var_7, var_1["position"] );
+
+            if ( distance( var_11[0].origin, var_1["position"] ) < 384 && var_11[0] damageconetrace( var_1["position"] ) )
+            {
+                self weaponlockfinalize( var_11[0] );
+                maps\mp\bots\_bw_stock_local::helidialog( "locked" );
+            }
+            else
+            {
+                self weaponlockstart( var_11[0] );
+                maps\mp\bots\_bw_stock_local::helidialog( "tracking" );
+            }
+        }
+        else
+            self weaponlockfree();
+
+        wait 0.05;
+    }
 }
 
 // --- maps/mp/killstreaks/_juggernaut::juggernautsounds ---
@@ -11124,6 +14204,24 @@ radarmover( var_0 )
     }
 }
 
+// --- maps/mp/killstreaks/_killstreaks::checkstreakreward ---
+checkstreakreward()
+{
+    foreach ( var_1 in self.killstreaks )
+    {
+        var_2 = maps\mp\bots\_bw_stock_local::getstreakcost( var_1 );
+
+        if ( var_2 > self.adrenaline )
+            break;
+
+        if ( self.previousadrenaline < var_2 && self.adrenaline >= var_2 )
+        {
+            maps\mp\bots\_bw_stock_local::earnkillstreak( var_1, var_2 );
+            break;
+        }
+    }
+}
+
 // --- maps/mp/killstreaks/_killstreaks::clearkillstreaks ---
 clearkillstreaks()
 {
@@ -11177,6 +14275,33 @@ deadlykillstreak( var_0 )
     return 0;
 }
 
+// --- maps/mp/killstreaks/_killstreaks::earnkillstreak ---
+earnkillstreak( var_0, var_1 )
+{
+    level notify( "gave_killstreak", var_0 );
+    self.earnedstreaklevel = var_1;
+
+    if ( !level.gameended )
+    {
+        var_2 = undefined;
+
+        if ( self.streaktype == "specialist" )
+        {
+            var_3 = getsubstr( var_0, 0, var_0.size - 3 );
+
+            if ( maps\mp\bots\_bw_stock_local::isperkupgraded( var_3 ) )
+                var_2 = "pro";
+        }
+
+        thread maps\mp\bots\_bw_stock_local::killstreaksplashnotify( var_0, var_1, var_2 );
+    }
+
+    thread maps\mp\bots\_bw_stock_local::killstreakearned( var_0 );
+    self.pers["lastEarnedStreak"] = var_0;
+    maps\mp\bots\_bw_stock_local::setstreakcounttonext();
+    maps\mp\bots\_bw_stock_local::givekillstreak( var_0, 1, 1 );
+}
+
 // --- maps/mp/killstreaks/_killstreaks::getcustomclassloc ---
 getcustomclassloc()
 {
@@ -11196,6 +14321,12 @@ getkillstreakindex( var_0 )
 getkillstreakinformenemy( var_0 )
 {
     return int( tablelookup( "mp/killstreakTable.csv", 1, var_0, 11 ) );
+}
+
+// --- maps/mp/killstreaks/_killstreaks::getkillstreaksound ---
+getkillstreaksound( var_0 )
+{
+    return tablelookup( "mp/killstreakTable.csv", 1, var_0, 7 );
 }
 
 // --- maps/mp/killstreaks/_killstreaks::getkillstreakweapon ---
@@ -11302,6 +14433,88 @@ getstreakcost( var_0 )
     }
 
     return var_1;
+}
+
+// --- maps/mp/killstreaks/_killstreaks::giveadrenaline ---
+giveadrenaline( var_0 )
+{
+    if ( level.adrenalineinfo[var_0] == 0 )
+        return;
+
+    var_1 = self.adrenaline + level.adrenalineinfo[var_0];
+    var_2 = var_1;
+    var_3 = maps\mp\bots\_bw_stock_local::getmaxstreakcost();
+
+    if ( var_2 > var_3 && self.streaktype != "specialist" )
+        var_2 -= var_3;
+    else if ( level.killstreakrewards && var_2 > var_3 && self.streaktype == "specialist" )
+    {
+        var_4 = 8;
+
+        if ( maps\mp\bots\_bw_stock_local::_hasperk( "specialty_hardline" ) )
+            var_4--;
+
+        if ( var_2 == var_4 )
+        {
+            maps\mp\bots\_bw_stock_local::giveallperks();
+            maps\mp\bots\_bw_stock_local::usedkillstreak( "all_perks_bonus", 1 );
+            thread maps\mp\bots\_bw_stock_local::killstreaksplashnotify( "all_perks_bonus", var_4 );
+            self setplayerdata( "killstreaksState", "hasStreak", 4, 1 );
+            self.pers["killstreaks"][4].available = 1;
+        }
+
+        if ( var_3 > 0 && !( ( var_2 - var_3 ) % 2 ) )
+        {
+            thread maps\mp\bots\_bw_stock_local::xpeventpopup( &"MP_SPECIALIST_STREAKING_XP" );
+            thread maps\mp\bots\_bw_stock_local::giverankxp( "kill" );
+        }
+    }
+
+    maps\mp\bots\_bw_stock_local::setadrenaline( var_2 );
+    maps\mp\bots\_bw_stock_local::checkstreakreward();
+
+    if ( var_1 == var_3 && self.streaktype != "specialist" )
+        maps\mp\bots\_bw_stock_local::setadrenaline( 0 );
+}
+
+// --- maps/mp/killstreaks/_killstreaks::giveallperks ---
+giveallperks()
+{
+    var_0 = [];
+    var_0[var_0.size] = "specialty_longersprint";
+    var_0[var_0.size] = "specialty_fastreload";
+    var_0[var_0.size] = "specialty_scavenger";
+    var_0[var_0.size] = "specialty_blindeye";
+    var_0[var_0.size] = "specialty_paint";
+    var_0[var_0.size] = "specialty_hardline";
+    var_0[var_0.size] = "specialty_coldblooded";
+    var_0[var_0.size] = "specialty_quickdraw";
+    var_0[var_0.size] = "_specialty_blastshield";
+    var_0[var_0.size] = "specialty_detectexplosive";
+    var_0[var_0.size] = "specialty_autospot";
+    var_0[var_0.size] = "specialty_bulletaccuracy";
+    var_0[var_0.size] = "specialty_quieter";
+    var_0[var_0.size] = "specialty_stalker";
+    var_0[var_0.size] = "specialty_marksman";
+    var_0[var_0.size] = "specialty_sharp_focus";
+    var_0[var_0.size] = "specialty_longerrange";
+    var_0[var_0.size] = "specialty_fastermelee";
+    var_0[var_0.size] = "specialty_reducedsway";
+    var_0[var_0.size] = "specialty_lightweight";
+
+    foreach ( var_2 in var_0 )
+    {
+        if ( !maps\mp\bots\_bw_stock_local::_hasperk( var_2 ) )
+        {
+            maps\mp\bots\_bw_stock_local::giveperk( var_2, 0 );
+
+            if ( maps\mp\bots\_bw_stock_local::isperkupgraded( var_2 ) )
+            {
+                var_3 = tablelookup( "mp/perktable.csv", 1, var_2, 8 );
+                maps\mp\bots\_bw_stock_local::giveperk( var_3, 0 );
+            }
+        }
+    }
 }
 
 // --- maps/mp/killstreaks/_killstreaks::givekillstreak ---
@@ -11729,6 +14942,38 @@ issupportkillstreak( var_0 )
     }
 }
 
+// --- maps/mp/killstreaks/_killstreaks::killstreakearned ---
+killstreakearned( var_0 )
+{
+    var_1 = "assault";
+
+    switch ( self.streaktype )
+    {
+        case "assault":
+            var_1 = "assaultStreaks";
+            break;
+        case "support":
+            var_1 = "defenseStreaks";
+            break;
+        case "specialist":
+            var_1 = "specialistStreaks";
+            break;
+    }
+
+    if ( isdefined( self.class_num ) )
+    {
+        var_2 = maps\mp\bots\_bw_stock_local::getcustomclassloc();
+
+        if ( self getplayerdata( var_2, self.class_num, var_1, 0 ) == var_0 )
+            self.firstkillstreakearned = gettime();
+        else if ( self getplayerdata( var_2, self.class_num, var_1, 2 ) == var_0 && isdefined( self.firstkillstreakearned ) )
+        {
+            if ( gettime() - self.firstkillstreakearned < 20000 )
+                thread maps\mp\bots\_bw_stock_local::genericchallenge( "wargasm" );
+        }
+    }
+}
+
 // --- maps/mp/killstreaks/_killstreaks::resetadrenaline ---
 resetadrenaline()
 {
@@ -12078,12 +15323,33 @@ validateperk( var_0, var_1 )
     return var_1;
 }
 
+// --- teknostub::callback_vehicledamage ---
+
+callback_vehicledamage( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, var_8, var_9, var_10, var_11 )
+{
+    // TEKNO-STUB: the airdrop-heli damage callback (the heli-kill reward cluster:
+    // giverankxp/xpeventpopup/vehiclekilled/updatedamagefeedback) recursed to a GSC stack
+    // overflow on this build. The crate heli is pure delivery - no heli-kill rewards; the
+    // engine still explodes the heli at scripted thresholds and helidestroyed keeps the
+    // drop-on-death behavior.
+    return;
+}
+
 // --- teknostub::isingrindzone ---
 
 isingrindzone()
 {
     // TEKNO-STUB: not present in the decompiled stock tree; koth-only helper.
     return false;
+}
+
+// --- teknostub::setdamagestate ---
+
+setdamagestate( var_0 )
+{
+    // TEKNO-STUB: vehicle damage-state engine method absent from the decompiled stock tree
+    // and the compiler tables; record the state for the health logic (no visual stages)
+    self.damagestate = var_0;
 }
 
 // --- teknostub::waittillhostmigrationdone ---

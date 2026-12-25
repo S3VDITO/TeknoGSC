@@ -79,6 +79,78 @@ static void RotKickAll(void)
     Log("rotkick: kicked %d bots before map transition (total %lu), sweep armed for the next map load", kicked, g_kickedTotal);
 }
 
+// ---- pool-pressure auto-kick (the 75% relief valve) --------------------------------
+// the script-variable parent pool (0x1CFBB00, 8-byte entries, 71680 slots) exhausts at
+// high bot counts: a conversion/spawn storm over the ~80% mark = "exceeded maximum number
+// of parent script variables" + the VM freeze + the mono crash. The relief valve: a 5s
+// monitor walks the pool; at >=75% ONE bot slot is kicked (its whole variable tree frees
+// ~3k nodes), the addtestclient pump re-fills it - a controlled drop instead of a hard
+// pool death. TEKNO_POOLKICK=0 disables, TEKNO_POOLKICK_PCT overrides the trigger.
+#define PARENT_POOL_BASE 0x01CFBB00
+#define PARENT_POOL_MAX  71680
+#define POOLKICK_COOLDOWN 12000
+
+static DWORD g_poolkick_lastkick = 0;
+static LONG g_poolkick_pct = 75;
+
+static DWORD PoolParentUsedPct(void)
+{
+    const BYTE* base = (const BYTE*)(ULONG_PTR)PARENT_POOL_BASE;
+    DWORD used = 0;
+    for (DWORD i = 0; i < PARENT_POOL_MAX; i++)
+    {
+        const BYTE t = base[(size_t)i * 8 + 4];
+        if (t != 0x18 && t != 0) used++;   // the probe's counting: 0x18=free, 0=never-used
+    }
+    return used * 100 / PARENT_POOL_MAX;
+}
+
+static DWORD WINAPI PoolAutoKickThread(LPVOID p)
+{
+    (void)p;
+    // the kick fn resolves in the rotkick scan thread; wait for it
+    while (!g_kickFn) Sleep(1000);
+    Log("poolautokick: armed (trigger %d%%)", g_poolkick_pct);
+
+    for (;;)
+    {
+        Sleep(5000);
+
+        if (!g_kickFn) continue;
+
+        // the same sv gate as RotKickAll: no running server = no pools worth watching
+        DWORD svr = *(volatile DWORD*)(ULONG_PTR)SV_RUNNING;
+        if (!svr || *(volatile BYTE*)(ULONG_PTR)(svr + 0x0C) == 0) continue;
+
+        const DWORD pct = PoolParentUsedPct();
+        if (pct < (DWORD)g_poolkick_pct) continue;
+
+        const DWORD now = GetTickCount();
+        if (now - g_poolkick_lastkick < POOLKICK_COOLDOWN) continue;
+        g_poolkick_lastkick = now;
+
+        // kick ONE bot (the lowest active slot): one tree frees ~3k nodes, the pump
+        // re-adds it and the pool breathes; the next check re-evaluates
+        int maxc = *(volatile int*)(ULONG_PTR)SVS_MAXCLIENTS;
+        if (maxc < 1 || maxc > 64) maxc = 18;
+        int kicked = -1;
+        for (int i = 0; i < maxc; i++)
+        {
+            if (!g_isBot[i]) continue;
+            BYTE* cl = (BYTE*)(ULONG_PTR)(SVS_CLIENTS + (size_t)i * CLIENT_STRIDE);
+            if (*(volatile DWORD*)cl == 0) continue;   // inactive slot
+            g_kickFn(i, "pool pressure relief");
+            kicked = i;
+            break;
+        }
+
+        if (kicked >= 0)
+            Log("poolautokick: parent %d%% -> kicked bot %d (the pump will re-fill)", pct, kicked);
+        else
+            Log("poolautokick: parent %d%% but no bot slots to kick", pct);
+    }
+}
+
 // zombie sweep, run from entryhook.c on the new map (game thread): wipe name/userinfo/g_isBot
 // of every settled bot slot so addtestclient.c SlotIsFree() re-uses slots 0..12 instead of
 // walking up to 13+ (smoke 20:48: refill stalled at 5 bots on slots 13-17).
@@ -126,6 +198,15 @@ void InstallRotKick(void)
     // an EarlyInstall-time scan finds nothing (first run: 0/5). Retry in a thread until found.
     HANDLE h = CreateThread(NULL, 0, RotKickScanThread, NULL, 0, NULL);
     if (h) CloseHandle(h);
+
+    // the pool-pressure relief valve (TEKNO_POOLKICK=0 disables)
+    char pv[8]; DWORD npv = GetEnvironmentVariableA("TEKNO_POOLKICK", pv, sizeof(pv) - 1);
+    if (npv > 0 && npv < sizeof(pv) && pv[0] == '0') { Log("poolautokick: OFF (TEKNO_POOLKICK=0)"); return; }
+    char pp[8]; npv = GetEnvironmentVariableA("TEKNO_POOLKICK_PCT", pp, sizeof(pp) - 1);
+    if (npv > 0 && npv < sizeof(pp)) { int v = atoi(pp); if (v >= 30 && v <= 95) g_poolkick_pct = v; }
+
+    HANDLE h2 = CreateThread(NULL, 0, PoolAutoKickThread, NULL, 0, NULL);
+    if (h2) CloseHandle(h2);
 }
 
 static DWORD WINAPI RotKickScanThread(LPVOID p)

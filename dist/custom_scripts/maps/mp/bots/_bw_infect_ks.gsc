@@ -26,6 +26,18 @@ infx_ks_init()
 
 	setarchive( "printconsole", "INFECT KS: InfectedServer layer active (ladder 1/5/9/18/30)" );
 	level thread infx_ks_override_streakfuncs();
+
+	// register OUR crate types in the stock cratetypes/cratefuncs dispatch: the marker
+	// throw -> doflyby -> dropthecrate -> physics_finished -> [[cratefuncs]] -> our applies
+	while ( !isdefined( level.cratetypes ) || !isdefined( level.killstreakfuncs[ "helicopter" ] ) )
+	{
+		wait 0.05;
+	}
+
+	maps\mp\bots\_bw_stock_local::addcratetype( "infect_sniper", "sniper", 1, ::infx_sniper_cratethink );
+	level.cratemaxval[ "infect_sniper" ] = 1;
+	maps\mp\bots\_bw_stock_local::addcratetype( "infect_vest", "vest", 1, ::infx_vest_cratethink );
+	level.cratemaxval[ "infect_vest" ] = 1;
 }
 
 // the stock killstreak dispatcher table: re-route the helicopter handler to OUR bomber run
@@ -378,165 +390,163 @@ infx_air_height()
 }
 
 // ================================================================================================
-// reward 5: the ammo crate (the C# assault care package shape: owner capture applies a
-// random stock assault loadout through the class applicator; bots get it instantly)
+// reward 5: the sniper crate - CALLED IN VIA THE MARKER (the stock airdrop flow): the
+// marker throw -> airdropmarkeractivate -> doflyby -> dropthecrate with OUR droptype ->
+// physics_finished -> cratefuncs dispatch -> our think applies the C# Sniper kit.
+// Bots cannot throw markers: instant apply.
 // ================================================================================================
 infx_reward_ammocrate()
 {
 	self endon( "disconnect" );
 
-	setarchive( "printconsole", "INFECT KS: " + self.name + " earned ammo crate (5)" );
-	self iprintlnbold( "^2Ammo Crate inbound" );
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned the sniper crate (5)" );
 
-	// bots cannot hold the use button: their reward applies instantly
 	if ( self maps\mp\bots\_bot_utility::is_bot() )
 	{
-		self infx_apply_crate_loadout();
+		self infx_crate_sniper();
 		return;
 	}
 
-	crate = spawn( "script_model", self.origin + ( 0, 0, 600 ) );
-	crate setmodel( "com_plasticcase_friendly" );
-	crate physicslaunchserver( ( 0, 0, 0 ), ( 0, 0, 0 ) );
-	setarchive( "printconsole", "INFECT KS: ammo crate FALLING at " + int( crate.origin[ 0 ] ) + "," + int( crate.origin[ 1 ] ) );
+	self infx_grant_marker( "infect_sniper" );
+}
 
-	// landing watch: origin stable for 1s (or a 10s cap)
-	prev = crate.origin;
-	stable = 0;
+// the stock marker grant (the givekillstreakweapon shape, minus the pers-touching
+// weapon-change watch): the marker into action slot 4, the stock pull/fire watches with
+// OUR droptype, one-shot (the marker is taken back after the first throw)
+infx_grant_marker( streak )
+{
+	self endon( "disconnect" );
 
-	for ( i = 0; i < 40; i++ )
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
+	self maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
+	self iprintlnbold( "^2Throw the marker to call in the package!" );
+
+	self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, streak );
+	self thread maps\mp\bots\_bw_stock_local::watchairdropmarker( undefined, undefined, streak );
+
+	// one-shot: take the marker back after OUR marker is thrown (the stock take-back runs
+	// through watchairdropweaponchange -> pers[killstreaks] - the crash class - skipped)
+	for ( ;; )
 	{
-		wait 0.25;
+		self waittill( "grenade_fire", gent, gweap );
 
-		if ( !isdefined( crate ) )
+		if ( maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
 		{
-			return;
+			break;
 		}
-
-		if ( distancesquared( crate.origin, prev ) < 25 )
-		{
-			stable++;
-
-			if ( stable >= 4 )
-			{
-				break;
-			}
-		}
-		else
-		{
-			stable = 0;
-		}
-
-		prev = crate.origin;
 	}
 
-	setarchive( "printconsole", "INFECT KS: ammo crate LANDED at " + int( crate.origin[ 0 ] ) + "," + int( crate.origin[ 1 ] ) );
+	wait 0.5;
+	self takeweapon( "airdrop_marker_mp" );
+}
 
-	// the capture loop (C# UsableLogic, 100ms ticks): any allies player, a 1s use hold
-	useRate = 0;
+// our crate type thinks (the stock killstreakcratethink shape, our apply): self = the
+// crate, var_0 = the droptype. The stock capture thinks notify "captured" with the capturer.
+infx_sniper_cratethink( var_0 )
+{
+	self endon( "death" );
+	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Marksman Pro", "all", "compass_objpoint_ammo_friendly" );
+	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
+	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
+	level thread infx_crate_timeout( self );
 
-	for ( i = 0; i < 900; i++ )
+	for ( ;; )
 	{
-		wait 0.1;
+		self waittill( "captured", captor );
 
-		if ( !isdefined( crate ) )
+		if ( isdefined( captor ) )
 		{
-			return;
+			captor playlocalsound( "ammo_crate_use" );
+			captor thread maps\mp\bots\_bw_infect_ks::infx_crate_sniper();
 		}
 
-		captor = undefined;
+		self maps\mp\bots\_bw_stock_local::deletecrate();
+		return;
+	}
+}
 
-		foreach ( player in level.players )
+infx_vest_cratethink( var_0 )
+{
+	self endon( "death" );
+	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Deployable Vest", "all", "compass_objpoint_ammo_friendly" );
+	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
+	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
+	level thread infx_crate_timeout( self );
+
+	for ( ;; )
+	{
+		self waittill( "captured", captor );
+
+		if ( isdefined( captor ) )
 		{
-			if ( !isdefined( player.team ) || player.team != "allies" || !maps\mp\bots\_bw_stock_local::isreallyalive( player ) )
+			captor playlocalsound( "ammo_crate_use" );
+			captor infx_apply_vest_armor();
+		}
+
+		self maps\mp\bots\_bw_stock_local::deletecrate();
+		return;
+	}
+}
+
+// the crate contents: the C# Sniper 1:1 (CarePackage.cs Sniper) - TakeAllWeapons, a
+// random sniper + a random assault secondary, the Marksman Pro perks, claymore + smoke.
+infx_crate_sniper()
+{
+	self endon( "disconnect" );
+
+	snipers[ 0 ] = "iw5_msr_mp_xmags_msrscope";
+	snipers[ 1 ] = "iw5_l96a1_mp_xmags_l96a1scope";
+	snipers[ 2 ] = "iw5_dragunov_mp_xmags_dragunovscope";
+	snipers[ 3 ] = "iw5_mk14_mp_acog_xmags";
+	rifle = snipers[ randomint( snipers.size ) ];
+
+	assaults[ 0 ] = "iw5_ak47_mp_reflex_xmags";
+	assaults[ 1 ] = "iw5_m4_mp_reflex_xmags";
+	assaults[ 2 ] = "iw5_cm901_mp_reflex_xmags";
+	assaults[ 3 ] = "iw5_g36c_mp_reflex_xmags";
+	assaults[ 4 ] = "iw5_scar_mp_reflex_xmags";
+	assaults[ 5 ] = "iw5_fad_mp_reflex_xmags";
+	assaults[ 6 ] = "iw5_acr_mp_reflex_xmags";
+	assault = assaults[ randomint( assaults.size ) ];
+
+	weapons = self getweaponslistall();
+
+	if ( isdefined( weapons ) )
+	{
+		for ( i = 0; i < weapons.size; i++ )
+		{
+			weap = weapons[ i ];
+
+			if ( !isdefined( weap ) || weap == "" || weap == "none" || weap == "flare_mp" )
 			{
 				continue;
 			}
 
-			if ( distancesquared( player.origin, crate.origin ) < 14400 && player usebuttonpressed() )
-			{
-				captor = player;
-				break;
-			}
-		}
-
-		if ( isdefined( captor ) )
-		{
-			useRate++;
-
-			if ( useRate == 1 )
-			{
-				captor playerlinkto( crate );
-				captor disableweapons();
-			}
-			else if ( useRate >= 10 )
-			{
-				captor unlink();
-				captor enableweapons();
-				captor playlocalsound( "ammo_crate_use" );
-				captor thread maps\mp\bots\_bw_infect_ks::infx_apply_crate_loadout();
-				crate delete();
-				return;
-			}
-		}
-		else
-		{
-			useRate = 0;
+			self takeweapon( weap );
 		}
 	}
 
-	crate delete();
-}
-
-// the crate contents: a random stock assault loadout applied through the stock class
-// applicator (giveloadout's copyCatLoadout branch applies a struct verbatim - the same
-// machinery stock uses for the copycat deathstreak), then a full ammo top-up.
-infx_apply_crate_loadout()
-{
-	self endon( "disconnect" );
-
-	primaries[ 0 ] = "iw5_acr_mp";
-	primaries[ 1 ] = "iw5_m4_mp";
-	primaries[ 2 ] = "iw5_ak47_mp";
-	primaries[ 3 ] = "iw5_g36c_mp";
-	primaries[ 4 ] = "iw5_scar_mp";
-	primaries[ 5 ] = "iw5_fad_mp";
-	primaries[ 6 ] = "iw5_cm901_mp";
-	primaries[ 7 ] = "iw5_m16_mp";
-	atts[ 0 ] = "reflex";
-	atts[ 1 ] = "eotech";
-	atts[ 2 ] = "acog";
-
-	loadout = [];
-	loadout[ "inUse" ] = 1;
-	loadout[ "loadoutPrimary" ] = primaries[ randomint( primaries.size ) ];
-	loadout[ "loadoutPrimaryAttachment" ] = atts[ randomint( atts.size ) ];
-	loadout[ "loadoutPrimaryAttachment2" ] = "xmags";
-	loadout[ "loadoutPrimaryBuff" ] = "specialty_null";
-	loadout[ "loadoutPrimaryCamo" ] = "none";
-	loadout[ "loadoutPrimaryReticle" ] = "none";
-	loadout[ "loadoutSecondary" ] = "none";
-	loadout[ "loadoutSecondaryAttachment" ] = "none";
-	loadout[ "loadoutSecondaryAttachment2" ] = "none";
-	loadout[ "loadoutSecondaryBuff" ] = "specialty_null";
-	loadout[ "loadoutSecondaryCamo" ] = "none";
-	loadout[ "loadoutSecondaryReticle" ] = "none";
-	loadout[ "loadoutEquipment" ] = "claymore_mp";
-	loadout[ "loadoutOffhand" ] = "flash_grenade_mp";
-	loadout[ "loadoutPerk1" ] = "specialty_longersprint";
-	loadout[ "loadoutPerk2" ] = "specialty_quickdraw";
-	loadout[ "loadoutPerk3" ] = "specialty_quieter";
-	loadout[ "loadoutStreakType" ] = "assault";
-	loadout[ "loadoutKillstreak1" ] = "none";
-	loadout[ "loadoutKillstreak2" ] = "none";
-	loadout[ "loadoutKillstreak3" ] = "none";
-	loadout[ "loadoutDeathstreak" ] = "specialty_null";
-	loadout[ "loadoutAmmoType" ] = "none";
-
-	self.pers[ "copyCatLoadout" ] = loadout;
-	self maps\mp\bots\_bw_stock_local::giveloadout( self.team, "infcrate", 1, 1 );
-	self.pers[ "copyCatLoadout" ] = undefined;   // otherwise the struct hijacks every later giveloadout
+	self.health = 100;
+	self maps\mp\bots\_bw_stock_local::_giveweapon( rifle );
 	self givemaxammo();
+	self switchtoweapon( rifle );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( assault );
+
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_autospot", 0 );
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_holdbreath", 0 );
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_longerrange", 0 );
+	self maps\mp\bots\_bw_stock_local::giveperk( "specialty_overkillpro", 0 );
+
+	self setoffhandprimaryclass( "other" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "claymore_mp" );
+	self setoffhandsecondaryclass( "smoke" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "concussion_grenade_mp" );
+
+	self iprintlnbold( "^2Marksman Pro: sniper kit" );
+
+	wait 0.75;
+
+	self playlocalsound( "new_weapon_unlocks" );
 }
 
 // ================================================================================================
@@ -547,7 +557,14 @@ infx_reward_vest()
 	self endon( "disconnect" );
 
 	setarchive( "printconsole", "INFECT KS: " + self.name + " earned vest (9)" );
-	self infx_apply_vest_armor();
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		self infx_apply_vest_armor();
+		return;
+	}
+
+	self infx_grant_marker( "infect_vest" );
 }
 
 infx_apply_vest_armor()
