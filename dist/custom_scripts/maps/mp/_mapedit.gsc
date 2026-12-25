@@ -41,6 +41,7 @@ me_init()
 	level.me_collision = me_find_collision();
 	level.me_usables = [];
 	level.me_fx = [];
+	me_destruct_init();   // stock destructible tables/precache - BEFORE any builds
 
 	if ( isdefined( level.me_collision ) )
 		setarchive( "printconsole", "MAPEDIT: airdrop collision resolved, building structures"  );
@@ -68,6 +69,10 @@ me_init()
 
 	// bots: materialize queued waypoint nodes once the bot mod has loaded its graph
 	thread me_attach_bot_links();
+
+	// deterministic destructible verification (smoke runs): set mapedit_selftest 1
+	if ( getdvarint( "mapedit_selftest" ) > 0 )
+		thread me_selftest();
 }
 
 me_find_collision()
@@ -417,11 +422,250 @@ me_link_to_real( node_idx, real_idx )
 	level.waypoints[ node_idx ].children[ level.waypoints[ node_idx ].children.size ] = real_idx;
 }
 
+// ---------------------------------------------------------------- stock destructibles (ported 1:1)
+// Port of maps/mp/_explosive_barrels.gsc (DECOMPILED from the map FFs with
+// tools/ff_scripts.py + gsc-tool -m decomp; identical script ships in mp_dome.ff AND
+// mp_hardhat.ff). Barrels only: per-map FFs carry no vehicle models, and stock MP cars
+// are bullet-damage-only script_models - barrels are the stock prop that matters here.
+// TeknoGSC rule kept: engine builtins + local functions only (no stock far calls).
+//
+// Stock behavior ported verbatim: health 150, burn phase (ignite fx + fire loop fx,
+// +10..15 dmg/s, skipped on MOD_GRENADE/MOD_GRENADE_SPLASH hits), then explode:
+// notify exploding/death, sound explo_metal_rand, fx props/barrelExp, radiusdamage
+// (origin+30z, 250, 250, 1, owner, MOD_EXPLOSIVE, "barrel_mp"), physicsexplosionsphere,
+// rumble + earthquake 0.4/0.5s/512, model -> com_barrel_piece/piece2 (random),
+// setcandamage(0), tilt drop, chain reactions staggered via me_barrelexplodingthisframe.
+// MOD_MELEE/MOD_IMPACT are IGNORED (stock behavior). Solidity: stock maps clip barrels
+// with targeted script_brushmodel brushes - we clone the stock barrel clip when present
+// (dome/hardhat both stock-clipped), else the airdrop crate box; clip deleted on boom,
+// exactly like the stock breakable_clip() flow.
+
+me_destruct_init()
+{
+	if ( !isdefined( level.me_barrelhealth ) )
+		level.me_barrelhealth = 150;
+	if ( !isdefined( level.me_barrelexpsound ) )
+		level.me_barrelexpsound = "explo_metal_rand";
+	if ( !isdefined( level.me_barrelexplodingthisframe ) )
+		level.me_barrelexplodingthisframe = 0;
+
+	precacheitem( "barrel_mp" );
+	precachemodel( "com_barrel_piece" );
+	precachemodel( "com_barrel_piece2" );
+	me_fx_cache( "props/barrelExp" );
+	me_fx_cache( "props/barrel_ignite" );
+	me_fx_cache( "props/barrel_fire_top" );
+
+	level.me_barrel_clip = me_find_stock_clip( "explodable_barrel" );
+	level.me_barrels = [];
+}
+
+me_fx_cache( fxname )
+{
+	if ( !isdefined( level.me_fx[ fxname ] ) )
+		level.me_fx[ fxname ] = loadfx( fxname );
+
+	return level.me_fx[ fxname ];
+}
+
+me_find_stock_clip( targetname )
+{
+	ents = getentarray( targetname, "targetname" );
+
+	if ( !isdefined( ents ) || ents.size < 1 )
+		return undefined;
+
+	if ( !isdefined( ents[ 0 ].target ) )
+		return undefined;
+
+	clip = getent( ents[ 0 ].target, "targetname" );
+
+	if ( !isdefined( clip ) || clip.classname != "script_brushmodel" )
+		return undefined;
+
+	return clip;
+}
+
+me_spawn_barrel( origin, angles )
+{
+	ent = me_spawn_model( "com_barrel_benzin", origin, angles );
+	ent.targetname = "me_explodable_barrel";
+	ent.damagetaken = 0;
+	ent.me_clip = me_clone_clip( ent );
+	level.me_barrels[ level.me_barrels.size ] = ent;
+	ent thread me_barrel_think();
+	return ent;
+}
+
+me_clone_clip( ent )
+{
+	src = undefined;
+
+	if ( isdefined( level.me_barrel_clip ) )
+		src = level.me_barrel_clip;
+	else if ( isdefined( level.me_collision ) )
+		src = level.me_collision;
+
+	if ( !isdefined( src ) )
+		return undefined;
+
+	c = spawn( "script_model", ent.origin );
+	c.angles = ( 0, ent.angles[ 1 ], 0 );
+	c clonebrushmodeltoscriptmodel( src );
+	c setcontents( 1 );
+	c enablelinkto();
+	c linkto( ent );
+	return c;
+}
+
+me_barrel_think()
+{
+	self endon( "exploding" );
+	self setcandamage( 1 );
+
+	for (;;)
+	{
+		self waittill( "damage", amount, attacker, dir, point, mod );
+
+		if ( mod == "MOD_MELEE" || mod == "MOD_IMPACT" )
+			continue;
+
+		self.damagetype = mod;
+
+		if ( isdefined( attacker ) && isplayer( attacker ) )
+			self.damageowner = attacker;
+		else if ( isdefined( attacker ) && isdefined( attacker.gunner ) && isplayer( attacker.gunner ) )
+			self.damageowner = attacker.gunner;
+
+		if ( level.me_barrelexplodingthisframe )
+			wait( randomfloat( 1 ) );
+
+		if ( !isdefined( self ) )
+			return;
+
+		self.damagetaken = self.damagetaken + amount;
+
+		if ( self.damagetaken == amount )
+			self thread me_barrel_burn();
+	}
+}
+
+me_barrel_burn()
+{
+	if ( self.damagetype != "MOD_GRENADE_SPLASH" && self.damagetype != "MOD_GRENADE" )
+	{
+		up = anglestoup( self.angles );
+		up2 = anglestoup( ( 0, 90, 0 ) );
+		dot = vectordot( up, up2 );
+		p0 = ( 0, 0, 0 );
+		p1 = up * 44;
+
+		if ( dot < 0.5 )
+		{
+			p0 = up * 22 - ( 0, 0, 30 );
+			p1 = up * 22 + ( 0, 0, 14 );
+		}
+
+		fx0 = me_fx_cache( "props/barrel_ignite" );
+		fx1 = me_fx_cache( "props/barrel_fire_top" );
+		tick = 0;
+		started = 0;
+
+		while ( self.damagetaken < level.me_barrelhealth )
+		{
+			if ( !started )
+			{
+				playfx( fx0, self.origin + p0 );
+				started = 1;
+			}
+
+			if ( tick > 20 )
+				tick = 0;
+
+			playfx( fx1, self.origin + p1 );
+
+			if ( tick == 0 )
+				self.damagetaken = self.damagetaken + ( 10 + randomfloat( 10 ) );
+
+			tick++;
+			wait 0.05;
+
+			if ( !isdefined( self ) )
+				return;
+		}
+	}
+
+	self thread me_barrel_explode();
+}
+
+me_barrel_explode()
+{
+	if ( isdefined( self.exploded ) )
+		return;
+
+	self.exploded = 1;
+	self notify( "exploding" );
+	self notify( "death" );
+
+	up = anglestoup( self.angles );
+	up2 = anglestoup( ( 0, 90, 0 ) );
+	dot = vectordot( up, up2 );
+	off = ( 0, 0, 0 );
+
+	if ( dot < 0.5 )
+	{
+		tr = physicstrace( self.origin + up * 22, self.origin + up * 22 + ( 0, 0, -64 ) );
+		off = tr - self.origin;
+	}
+
+	off = off + ( 0, 0, 4 );
+	self playsound( level.me_barrelexpsound );
+	playfx( me_fx_cache( "props/barrelExp" ), self.origin + off );
+	level.me_barrelexplodingthisframe = 1;
+
+	if ( isdefined( self.me_clip ) )
+		self.me_clip delete();
+
+	if ( !isdefined( self.damageowner ) )
+		self radiusdamage( self.origin + ( 0, 0, 30 ), 250, 250, 1, undefined, "MOD_EXPLOSIVE", "barrel_mp" );
+	else
+		self radiusdamage( self.origin + ( 0, 0, 30 ), 250, 250, 1, self.damageowner, "MOD_EXPLOSIVE", "barrel_mp" );
+
+	physicsexplosionsphere( self.origin + ( 0, 0, 30 ), 250, 125, 2 );
+	playrumbleonposition( "grenade_rumble", self.origin );
+	earthquake( 0.4, 0.5, self.origin, 512 );
+
+	if ( randomint( 2 ) == 0 )
+		self setmodel( "com_barrel_piece" );
+	else
+		self setmodel( "com_barrel_piece2" );
+
+	self setcandamage( 0 );
+
+	if ( dot < 0.5 )
+	{
+		tr2 = physicstrace( self.origin + up * 22, self.origin + up * 22 + ( 0, 0, -64 ) );
+		self.origin = tr2;
+		self.angles = self.angles + ( 0, 0, 90 );
+	}
+
+	setarchive( "printconsole", "MAPEDIT: barrel exploded" );
+	wait 0.05;
+	level.me_barrelexplodingthisframe = 0;
+}
+
+me_selftest()
+{
+	wait 20;
+
+	if ( isdefined( level.me_barrels ) && level.me_barrels.size > 0 && level.players.size > 0 )
+	{
+		setarchive( "printconsole", "MAPEDIT: selftest -> barrel grenade damage 200" );
+		level.me_barrels[ 0 ] notify( "damage", 200, level.players[ 0 ], ( 0, 0, 0 ), ( 0, 0, 0 ), "MOD_GRENADE", "", "" );
+	}
+}
+
 // ---------------------------------------------------------------- DHAdmin-style prims
-// Port of LambAdmin/DHAdmin MapEdit.cs (JelleBouma/DHAdmin, InfinityScript): decorative
-// models, invisible/visible cloned-brush collision, engine-destructible barrels and
-// vehicles (the engine explodes them by its destructible model defs - we only spawn
-// them with the stock targetnames "explodable_barrel" / "destructible_vehicle"), fx.
 
 me_spawn_model( model, origin, angles )
 {
@@ -447,52 +691,6 @@ me_spawn_collision( origin, angles, visible )
 	}
 
 	return var_4;
-}
-
-me_spawn_vehicle( model, origin, angles )
-{
-	var_4 = me_spawn_model( model, origin, angles );
-	var_4.targetname = "destructible_vehicle";
-	return var_4;
-}
-
-me_spawn_barrel( origin, angles )
-{
-	var_4 = me_spawn_model( "com_barrel_benzin", origin, angles );
-	var_4.targetname = "explodable_barrel";
-
-	// DHAdmin: invisible cloned-brush collision above the barrel (the barrel model itself
-	// is decorative), deleted when the engine explodes the barrel
-	if ( isdefined( level.me_collision ) )
-	{
-		crate = me_spawn_collision( ( origin[ 0 ], origin[ 1 ], origin[ 2 ] + 30 ), ( 90, 0, 0 ), 0 );
-		var_4 thread me_barrel_watch( crate );
-	}
-
-	// DHAdmin: engine destructibles ignore melee - redirect melee/impact hits as 40 bullet damage
-	var_4 thread me_barrel_melee();
-	return var_4;
-}
-
-me_barrel_watch( crate )
-{
-	self endon( "exploding" );
-	self waittill( "exploding" );
-	crate delete();
-}
-
-me_barrel_melee()
-{
-	while ( 1 )
-	{
-		self waittill( "damage", amount, attacker, direction_vec, P, type, modelname, partname, tagname, idflags, weapon );
-
-		if ( type == "MOD_MELEE" || type == "MOD_IMPACT" )
-		{
-			wait 0.1;
-			self notify( "damage", 40, attacker, direction_vec, P, "MOD_PISTOL_BULLET", modelname, partname, tagname, idflags, weapon );
-		}
-	}
 }
 
 me_spawn_fx( fxname, origin, angles )
@@ -546,6 +744,10 @@ me_build_dome()
 	// hidden teleport: NW courtyard (mid wp0-wp1, right on the bot line) -> fort deck
 	me_create_hidden_tp( ( 0, 2097, -254.875 ), ( 820, 2325, -224.875 ) );
 
+	// stock destructibles: barrel pair as cover bait (cars are not in scope)
+	me_spawn_barrel( ( 300, 2050, -271 ), ( 0, 15, 0 ) );
+	me_spawn_barrel( ( 330, 2050, -271 ), ( 0, 75, 0 ) );
+
 	// bot links: ramp base anchored to the street graph, deck node chained to the ramp
 	me_queue_bot_node( ( 640, 2325, -254.875 ), [ 168, 174 ] ); // ramp base <-> (558.6, 2373.8) / (752.5, 2280.9)
 	me_queue_bot_node( ( 820, 2325, -224.875 ), [ -1 ] );       // deck <-> ramp base
@@ -566,6 +768,14 @@ me_build_hardhat()
 
 	// teleport: street node wp92 -> upper deck wp8 (both real bot waypoints)
 	me_create_elevator( ( 632.658, -213.863, 288.125 ), ( 503.557, 1377.1, 368.125 ) );
+
+	// stock destructibles: hardhat FF has NO vehicle models (verified in the zone) -
+	// barrels only, grenade bait by the cover wall
+	me_spawn_barrel( ( 345, -20, 272 ), ( 0, 40, 0 ) );
+	me_spawn_barrel( ( 345, 30, 272 ), ( 0, 110, 0 ) );
+	me_spawn_barrel( ( 360, 5, 272 ), ( 0, 0, 0 ) );
+	me_spawn_barrel( ( 410, -120, 272 ), ( 0, 55, 0 ) );
+	me_spawn_barrel( ( 450, -120, 272 ), ( 0, 20, 0 ) );
 
 	me_queue_bot_node( ( 665, -110, 288.125 ), [ 91 ] );  // ramp base <-> (624.1, -64.5)
 	me_queue_bot_node( ( 510, -245, 318.125 ), [ -1 ] );  // deck <-> ramp base

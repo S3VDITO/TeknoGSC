@@ -70,6 +70,14 @@
     `canonlog.c` (выключен: валил mono), `build.bat` (`cmd //c ".\build.bat"`, нужен VS).
   - `loader/hotload.cpp` exports: HotCompile/HotSourceHash/HotTokenName/HotWriteSidecar.
   - `dist/` — всё для деплоя: `d3d9.dll` + `custom_scripts/` (наш GSC-мод).
+  - **FF-экстракция скриптов** (`tools/ff_scripts.py <file.ff>`): любой zone-файл MW3 ->
+    .zone + ВСЕ скомпилированные GSC-ассеты -> gsc-tool decomp. Формат: IWffu100 = один
+    zlib @0x15; IWff0100+IWffs100 = authed chunks (9-байт preamble @0x0C, чанки 0x2000 от
+    0x2015, группы 257 = 1 hash + 256 data, данные с 0x4015). Ассет скрипта в зоне:
+    [csize][usize][codelen][-1][-1][имя\0][zlib stack][raw bytecode] (безымянные = SL-id
+    вместо -1). gscbin для gsc-tool: [имя\0][csize][usize][codelen][zlib][bytecode].
+    Полезно: имена скриптов в FF в основном числовые слоты (967/968...); модели и fx
+    перкарточные (hummer только в dome FF, на hardhat машин нет вовсе).
   - `tools/`: `bots_smoke.ps1` (старый смок), `port_iw5bw.py` (ре-порт: re-copy + tekno_patch;
     после него нужен ручной фикс _custom_map.gsc!), `bw_bridge.py` (выключенный мост),
     `bw_stock_local.py` (генератор _bw_stock_local из `C:\Users\evgen\iw5-scripts`),

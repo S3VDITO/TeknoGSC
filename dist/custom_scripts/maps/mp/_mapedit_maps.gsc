@@ -7,7 +7,6 @@
 me_build_mp_carbon()
 {
 	precachemodel( "com_barrel_benzin" );
-	precachemodel( "vehicle_pickup_destructible_mp" );
 	maps\mp\_mapedit::me_spawn_barrel( ( -3625, -2983, 3618 ), ( 0.1993168, 55.28345, 0.4031674 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( -3583.75, -2983, 3618 ), ( 0.3379262, 16.34096, 1.635818 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( -3542.5, -2983, 3618 ), ( 1.657578, 291.8461, 0.4925164 ) );
@@ -20,8 +19,6 @@ me_build_mp_carbon()
 	maps\mp\_mapedit::me_spawn_barrel( ( -1899.5, -3792.5, 3787 ), ( 0.1555334, 55.29994, 0.07193265 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( -843, -3922, 3922 ), ( 0.7033516, 314.6568, 0.08522433 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( -1198, -3303, 3922 ), ( 1.237423, 317.3473, 1.739792 ) );
-	maps\mp\_mapedit::me_spawn_vehicle( "vehicle_pickup_destructible_mp", ( -1190, -4200, 3776 ), ( 3, 150, -2 ) );
-	maps\mp\_mapedit::me_spawn_vehicle( "vehicle_pickup_destructible_mp", ( -450, -3680, 3898 ), ( -1, 150, 1 ) );
 	maps\mp\_mapedit::me_spawn_collision( ( -1255, -4150, 3806 ), ( 0, 57, 0 ), 0 );
 	maps\mp\_mapedit::me_spawn_collision( ( -1218.4, -4171.6, 3806 ), ( 0, 57, 0 ), 1 );
 	maps\mp\_mapedit::me_spawn_collision( ( -1181.8, -4193.2, 3806 ), ( 0, 57, 0 ), 1 );
@@ -50,31 +47,20 @@ me_build_mp_carbon()
 me_build_mp_dome()
 {
 	precachemodel( "com_barrel_benzin" );
-	precachemodel( "vehicle_hummer_destructible" );
 	maps\mp\_mapedit::me_spawn_barrel( ( 346, 1063, -314 ), ( 3.667827, 35.50915, 2.952069 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 350.25, 1107.25, -312.5 ), ( 3.333819, 289.3474, 2.735241 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 354.5, 1151.5, -311 ), ( 1.270982, 359.2306, 1.712248 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 358.75, 1195.75, -309.5 ), ( 0.4652012, 27.98092, 3.982764 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( -198, 803, -323 ), ( 0.2368298, 114.899, 0.01636059 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 958, 2470, -254 ), ( 0.2368298, 114.899, 0.01636059 ) );
-	maps\mp\_mapedit::me_spawn_vehicle( "vehicle_hummer_destructible", ( -627, 103, -415 ), ( 1, -40, 0 ) );
-	maps\mp\_mapedit::me_spawn_collision( ( -692, 168, -385 ), ( 0, 50, 0 ), 0 );
-	maps\mp\_mapedit::me_spawn_collision( ( -659.8, 143.4, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -627.6, 118.8, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -595.4, 94.2, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -563.2, 69.6, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -702, 148, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -669.8, 123.4, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -637.6, 98.8, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -605.4, 74.2, -385 ), ( 0, 50, 0 ), 1 );
-	maps\mp\_mapedit::me_spawn_collision( ( -573.2, 49.6, -385 ), ( 0, 50, 0 ), 1 );
-	setarchive( "printconsole", "MAPEDIT: mp_dome built (17 ents, 0 skipped)" );
+	// old DHAdmin crate-garage (10 me_spawn_collision boxes) removed: replaced by the
+	// stock-ported destructible car itself
+	setarchive( "printconsole", "MAPEDIT: mp_dome built (7 ents, 0 skipped)" );
 }
 
 me_build_mp_hardhat()
 {
 	precachemodel( "com_barrel_benzin" );
-	precachemodel( "vehicle_jeep_destructible" );
 	maps\mp\_mapedit::me_spawn_barrel( ( 488, -200, 288 ), ( 2.625651, 269.7057, 1.876626 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 489.25, -166.25, 288 ), ( 3.544441, 130.6044, 1.003101 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 490.5, -132.5, 288 ), ( 0.3958504, 287.1568, 2.893288 ) );
@@ -85,7 +71,6 @@ me_build_mp_hardhat()
 	maps\mp\_mapedit::me_spawn_barrel( ( -167, -140.25, 288 ), ( 0.6956658, 301.3133, 1.695419 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 1629, 151, 185 ), ( 1.978095, 86.0236, 0.1886901 ) );
 	maps\mp\_mapedit::me_spawn_barrel( ( 1380, 698, 184 ), ( 2.547098, 165.4135, 1.252981 ) );
-	maps\mp\_mapedit::me_spawn_vehicle( "vehicle_jeep_destructible", ( 790, -280, 282 ), ( 0, 99, 5 ) );
 	maps\mp\_mapedit::me_spawn_collision( ( 840, -380, 312 ), ( 0, 40, 0 ), 0 );
 	maps\mp\_mapedit::me_spawn_collision( ( 836, -348, 312 ), ( 0, 40, 0 ), 1 );
 	maps\mp\_mapedit::me_spawn_collision( ( 832, -316, 312 ), ( 0, 40, 0 ), 1 );

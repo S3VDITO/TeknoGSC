@@ -12,3 +12,9 @@ tokdump.exe
 tokdump.obj
 dist/*.zip
 __pycache__/
+tmp/
+decompiled/
+disassembled/
+dist/custom_scripts/maps/mp/compiled/
+dist/release/
+tools/.stock_index.cache
