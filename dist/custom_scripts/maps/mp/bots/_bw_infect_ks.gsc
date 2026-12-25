@@ -225,6 +225,8 @@ infx_spawn_team_kit()
 
 		// the custom streak HUD: created once per human (the queue repaints it on push/pop)
 		// the C#-timing killstreaksState setup (0.25s post-spawn, humans only)
+		// the stock pers init FIRST - the ladder grants need pers["killstreaks"] to exist
+		self thread maps\mp\bots\_bw_infect_ks::infx_ensure_pers();
 		self thread maps\mp\bots\_bw_infect_ks::infx_hud_startpack();
 
 		// the equipment top-up runs AFTER the loadout lands (a direct give here would be
@@ -366,17 +368,19 @@ infx_ladder_onkilled( var_0, var_1, var_2, var_3, var_4, var_5, var_6, var_7, va
 	}
 
 	var_1.infx_streak++;
-	var_1 thread infx_ladder_check();
+
+	// the DETERMINISTIC check: the kill carries its OWN count - the old shape re-read the
+	// CURRENT count after the 0.05s wait, so fast double-kills made two checks fire the
+	// same threshold (the reward doubled / granted a kill early)
+	var_1 thread infx_ladder_check( var_1.infx_streak );
 }
 
-infx_ladder_check()
+infx_ladder_check( streak )
 {
 	self endon( "disconnect" );
 
 	// leave the death notify frame before any reward logic touches the player
 	wait 0.05;
-
-	streak = self.infx_streak;
 
 	if ( streak == 1 )
 	{
@@ -613,7 +617,9 @@ infx_reward_ammocrate()
 	self.infx_crate_content = "sniper";
 	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_assault", 1, 1 );
 	self setplayerdata( "killstreaksState", "hasStreak", 0, 1 );
-	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
+	// the marksman icon: rank 5 shares the airdrop_assault streak with rank 1 - the ICON
+	// differentiates them (the C# splash said "Marksman Pro")
+	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "specialty_autospot_ks_pro" ) );
 }
 
 // the C# GiveKillstreak/Updater-style killstreaksState writes - the STOCK killstreak HUD
@@ -663,6 +669,27 @@ infx_unified_cratethink( var_0 )
 		self maps\mp\bots\_bw_stock_local::deletecrate();
 		return;
 	}
+}
+
+// the pers["killstreaks"] GUARANTOR: the stock initplayerkillstreaks creates the whole
+// structure but its caller is lost in the decompile - if it has not run for this player
+// our givekillstreak early-returns silently ("streak not given"). Pull the stock
+// initializer (the battle-tested shape) behind a defined-guard, humans only.
+infx_ensure_pers()
+{
+	self endon( "disconnect" );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+		return;
+
+	if ( isdefined( self.pers[ "killstreaks" ] ) )
+		return;
+
+	if ( !isdefined( self.streaktype ) )
+		self.streaktype = "assault";
+
+	maps\mp\bots\_bw_stock_local::initplayerkillstreaks();
+	setarchive( "printconsole", "INFECT KS: pers killstreaks initialized for " + self.name );
 }
 
 // the tier -> the killstreakTable name for the icon index
