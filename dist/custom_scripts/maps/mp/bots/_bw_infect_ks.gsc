@@ -512,6 +512,7 @@ infx_crate_capturewait( crate, owner )
 		captor thread maps\mp\bots\_bw_infect_ks::infx_ammo_box();
 	}
 
+	crate maps\mp\bots\_bw_infect_ks::infx_unregister_crate( crate );
 	crate maps\mp\bots\_bw_stock_local::deletecrate();
 }
 
@@ -836,6 +837,7 @@ infx_sniper_cratethink( var_0 )
 			captor thread maps\mp\bots\_bw_infect_ks::infx_crate_sniper();
 		}
 
+		self maps\mp\bots\_bw_infect_ks::infx_unregister_crate( self );
 		self maps\mp\bots\_bw_stock_local::deletecrate();
 		return;
 	}
@@ -867,6 +869,7 @@ infx_vest_cratethink( var_0 )
 			captor infx_apply_vest_armor();
 		}
 
+		self maps\mp\bots\_bw_infect_ks::infx_unregister_crate( self );
 		self maps\mp\bots\_bw_stock_local::deletecrate();
 		return;
 	}
@@ -1107,6 +1110,7 @@ infx_jugg_cratethink( var_0 )
 			captor thread maps\mp\bots\_bw_infect_ks::infx_apply_jugg_kit();
 		}
 
+		self maps\mp\bots\_bw_infect_ks::infx_unregister_crate( self );
 		self maps\mp\bots\_bw_stock_local::deletecrate();
 		return;
 	}
