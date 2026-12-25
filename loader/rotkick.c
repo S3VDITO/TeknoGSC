@@ -88,6 +88,16 @@ static void RotKickAll(void)
 // pool death. TEKNO_POOLKICK=0 disables, TEKNO_POOLKICK_PCT overrides the trigger.
 #define PARENT_POOL_BASE 0x01CFBB00
 #define PARENT_POOL_MAX  71680
+// the child pool: ONE base, TWO 16-byte-stride regions of 0xC800 entries each (child0
+// [0..0xC800), child1 [0xC800..0x19000)); free marker 0x18 at byte+6, never-used 0.
+// The live failure mode at 17 bots: child1 runs to 97% while the parent sits lower -
+// the exhaustion breaks the SL/pair resolver and the VM ghosts (0x4DECA6 into the stock
+// zone) / the Tekno mono GameLogger dies - all three 12-25 evening runs died this way
+// with ZERO parent-valve kicks, hence the child watch.
+#define CHILD_POOL_BASE   0x01D87B00
+#define CHILD_REGION_ENTRIES 0xC800
+#define CHILD_STRIDE      16
+#define CHILD_FREE_BYTE   6
 #define POOLKICK_COOLDOWN 12000
 
 static DWORD g_poolkick_lastkick = 0;
@@ -103,6 +113,18 @@ static DWORD PoolParentUsedPct(void)
         if (t != 0x18 && t != 0) used++;   // the probe's counting: 0x18=free, 0=never-used
     }
     return used * 100 / PARENT_POOL_MAX;
+}
+
+static DWORD PoolChildUsedPct(DWORD region)
+{
+    const BYTE* base = (const BYTE*)(ULONG_PTR)(CHILD_POOL_BASE + (size_t)region * CHILD_REGION_ENTRIES * CHILD_STRIDE);
+    DWORD used = 0;
+    for (DWORD i = 0; i < CHILD_REGION_ENTRIES; i++)
+    {
+        const BYTE t = base[(size_t)i * CHILD_STRIDE + CHILD_FREE_BYTE];
+        if (t != 0x18 && t != 0) used++;   // same counting: 0x18=free, 0=never-used
+    }
+    return used * 100 / CHILD_REGION_ENTRIES;
 }
 
 static DWORD WINAPI PoolAutoKickThread(LPVOID p)
@@ -122,7 +144,13 @@ static DWORD WINAPI PoolAutoKickThread(LPVOID p)
         DWORD svr = *(volatile DWORD*)(ULONG_PTR)SV_RUNNING;
         if (!svr || *(volatile BYTE*)(ULONG_PTR)(svr + 0x0C) == 0) continue;
 
-        const DWORD pct = PoolParentUsedPct();
+        // the hottest of the three pools drives the valve
+        const DWORD pctP = PoolParentUsedPct();
+        const DWORD pctC0 = PoolChildUsedPct(0);
+        const DWORD pctC1 = PoolChildUsedPct(1);
+        DWORD pct = pctP; const char* which = "parent";
+        if (pctC0 > pct) { pct = pctC0; which = "child0"; }
+        if (pctC1 > pct) { pct = pctC1; which = "child1"; }
         if (pct < (DWORD)g_poolkick_pct) continue;
 
         const DWORD now = GetTickCount();
@@ -145,9 +173,9 @@ static DWORD WINAPI PoolAutoKickThread(LPVOID p)
         }
 
         if (kicked >= 0)
-            Log("poolautokick: parent %d%% -> kicked bot %d (the pump will re-fill)", pct, kicked);
+            Log("poolautokick: %s %d%% (parent %d%% child %d%%/%d%%) -> kicked bot %d (the pump will re-fill)", which, pct, pctP, pctC0, pctC1, kicked);
         else
-            Log("poolautokick: parent %d%% but no bot slots to kick", pct);
+            Log("poolautokick: %s %d%% but no bot slots to kick", which, pct);
     }
 }
 
