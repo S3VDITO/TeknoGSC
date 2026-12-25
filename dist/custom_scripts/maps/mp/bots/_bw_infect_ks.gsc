@@ -218,9 +218,13 @@ infx_spawn_team_kit()
 	   repaints the streak HUD natively; our queue lives in infx_held only. */
 }
 
-// the zombie ghillie re-apply: after the stock spawn model assignment (the loadout
-// path) has finished - the stock model mechanism via the game-table value-call, the
-// same mechanism playermodelforweapon uses
+// the zombie ghillie: UNIVERSAL per map. The stock model assignment (the loadout path)
+// finishes right after onspawnplayer, so this re-applies delayed. The recipe: the C#
+// jugg sequence (DetachAll + ShowAllParts drops the stock-spawn head/attachments that
+// would otherwise stick out of the ghillie), then the stock mptype main from the game
+// table (setplayermodels() fills game[axis_model]["GHILLIE"] per-map environment at
+// init - dome=desert, urban maps=urban, ...), with the direct body-xmodel fallback
+// (mp_body_opforce_ghillie_<env>_sniper - the FF-verified naming) if the table is empty
 infx_zombie_ghillie()
 {
 	self endon( "disconnect" );
@@ -232,9 +236,20 @@ infx_zombie_ghillie()
 		return;
 	}
 
+	self detachall();
+	self showallparts();
+
 	if ( isdefined( game["axis_model"][ "GHILLIE" ] ) )
 	{
 		self [[ game["axis_model"][ "GHILLIE" ] ]]();
+		return;
+	}
+
+	env = getmapcustom( "environment" );
+
+	if ( isdefined( env ) && env != "" )
+	{
+		self setmodel( "mp_body_opforce_ghillie_" + env + "_sniper" );
 	}
 }
 
