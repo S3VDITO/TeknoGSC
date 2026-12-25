@@ -108,12 +108,11 @@ infx_spawn_team_kit()
 		self setclientdvar( "bg_viewBobAmplitudeSprinting", "0 0" );
 
 		// the stock GHILLIE model: setplayermodels() fills game[team_model]["GHILLIE"] with
-		// the mptype main fn for the map's environment at init (setghilliemodels); the stock
-		// applies models at spawn through exactly this value-call (playermodelforweapon)
-		if ( isdefined( game["axis_model"][ "GHILLIE" ] ) )
-		{
-			self [[ game["axis_model"][ "GHILLIE" ] ]]();
-		}
+		// the mptype main fn for the map's environment at init (setghilliemodels, dome =
+		// desert). Applied DELAYED: the stock spawn assigns the default model by the loadout
+		// primary right after onspawnplayer (playermodelforweapon from _class) - an inline
+		// call here gets overwritten (the same order problem the loadout had)
+		self thread infx_zombie_ghillie();
 
 		// the zombie LOADOUT (v0.6.0 recipe): NO primary (a primary pistol is rejected by
 		// giveloadout = weaponless bot, bb963e9), a random pistol with the TACTICAL KNIFE as
@@ -216,6 +215,26 @@ infx_spawn_team_kit()
 		self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
 		self setplayerdata( "killstreaksState", "countToNext", 5 );
 		self setplayerdata( "killstreaksState", "nextIndex", 1 );
+	}
+}
+
+// the zombie ghillie re-apply: after the stock spawn model assignment (the loadout
+// path) has finished - the stock model mechanism via the game-table value-call, the
+// same mechanism playermodelforweapon uses
+infx_zombie_ghillie()
+{
+	self endon( "disconnect" );
+
+	wait 1.5;
+
+	if ( !isalive( self ) )
+	{
+		return;
+	}
+
+	if ( isdefined( game["axis_model"][ "GHILLIE" ] ) )
+	{
+		self [[ game["axis_model"][ "GHILLIE" ] ]]();
 	}
 }
 
@@ -1330,6 +1349,9 @@ infx_streak_table_probe()
 	names[ 8 ] = "specialty_autospot_ks_pro";
 	names[ 9 ] = "_specialty_blastshield_ks_pro";
 	names[ 10 ] = "specialty_scavenger_ks_pro";
+
+	setarchive( "printconsole", "INFECT TBL: env=" + getmapcustom( "environment" ) + " ghillie_axis=" + isdefined( game["axis_model"][ "GHILLIE" ] ) + " ghillie_allies=" + isdefined( game["allies_model"][ "GHILLIE" ] ) );
+	setarchive( "printconsole", "INFECT TBL: sniper_axis=" + isdefined( game["axis_model"][ "SNIPER" ] ) + " assault_axis=" + isdefined( game["axis_model"][ "ASSAULT" ] ) );
 
 	wait 2;
 
