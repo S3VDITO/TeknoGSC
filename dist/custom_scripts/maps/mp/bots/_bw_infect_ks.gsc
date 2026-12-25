@@ -758,7 +758,9 @@ infx_hud_progress()
 		{
 			if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
 			{
-				self.infx_hud_hint settext( "^2[4]^7 - throw the marker!" );
+				// the native button glyph tokens render in any hud text (the renderer parses
+				// {{+action}} at draw time, the same way the stock localized hints do)
+				self.infx_hud_hint settext( "^2{{+attack}}^7 Throw the marker!" );
 				self.infx_hud_hint.alpha = 0.9;
 			}
 			else
