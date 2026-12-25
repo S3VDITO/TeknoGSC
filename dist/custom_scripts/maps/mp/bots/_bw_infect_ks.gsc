@@ -423,6 +423,11 @@ infx_reward_bomber()
 	// the stock heli delivers OUR ammo crate (the assault table wiped to our think)
 	self.infx_crate_content = "ammo";
 	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_assault", 1, 1 );
+
+	// the C# slot-0 light: the FIRST hud slot = the current earned streak (the stock
+	// earned path lights the loadout slot 1; the C# wrote slot 0 directly)
+	self setplayerdata( "killstreaksState", "hasStreak", 0, 1 );
+	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
 }
 
 // the stock callstrike path formulas (_airstrike.gsc 653-700), non-stealth numbers:
@@ -607,6 +612,8 @@ infx_reward_ammocrate()
 
 	self.infx_crate_content = "sniper";
 	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_assault", 1, 1 );
+	self setplayerdata( "killstreaksState", "hasStreak", 0, 1 );
+	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
 }
 
 // the C# GiveKillstreak/Updater-style killstreaksState writes - the STOCK killstreak HUD
@@ -1267,6 +1274,8 @@ infx_reward_vest()
 
 	// FULL STOCK: the stock deployable-vest marker -> the stock armor box flow
 	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "deployable_vest", 1, 1 );
+	self setplayerdata( "killstreaksState", "hasStreak", 0, 1 );
+	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "deployable_vest" ) );
 }
 
 infx_apply_vest_armor()
@@ -1298,6 +1307,8 @@ infx_reward_jugg()
 	// FULL STOCK: the stock jugg marker -> the stock C130 flyby -> OUR jugg kit crate
 	// (the juggernaut table wiped to our think)
 	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_juggernaut", 1, 1 );
+	self setplayerdata( "killstreaksState", "hasStreak", 0, 1 );
+	self setplayerdata( "killstreaksState", "icons", 0, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_juggernaut" ) );
 }
 
 // the crate content: the C# Juggernaut case (CarePackage.cs Juggernaut + Perks.AllPerksBonus):
