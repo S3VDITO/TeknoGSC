@@ -54,6 +54,14 @@ infx_ks_init()
 	maps\mp\bots\_bw_stock_local::addcratetype( "infect_juggernaut", "jugg", 1, ::infx_jugg_cratethink );
 	level.cratemaxval[ "infect_juggernaut" ] = 1;
 
+	// the custom streak HUD shaders (OUR OWN hud - the killstreaksState writes are the
+	// VM-corruption class, so the queue is drawn with client hud elems instead)
+	precacheshader( "dpad_killstreak_carepackage" );
+	precacheshader( "dpad_killstreak_deployable_vest" );
+	precacheshader( "dpad_killstreak_airdrop_juggernaut" );
+	precacheshader( "dpad_killstreak_ac130" );
+	precacheshader( "white" );
+
 	// dvar-gated synthetic test of the bomber-marker activation glue (the mapedit_selftest
 	// pattern): +set infx_selftest 1 -> a fake marker entity notifies "explode" into
 	// infx_bomber_marker_activate - the new glue runs end-to-end (owner checks -> jet
@@ -193,6 +201,9 @@ infx_spawn_team_kit()
 		sload[ "loadoutSecondaryCamo" ] = "none";
 		sload[ "loadoutSecondaryReticle" ] = "none";
 		self.pers[ "gamemodeLoadout" ] = sload;
+
+		// the custom streak HUD: created once per human (the queue repaints it on push/pop)
+		self thread infx_hud_create();
 
 		// the equipment top-up runs AFTER the loadout lands (a direct give here would be
 		// wiped with everything else); the betty only if the loadout did not provide it
@@ -581,11 +592,185 @@ infx_reward_ammocrate()
 //                         doc130flyby C130 -> our jugg crate (the specialist bonus)
 //   ac130              -> the STOCK tryuseac130 via the level-field value-call (the
 //                         original ride: camera + three cannons + thermal)
-// EMPTIED: the killstreaksState writes are the VM-corruption class (see the spawn-kit
-// comment). The queue bookkeeping lives purely in infx_held; the stock respawn repaints
-// the streak HUD.
+// EMPTIED the killstreaksState writes - now the REAL repaint of OUR OWN hud elems (see
+// infx_hud_create): the held charges as the dpad icons + the count text
 infx_held_hud()
 {
+	if ( !isdefined( self.infx_hud_icons ) )
+		return;
+
+	for ( i = 0; i < 4; i++ )
+	{
+		icon = self.infx_hud_icons[ i ];
+
+		if ( !isdefined( icon ) )
+			continue;
+
+		if ( isdefined( self.infx_held ) && i < self.infx_held.size )
+		{
+			icon maps\mp\bots\_bw_stock_local::setshader( infx_hud_shader( self.infx_held[ i ] ), 40, 40 );
+			icon.alpha = 1;
+		}
+		else
+		{
+			icon.alpha = 0;
+		}
+	}
+
+	if ( isdefined( self.infx_hud_count ) )
+	{
+		if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
+		{
+			self.infx_hud_count settext( "^2" + self.infx_held.size );
+			self.infx_hud_count.alpha = 1;
+		}
+		else
+		{
+			self.infx_hud_count.alpha = 0;
+		}
+	}
+}
+
+// the tier -> the dpad shader
+infx_hud_shader( content )
+{
+	if ( content == "infect_vest" )
+		return "dpad_killstreak_deployable_vest";
+
+	if ( content == "infect_juggernaut" )
+		return "dpad_killstreak_airdrop_juggernaut";
+
+	if ( content == "ac130" )
+		return "dpad_killstreak_ac130";
+
+	return "dpad_killstreak_carepackage";
+}
+
+// the custom streak HUD: 4 icon slots stacked vertically + the count text, bottom-right.
+// HUMANS ONLY, created once per player, repainted by infx_held_hud on every push/pop.
+// Pure client hud elems - zero playerdata, the stock display channel is not touched.
+infx_hud_create()
+{
+	self endon( "disconnect" );
+
+	if ( isdefined( self.infx_hud_icons ) )
+		return;
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+		return;
+
+	self.infx_hud_icons = [];
+
+	for ( i = 0; i < 4; i++ )
+	{
+		icon = self maps\mp\bots\_bw_stock_local::createicon( "white", 40, 40 );
+		icon maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150 - i * 46, -120, 0 );
+		icon.sort = 3;
+		icon.alpha = 0;
+		self.infx_hud_icons[ self.infx_hud_icons.size ] = icon;
+	}
+
+	self.infx_hud_count = self maps\mp\bots\_bw_stock_local::createfontstring( "objective", 1.6 );
+	self.infx_hud_count maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -100, -95, 0 );
+	self.infx_hud_count.sort = 3;
+	self.infx_hud_count.color = ( 0.2, 0.9, 0.2 );
+	self.infx_hud_count.glowcolor = ( 0.1, 0.6, 0.1 );
+	self.infx_hud_count.alpha = 0;
+
+	// the ladder progress bar: the dark background + the green fill anchored to its LEFT
+	// edge (setpoint to the bg elem - the fill grows right as the width is re-set)
+	barbg = self maps\mp\bots\_bw_stock_local::createicon( "white", 124, 10 );
+	barbg maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -72, 0 );
+	barbg.color = ( 0.05, 0.05, 0.05 );
+	barbg.alpha = 0.55;
+	barbg.sort = 2;
+	self.infx_hud_barbg = barbg;
+
+	barfill = self maps\mp\bots\_bw_stock_local::createicon( "white", 2, 8 );
+	barfill maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM LEFT", barbg, 2, 0, 0 );
+	barfill.color = ( 0.2, 0.85, 0.2 );
+	barfill.alpha = 0.85;
+	barfill.sort = 3;
+	self.infx_hud_barfill = barfill;
+
+	// the call hint: shown while the queue holds charges
+	hint = self maps\mp\bots\_bw_stock_local::createfontstring( "objective", 1.3 );
+	hint maps\mp\bots\_bw_stock_local::setpoint( "BOTTOM RIGHT", "BOTTOM RIGHT", -150, -56, 0 );
+	hint.sort = 3;
+	hint.color = ( 0.75, 0.95, 0.75 );
+	hint.alpha = 0;
+	self.infx_hud_hint = hint;
+
+	self thread infx_hud_progress();
+}
+
+// the ladder progress bar repaint: the kills within the current segment [prevTier..nextTier]
+// scaled over the 120px bar + the call hint visibility. Called per kill and on push/pop.
+infx_hud_progress()
+{
+	if ( !isdefined( self.infx_hud_barfill ) )
+		return;
+
+	self endon( "disconnect" );
+
+	tiers[ 0 ] = 1;
+	tiers[ 1 ] = 5;
+	tiers[ 2 ] = 9;
+	tiers[ 3 ] = 18;
+	tiers[ 4 ] = 30;
+
+	for ( ;; )
+	{
+		streak = ( isdefined( self.infx_streak ) ) ? self.infx_streak : 0;
+		next = 0;
+		prev = 0;
+
+		foreach ( t in tiers )
+		{
+			if ( t > streak )
+			{
+				next = t;
+				break;
+			}
+
+			prev = t;
+		}
+
+		frac = 1;
+
+		if ( next > 0 )
+			frac = ( streak - prev ) / ( next - prev );
+
+		if ( frac < 0 )
+			frac = 0;
+
+		if ( isdefined( self.infx_hud_barfill ) )
+		{
+			w = 2 + int( 120 * frac );
+
+			if ( w > 120 )
+				w = 120;
+
+			self.infx_hud_barfill maps\mp\bots\_bw_stock_local::setshader( "white", w, 8 );
+		}
+
+		if ( isdefined( self.infx_hud_hint ) )
+		{
+			if ( isdefined( self.infx_held ) && self.infx_held.size > 0 )
+			{
+				self.infx_hud_hint settext( "^2[4]^7 - throw the marker!" );
+				self.infx_hud_hint.alpha = 0.9;
+			}
+			else
+			{
+				self.infx_hud_hint.alpha = 0;
+			}
+		}
+
+		// the ladder moves on kills and on push/pop - a 0.5s poll keeps the bar honest
+		// without touching the kill path (waittill chains die with the thread on disconnect)
+		wait 0.5;
+	}
 }
 
 infx_held_push( content )
