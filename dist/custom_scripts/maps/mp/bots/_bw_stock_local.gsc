@@ -207,10 +207,45 @@ is_later_in_alphabet( var_0, var_1 )
     return stricmp( var_0, var_1 ) > 0;
 }
 
+// --- common_scripts/utility::issp ---
+issp()
+{
+    if ( !isdefined( level.issp ) )
+        level.issp = !maps\mp\bots\_bw_stock_local::string_starts_with( getdvar( "mapname" ), "mp_" );
+
+    return level.issp;
+}
+
 // --- common_scripts/utility::isweaponenabled ---
 isweaponenabled()
 {
     return !self.disabledweapon;
+}
+
+// --- common_scripts/utility::play_sound_in_space ---
+play_sound_in_space( var_0, var_1, var_2 )
+{
+    var_3 = spawn( "script_origin", ( 0.0, 0.0, 1.0 ) );
+
+    if ( !isdefined( var_1 ) )
+        var_1 = self.origin;
+
+    var_3.origin = var_1;
+
+    if ( maps\mp\bots\_bw_stock_local::issp() )
+    {
+        if ( isdefined( var_2 ) && var_2 )
+            var_3 playsoundasmaster( var_0, "sounddone" );
+        else
+            var_3 playsound( var_0, "sounddone" );
+    }
+    else if ( isdefined( var_2 ) && var_2 )
+        var_3 playsoundasmaster( var_0 );
+    else
+        var_3 playsound( var_0 );
+
+    var_3 waittill( "sounddone" );
+    var_3 delete();
 }
 
 // --- common_scripts/utility::random ---
@@ -232,6 +267,21 @@ resetusability()
 {
     self.disabledusability = 0;
     self enableusability();
+}
+
+// --- common_scripts/utility::string_starts_with ---
+string_starts_with( var_0, var_1 )
+{
+    if ( var_0.size < var_1.size )
+        return 0;
+
+    for ( var_2 = 0; var_2 < var_1.size; var_2++ )
+    {
+        if ( tolower( var_0[var_2] ) != tolower( var_1[var_2] ) )
+            return 0;
+    }
+
+    return 1;
 }
 
 // --- common_scripts/utility::trigger_off ---
@@ -11204,6 +11254,27 @@ deleteuseent( var_0 )
     self endon( "death" );
     var_0 waittill( "death" );
     self delete();
+}
+
+// --- maps/mp/killstreaks/_airdrop::detonatetrap ---
+detonatetrap( var_0, var_1, var_2 )
+{
+    var_1 endon( "death" );
+    var_0 rotatevelocity( ( 0.0, 300.0, 0.0 ), 3 );
+    var_0 setmodel( "prop_suitcase_bomb" );
+    var_3 = var_1.origin;
+    thread maps\mp\bots\_bw_stock_local::play_sound_in_space( "javelin_clu_lock", var_3 );
+    wait 1.0;
+    var_4 = var_3 + ( 0.0, 0.0, 1.0 ) - var_3;
+    playfx( level.chopper_fx["explode"]["death"]["cobra"], var_3, var_4 );
+    thread maps\mp\bots\_bw_stock_local::play_sound_in_space( "cobra_helicopter_crash", var_3 );
+
+    if ( isdefined( var_2 ) )
+        var_0 radiusdamage( var_3, 400, 200, 50, var_2, "MOD_EXPLOSIVE", "airdrop_trap_explosive_mp" );
+    else
+        var_0 radiusdamage( var_3, 400, 200, 50, undefined, "MOD_EXPLOSIVE", "airdrop_trap_explosive_mp" );
+
+    var_1 maps\mp\bots\_bw_stock_local::deletecrate();
 }
 
 // --- maps/mp/killstreaks/_airdrop::doc130flyby ---

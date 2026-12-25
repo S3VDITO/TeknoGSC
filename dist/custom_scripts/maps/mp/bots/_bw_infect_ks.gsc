@@ -5,8 +5,11 @@
 // killstreaksState) - that mechanism is the 0x4DECA6 crash class on this build (rejected
 // forever, verified twice). The GAMEPLAY is ported 1:1, the DELIVERY is native:
 //   - kill ladder on OWN counters (kills without dying, reset on death/conversion), for
-//     SURVIVORS only: 1 bomber crate run, 5 ammo crate, 9 vest (200 hp), 18 jugg
-//     (500/2000), 30 ac130 (the C# cannons-on-foot style)
+//     SURVIVORS only: 1 bomber crate run (marker-invoked for humans - the stock airdrop
+//     marker UX with the activation re-routed to our jet craterun), 5 ammo crate, 9 vest
+//     (200 hp), 18 jugg (500/2000), 30 ac130 (the C# cannons-on-foot style)
+//   - an INFECTED grabbing any survivor crate detonates it (the stock trapcratethink /
+//     detonatetrap: suitcase bomb, the lock beat, radiusdamage credited to the crate owner)
 //   - zombie spawn: move speed 1.35, 65 hp, a random tactical-knife pistol (the melee
 //     prop, ammo zeroed), the throwing knife, the Tactical Insertion perk, one stinger
 //     rocket (native engine lock hits the stock aircraft)
@@ -38,6 +41,16 @@ infx_ks_init()
 	level.cratemaxval[ "infect_sniper" ] = 1;
 	maps\mp\bots\_bw_stock_local::addcratetype( "infect_vest", "vest", 1, ::infx_vest_cratethink );
 	level.cratemaxval[ "infect_vest" ] = 1;
+
+	// dvar-gated synthetic test of the bomber-marker activation glue (the mapedit_selftest
+	// pattern): +set infx_selftest 1 -> a fake marker entity notifies "explode" into
+	// infx_bomber_marker_activate - the new glue runs end-to-end (owner checks -> jet
+	// craterun -> crate lands)
+	if ( getdvarint( "infx_selftest" ) > 0 )
+	{
+		setarchive( "printconsole", "INFECT SELFTEST: armed (T+25 marker, T+30 trap)" );
+		level thread infx_bomber_marker_selftest();
+	}
 }
 
 // the stock killstreak dispatcher table: re-route the helicopter handler to OUR bomber run
@@ -239,7 +252,10 @@ infx_ladder_check()
 }
 
 // ================================================================================================
-// reward 1: the stock stealth-bomber crate run
+// reward 1: the bomber crate run - humans call it in VIA THE MARKER (the stock airdrop
+// marker UX, same shape as rewards 5/9), bots instant (markers unthrowable for test
+// clients). The marker throw re-routes to OUR jet craterun - the stock activation
+// (airdropmarkeractivate -> doflyby) would fly the heli carrier instead.
 // ================================================================================================
 infx_reward_bomber()
 {
@@ -247,7 +263,14 @@ infx_reward_bomber()
 
 	setarchive( "printconsole", "INFECT KS: " + self.name + " earned the bomber crate run (1)" );
 	self iprintlnbold( &"MP_KILLSTREAK_HELICOPTER_INBOUND" );
-	self thread infx_jet_craterun( self.origin );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		self thread infx_jet_craterun( self.origin );
+		return;
+	}
+
+	self infx_grant_marker( "infect_bomber" );
 }
 
 // the stock callstrike path formulas (_airstrike.gsc 653-700), non-stealth numbers:
@@ -351,6 +374,13 @@ infx_crate_capturewait( crate, owner )
 
 	crate waittill( "captured", captor );
 
+	// an infected grabbed the crate: the stock trap detonation, no content
+	if ( isdefined( captor ) && isdefined( captor.team ) && captor.team == "axis" )
+	{
+		infx_crate_trap_explode( crate, captor );
+		return;
+	}
+
 	if ( isdefined( captor ) )
 	{
 		captor playlocalsound( "ammo_crate_use" );
@@ -422,7 +452,19 @@ infx_grant_marker( streak )
 	self iprintlnbold( "^2Throw the marker to call in the package!" );
 
 	self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, streak );
-	self thread maps\mp\bots\_bw_stock_local::watchairdropmarker( undefined, undefined, streak );
+
+	// the bomber re-routes the ACTIVATION: the stock watchairdropmarker hands the marker
+	// to the stock airdropmarkeractivate -> doflyby = the heli carrier; our watch keeps
+	// the stock marker mechanics (tracking fields + stuck-detonate) and calls the jet
+	// craterun at the marker position instead
+	if ( streak == "infect_bomber" )
+	{
+		self thread infx_watch_bombermarker();
+	}
+	else
+	{
+		self thread maps\mp\bots\_bw_stock_local::watchairdropmarker( undefined, undefined, streak );
+	}
 
 	// one-shot: take the marker back after OUR marker is thrown (the stock take-back runs
 	// through watchairdropweaponchange -> pers[killstreaks] - the crash class - skipped)
@@ -440,6 +482,57 @@ infx_grant_marker( streak )
 	self takeweapon( "airdrop_marker_mp" );
 }
 
+// the stock watchairdropmarker shape verbatim (one-shot: the marker is taken back after
+// the first throw, so the watch exits with the activation)
+infx_watch_bombermarker()
+{
+	level endon( "game_ended" );
+	self endon( "disconnect" );
+
+	for ( ;; )
+	{
+		self waittill( "grenade_fire", gent, gweap );
+
+		if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
+		{
+			continue;
+		}
+
+		self.threwairdropmarker = 1;
+		gent thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
+		gent.owner = self;
+		gent.weaponname = gweap;
+		gent thread infx_bomber_marker_activate();
+		return;
+	}
+}
+
+// the stock airdropmarkeractivate shape: the marker lands ("explode"), the owner checks
+// (emp/airdenied), then OUR jet craterun at the marker position - the stock path would
+// hand the position to the heli doflyby
+infx_bomber_marker_activate()
+{
+	level endon( "game_ended" );
+
+	self waittill( "explode", pos );
+	owner = self.owner;
+
+	if ( !isdefined( owner ) )
+	{
+		return;
+	}
+
+	if ( owner maps\mp\bots\_bw_stock_local::isemped() || owner maps\mp\bots\_bw_stock_local::isairdenied() )
+	{
+		return;
+	}
+
+	wait 0.05;
+
+	setarchive( "printconsole", "INFECT KS: bomber marker landed, jet craterun called" );
+	owner thread infx_jet_craterun( pos );
+}
+
 // our crate type thinks (the stock killstreakcratethink shape, our apply): self = the
 // crate, var_0 = the droptype. The stock capture thinks notify "captured" with the capturer.
 infx_sniper_cratethink( var_0 )
@@ -453,6 +546,14 @@ infx_sniper_cratethink( var_0 )
 	for ( ;; )
 	{
 		self waittill( "captured", captor );
+
+		// an infected grabbed the crate: the stock trap detonation, no content (detonatetrap
+		// owns the crate lifecycle from here - no outer delete)
+		if ( isdefined( captor ) && isdefined( captor.team ) && captor.team == "axis" )
+		{
+			infx_crate_trap_explode( self, captor );
+			return;
+		}
 
 		if ( isdefined( captor ) )
 		{
@@ -476,6 +577,13 @@ infx_vest_cratethink( var_0 )
 	for ( ;; )
 	{
 		self waittill( "captured", captor );
+
+		// an infected grabbed the crate: the stock trap detonation, no content
+		if ( isdefined( captor ) && isdefined( captor.team ) && captor.team == "axis" )
+		{
+			infx_crate_trap_explode( self, captor );
+			return;
+		}
 
 		if ( isdefined( captor ) )
 		{
@@ -715,6 +823,21 @@ infx_ammo_box()
 	self playlocalsound( "new_weapon_unlocks" );
 }
 
+// an INFECTED grabbed a survivor crate: the stock trap detonation - the suitcase bomb
+// (the trapcratethink bomb shape verbatim: bomb + killcament at the bullettraced floor
+// point), then the localized detonatetrap: rotate + swap model, the lock sound, the 1s
+// beat, the cobra explosion fx, radiusdamage 400/200/50 credited to the crate owner,
+// deletecrate. detonatetrap owns the crate lifecycle from here.
+infx_crate_trap_explode( crate, captor )
+{
+	bomb = spawn( "script_model", crate.origin );
+	trace = bullettrace( bomb.origin, bomb.origin + ( 100, 100, 128 ), 0, bomb );
+	bomb.killcament = spawn( "script_model", trace[ "position" ] );
+	bomb setscriptmoverkillcam( "explosive" );
+	setarchive( "printconsole", "INFECT KS: an infected grabbed the crate - trap detonation" );
+	captor thread maps\mp\bots\_bw_stock_local::detonatetrap( bomb, crate, crate.owner );
+}
+
 // the 60s lifetime cap: an uncaptured crate (bots cannot hold use) gets cleaned up
 infx_crate_timeout( crate )
 {
@@ -732,4 +855,54 @@ infx_crate_timeout( crate )
 	{
 		crate maps\mp\bots\_bw_stock_local::deletecrate();
 	}
+}
+
+// the bomber-marker selftest (dvar infx_selftest): T+25s (post-prematch) a fake marker
+// entity notifies "explode" into infx_bomber_marker_activate - the owner is the first bot
+// (the only untested surface is isemped/isairdenied on a bot; the human path is the same
+// stock call chain live-verified on ranks 5/9)
+infx_bomber_marker_selftest()
+{
+	level endon( "game_ended" );
+
+	wait 25;
+
+	bot = undefined;
+
+	foreach ( p in level.players )
+	{
+		if ( p maps\mp\bots\_bot_utility::is_bot() )
+		{
+			bot = p;
+			break;
+		}
+	}
+
+	if ( !isdefined( bot ) )
+	{
+		return;
+	}
+
+	dummy = spawn( "script_model", bot.origin + ( 256, 0, 64 ) );
+	dummy.owner = bot;
+	dummy thread infx_bomber_marker_activate();
+	wait 0.5;
+	setarchive( "printconsole", "INFECT SELFTEST: fake marker explode at " + int( dummy.origin[ 0 ] ) + "," + int( dummy.origin[ 1 ] ) );
+	dummy notify( "explode", dummy.origin );
+	wait 1;
+	dummy delete();
+
+	// phase 2: the trap-detonation glue (a zombie pickup lands here) - the fake crate is a
+	// plain script_model (deletecrate skips the undefined objectives/bomb), the bot takes
+	// the 200 radius damage as the would-be captor
+	wait 5;
+
+	if ( !isalive( bot ) )
+	{
+		return;
+	}
+
+	setarchive( "printconsole", "INFECT SELFTEST: trap detonation" );
+	fakecrate = spawn( "script_model", bot.origin + ( 0, 0, 24 ) );
+	infx_crate_trap_explode( fakecrate, bot );
 }
