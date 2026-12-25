@@ -210,15 +210,20 @@ infx_spawn_team_kit()
 		self.maxhealth = 100;
 
 		// the C# HumanStartPack HUD setup: the ladder tiers grayed into the streak slots
-		// (icons without hasStreak), the count running toward the first rank
-		self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
-		self setplayerdata( "killstreaksState", "hasStreak", 1, 0 );
-		self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "deployable_vest" ) );
-		self setplayerdata( "killstreaksState", "hasStreak", 2, 0 );
-		self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_juggernaut" ) );
-		self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
-		self setplayerdata( "killstreaksState", "countToNext", 5 );
-		self setplayerdata( "killstreaksState", "nextIndex", 1 );
+		// (icons without hasStreak), the count running toward the first rank.
+		// HUMANS ONLY: bots have no HUD, and the setplayerdata burst x17 at the refill wave
+		// was in the STACK_OVERFLOW crash window (the entry storm at 1/sec)
+		if ( !self maps\mp\bots\_bot_utility::is_bot() )
+		{
+			self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
+			self setplayerdata( "killstreaksState", "hasStreak", 1, 0 );
+			self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "deployable_vest" ) );
+			self setplayerdata( "killstreaksState", "hasStreak", 2, 0 );
+			self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_juggernaut" ) );
+			self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
+			self setplayerdata( "killstreaksState", "countToNext", 5 );
+			self setplayerdata( "killstreaksState", "nextIndex", 1 );
+		}
 	}
 }
 
@@ -248,6 +253,12 @@ infx_zombie_ghillie()
 infx_survivor_equipment()
 {
 	self endon( "disconnect" );
+
+	// bots: no HUD, no betty AI surface - skip the whole top-up
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		return;
+	}
 
 	wait 1.5;
 
