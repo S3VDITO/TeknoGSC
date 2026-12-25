@@ -10560,18 +10560,6 @@ airdropdetonateonstuck()
     self detonate();
 }
 
-// --- maps/mp/killstreaks/_airdrop::beginairdropmarkertracking ---
-beginairdropmarkertracking()
-{
-    level endon( "game_ended" );
-    self notify( "beginAirDropMarkerTracking" );
-    self endon( "beginAirDropMarkerTracking" );
-    self endon( "death" );
-    self endon( "disconnect" );
-    maps\mp\bots\_bw_stock_local::waittill_any( "grenade_fire", "weapon_change" );
-    maps\mp\bots\_bw_stock_local::_enableusability();
-}
-
 // --- maps/mp/killstreaks/_airdrop::cratemodelplayerupdater ---
 cratemodelplayerupdater( var_0, var_1 )
 {
@@ -11128,27 +11116,6 @@ validateopenconditions( var_0 )
         return 0;
 
     return 1;
-}
-
-// --- maps/mp/killstreaks/_airdrop::watchairdropmarkerusage ---
-watchairdropmarkerusage( var_0, var_1, var_2 )
-{
-    level endon( "game_ended" );
-    self notify( "watchAirDropMarkerUsage" );
-    self endon( "watchAirDropMarkerUsage" );
-    self endon( "disconnect" );
-    self endon( "markerDetermined" );
-
-    for (;;)
-    {
-        self waittill( "grenade_pullback", var_3 );
-
-        if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( var_3 ) )
-            continue;
-
-        maps\mp\bots\_bw_stock_local::_disableusability();
-        maps\mp\bots\_bw_stock_local::beginairdropmarkertracking();
-    }
 }
 
 // --- maps/mp/killstreaks/_helicopter::exceededmaxlittlebirds ---

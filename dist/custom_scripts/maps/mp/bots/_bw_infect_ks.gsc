@@ -54,6 +54,18 @@ infx_ks_init()
 	maps\mp\bots\_bw_stock_local::addcratetype( "infect_juggernaut", "jugg", 1, ::infx_jugg_cratethink );
 	level.cratemaxval[ "infect_juggernaut" ] = 1;
 
+	// THE FULL-STOCK AIRDROPS (the user directive): the stock killstreak system delivers
+	// (the stock marker + the stock heli/C130 + the stock use machinery - no re-routes,
+	// no custom watches), OUR crate is the content: the assault table WIPED and
+	// re-registered with our unified think (the content dispatch by the earner's pending
+	// earn), the juggernaut table wiped to our jugg kit think (the stock C130 delivers it)
+	level.cratetypes[ "airdrop_assault" ] = [];
+	maps\mp\bots\_bw_stock_local::addcratetype( "airdrop_assault", "supply", 1, ::infx_unified_cratethink );
+	level.cratemaxval[ "airdrop_assault" ] = 1;
+	level.cratetypes[ "airdrop_juggernaut" ] = [];
+	maps\mp\bots\_bw_stock_local::addcratetype( "airdrop_juggernaut", "jugg", 1, ::infx_jugg_cratethink );
+	level.cratemaxval[ "airdrop_juggernaut" ] = 1;
+
 	// the custom streak HUD shaders (OUR OWN hud - the killstreaksState writes are the
 	// VM-corruption class, so the queue is drawn with client hud elems instead)
 	precacheshader( "dpad_killstreak_carepackage" );
@@ -202,6 +214,13 @@ infx_spawn_team_kit()
 		sload[ "loadoutSecondaryBuff" ] = "specialty_null";
 		sload[ "loadoutSecondaryCamo" ] = "none";
 		sload[ "loadoutSecondaryReticle" ] = "none";
+		// THE KILLSTREAK LOADOUT (the user directive): our ladder tiers ARE the player's
+		// chosen killstreaks - the stock spawn init paints the HUD slots with them natively
+		// and the ladder grants go through the stock EARNED path of givekillstreak
+		sload[ "loadoutKillstreak1" ] = "airdrop_assault";
+		sload[ "loadoutKillstreak2" ] = "deployable_vest";
+		sload[ "loadoutKillstreak3" ] = "airdrop_juggernaut";
+		sload[ "loadoutStreakType" ] = "assault";
 		self.pers[ "gamemodeLoadout" ] = sload;
 
 		// the custom streak HUD: created once per human (the queue repaints it on push/pop)
@@ -400,7 +419,10 @@ infx_reward_bomber()
 		return;
 	}
 
-	infx_held_push( "infect_bomber" );
+	// FULL STOCK: the stock earned grant (the weapon + the slot + the HUD + the splash),
+	// the stock heli delivers OUR ammo crate (the assault table wiped to our think)
+	self.infx_crate_content = "ammo";
+	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_assault", 1, 1 );
 }
 
 // the stock callstrike path formulas (_airstrike.gsc 653-700), non-stealth numbers:
@@ -583,7 +605,8 @@ infx_reward_ammocrate()
 		return;
 	}
 
-	infx_held_push( "infect_sniper" );
+	self.infx_crate_content = "sniper";
+	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_assault", 1, 1 );
 }
 
 // the C# GiveKillstreak/Updater-style killstreaksState writes - the STOCK killstreak HUD
@@ -592,6 +615,49 @@ infx_reward_ammocrate()
 // mid-game events - never inside the spawn transition, never mid-death (v0.6.0). Our
 // calls: the push fires 0.05s+ after the death frame on a live earner, the pop on the
 // live thrower, the kit writes wait 0.25s post-spawn. Humans only.
+// the FULL-STOCK supply crate: the stock heli delivers OUR content (the assault droptype
+// table wiped to this think). The content = the EARNER's pending earn (rank1 = the ammo
+// box, rank5 = the sniper kit), deterministic via the crate owner. The zombie bomb-run:
+// an infected capture detonates the stock trap.
+infx_unified_cratethink( var_0 )
+{
+	self endon( "death" );
+	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Supply Crate", "all", "compass_objpoint_ammo_friendly" );
+	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
+	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
+	level thread maps\mp\bots\_bw_infect_ks::infx_register_crate( self );
+	level thread maps\mp\bots\_bw_infect_ks::infx_crate_timeout( self );
+
+	for ( ;; )
+	{
+		self waittill( "captured", captor );
+
+		if ( isdefined( captor ) && isdefined( captor.team ) && captor.team == "axis" )
+		{
+			maps\mp\bots\_bw_infect_ks::infx_crate_trap_explode( self, captor );
+			return;
+		}
+
+		if ( isdefined( captor ) )
+		{
+			captor playlocalsound( "ammo_crate_use" );
+			content = "ammo";
+
+			if ( isdefined( self.owner ) && isdefined( self.owner.infx_crate_content ) )
+				content = self.owner.infx_crate_content;
+
+			if ( content == "sniper" )
+				captor thread maps\mp\bots\_bw_infect_ks::infx_crate_sniper();
+			else
+				captor thread maps\mp\bots\_bw_infect_ks::infx_ammo_box();
+		}
+
+		maps\mp\bots\_bw_infect_ks::infx_unregister_crate( self );
+		self maps\mp\bots\_bw_stock_local::deletecrate();
+		return;
+	}
+}
+
 // the tier -> the killstreakTable name for the icon index
 infx_hud_icon( content )
 {
@@ -1199,7 +1265,8 @@ infx_reward_vest()
 		return;
 	}
 
-	infx_held_push( "infect_vest" );
+	// FULL STOCK: the stock deployable-vest marker -> the stock armor box flow
+	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "deployable_vest", 1, 1 );
 }
 
 infx_apply_vest_armor()
@@ -1228,7 +1295,9 @@ infx_reward_jugg()
 		return;
 	}
 
-	infx_held_push( "infect_juggernaut" );
+	// FULL STOCK: the stock jugg marker -> the stock C130 flyby -> OUR jugg kit crate
+	// (the juggernaut table wiped to our think)
+	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "airdrop_juggernaut", 1, 1 );
 }
 
 // the crate content: the C# Juggernaut case (CarePackage.cs Juggernaut + Perks.AllPerksBonus):
@@ -1442,7 +1511,8 @@ infx_reward_ac130()
 		return;
 	}
 
-	infx_held_push( "ac130" );
+	// FULL STOCK: the stock earned grant -> the stock weapon -> the stock AC130 ride
+	self thread maps\mp\bots\_bw_stock_local::givekillstreak( "ac130", 0, 0 );
 }
 
 // the C# fallback for BOTS: the three cannons as weapons on foot
