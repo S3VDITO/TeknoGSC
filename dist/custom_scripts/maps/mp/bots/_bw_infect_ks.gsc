@@ -179,6 +179,13 @@ infx_spawn_team_kit()
 		self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fnfiveseven_mp_xmags_tactical" );
 		self switchtoweapon( shotgun );
 
+		// the equipment: the betty into the lethal offhand + the flash tactical (the C# kit
+		// style - the AmmoBox carries the same pair)
+		self setoffhandprimaryclass( "other" );
+		self maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
+		self setoffhandsecondaryclass( "flash" );
+		self maps\mp\bots\_bw_stock_local::_giveweapon( "flash_grenade_mp" );
+
 		// the round-restart leak: a survivor carrying the juggernaut armor (500) or the
 		// vest (200) or the jugg flag from the previous round gets normalized back at the
 		// fresh spawn (the C# relies on a reconnect, which a round restart on Tekno does
