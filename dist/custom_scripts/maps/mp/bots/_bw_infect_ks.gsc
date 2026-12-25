@@ -651,6 +651,13 @@ infx_hud_shader( content )
 // Pure client hud elems - zero playerdata, the stock display channel is not touched.
 infx_hud_create()
 {
+	/* DISABLED (the 12-25 evening crash): the user's connect (the HUD create burst) collided
+	   with a crate landing in the same frame and the SL/INDEX table blew - 0x4DC85D reading
+	   0x3FFFFC (the 4MB table boundary), the same subsystem as the -249 MT_AllocIndex
+	   freeze. The stock cratesetupforuse objective icons run in that same frame. The HUD
+	   code stays for the SL-limit investigation (rizin the table base/limit first). */
+	return;
+
 	self endon( "disconnect" );
 
 	if ( isdefined( self.infx_hud_icons ) )
