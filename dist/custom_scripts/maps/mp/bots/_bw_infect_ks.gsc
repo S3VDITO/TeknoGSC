@@ -213,10 +213,9 @@ infx_spawn_team_kit()
 
 	/* the killstreaksState HUD grays REMOVED: the direct setplayerdata("killstreaksState")
 	   writes are the RE-CONFIRMED VM-corruption class on this build (v0.6.0 mid-death
-   corruption, the twice-verified 0x4DECA6 era, and the 12-25 MT_AllocIndex(-249)
+	   corruption, the twice-verified 0x4DECA6 era, and the 12-25 MT_AllocIndex(-249)
 	   SL-underflow freeze after a long session of HUD writes). The stock respawn flow
 	   repaints the streak HUD natively; our queue lives in infx_held only. */
-}
 }
 
 // the zombie ghillie re-apply: after the stock spawn model assignment (the loadout
@@ -567,6 +566,13 @@ infx_reward_ammocrate()
 //                         doc130flyby C130 -> our jugg crate (the specialist bonus)
 //   ac130              -> the STOCK tryuseac130 via the level-field value-call (the
 //                         original ride: camera + three cannons + thermal)
+// EMPTIED: the killstreaksState writes are the VM-corruption class (see the spawn-kit
+// comment). The queue bookkeeping lives purely in infx_held; the stock respawn repaints
+// the streak HUD.
+infx_held_hud()
+{
+}
+
 infx_held_push( content )
 {
 	self endon( "disconnect" );
@@ -588,11 +594,78 @@ infx_held_push( content )
 	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
 	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
 	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + self.infx_held.size + " streak(s) - throw the marker" );
-	self thread infx_held_hud()
+	self thread infx_held_hud();
+}
+
+// the persistent marker watch (the stock watchairdropmarker shape + the queue router):
+// the throw routes by the HEAD content - our activations for the bomber/ac130, and the
+// crate tiers ride THE BOMBER ARCHITECTURE (our jet; the stock heli doflyby is the
+// ghost surface and is gone)
+infx_watch_heldmarker()
 {
-	/* EMPTIED: the killstreaksState writes are the VM-corruption class (see the spawn-kit
-	   comment). The queue bookkeeping lives purely in infx_held; the stock respawn repaints
-	   the streak HUD. */
+	level endon( "game_ended" );
+	self endon( "disconnect" );
+
+	for ( ;; )
+	{
+		self waittill( "grenade_fire", gent, gweap );
+
+		if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
+			continue;
+
+		if ( !isdefined( self.infx_held ) || self.infx_held.size == 0 )
+			continue;
+
+		content = self.infx_held[ 0 ];
+
+		self.threwairdropmarker = 1;
+		gent thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
+		gent.owner = self;
+		gent.weaponname = gweap;
+
+		if ( content == "infect_bomber" )
+		{
+			gent thread infx_bomber_marker_activate();
+		}
+		else if ( content == "ac130" )
+		{
+			gent thread infx_ac130_marker_activate();
+		}
+		else
+		{
+			// sniper/vest/jugg: THE BOMBER ARCHITECTURE (our jet, our landing) - the stock
+			// airdropmarkeractivate -> doflyby -> the heli carrier is the ghost surface
+			gent thread infx_crate_marker_activate( content );
+		}
+
+		infx_held_pop( self );
+	}
+}
+
+// shift the queue and re-arm the marker for the next held charge (or clean up when empty)
+infx_held_pop( p )
+{
+	restored = [];
+
+	for ( i = 1; i < p.infx_held.size; i++ )
+		restored[ restored.size ] = p.infx_held[ i ];
+
+	p.infx_held = restored;
+
+	wait 0.5;
+
+	if ( !isdefined( p.infx_held ) || p.infx_held.size == 0 )
+	{
+		if ( p hasweapon( "airdrop_marker_mp" ) )
+			p takeweapon( "airdrop_marker_mp" );
+	}
+	else
+	{
+		maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
+		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
+	}
+
+	p thread infx_held_hud();
 }
 
 infx_hud_icon( content )
