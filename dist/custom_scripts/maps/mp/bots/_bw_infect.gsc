@@ -55,21 +55,24 @@ infx_init()
 	// THE wrap point: onspawnplayer is the conversion funnel - the round-start spawn, the
 	// first-infected draft, every kill-conversion and setinitialtonormalinfected all pass
 	// through it (each ends in _playerlogic::spawnplayer -> [[ level.onspawnplayer ]]())
-	// IDEMPOTENCE GUARD: if this ever runs twice on one level, the second wrap would store
-	// the WRAPPER as its own orig -> infx_onspawnplayer calling itself -> GSC stack overflow
-	// (crash_2240: STACK_OVERFLOW during the post-rotation bot refill). One wrap per level,
-	// ever.
-	if ( isdefined( level.infx_orig_onspawnplayer ) )
+	// IDEMPOTENCE + RE-WRAP: a round restart (map_restart) re-runs the stock main() which
+	// RE-ASSIGNS level.onspawnplayer/onplayerkilled to the stock functions - the old
+	// isdefined guard then skipped the re-wrap and the whole custom layer died after the
+	// first round restart ("the ladder disappears, the jugg/vest crates never come").
+	// Skip ONLY if our wrappers are still in place; otherwise re-wrap keeping the TRUE
+	// stock orig (the double-wrap self-call would still stack-overflow, so the equality
+	// check is the protection).
+	if ( !isdefined( level.onspawnplayer ) || level.onspawnplayer != ::infx_onspawnplayer )
 	{
-		return;
+		level.infx_orig_onspawnplayer = level.onspawnplayer;
+		level.onspawnplayer = ::infx_onspawnplayer;
 	}
 
-	level.infx_orig_onspawnplayer = level.onspawnplayer;
-	level.onspawnplayer = ::infx_onspawnplayer;
-
-	// the kill ladder (InfectedServer port) rides the kill callback
-	level.infx_orig_onplayerkilled = level.onplayerkilled;
-	level.onplayerkilled = ::infx_onplayerkilled;
+	if ( !isdefined( level.onplayerkilled ) || level.onplayerkilled != ::infx_onplayerkilled )
+	{
+		level.infx_orig_onplayerkilled = level.onplayerkilled;
+		level.onplayerkilled = ::infx_onplayerkilled;
+	}
 
 	thread maps\mp\bots\_bw_infect_ks::infx_ks_init();
 

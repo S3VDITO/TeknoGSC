@@ -229,7 +229,7 @@ infx_spawn_team_kit()
 	   writes are the RE-CONFIRMED VM-corruption class on this build (v0.6.0 mid-death
 	   corruption, the twice-verified 0x4DECA6 era, and the 12-25 MT_AllocIndex(-249)
 	   SL-underflow freeze after a long session of HUD writes). The stock respawn flow
-	   repaints the streak HUD natively; our queue lives in infx_held only. */
+	   repaints the streak HUD natively; our queue lives in infx_slots only. */
 }
 
 // the zombie ghillie: UNIVERSAL per map. The stock model assignment (the loadout path)
@@ -592,33 +592,6 @@ infx_reward_ammocrate()
 // mid-game events - never inside the spawn transition, never mid-death (v0.6.0). Our
 // calls: the push fires 0.05s+ after the death frame on a live earner, the pop on the
 // live thrower, the kit writes wait 0.25s post-spawn. Humans only.
-infx_held_hud()
-{
-	self endon( "disconnect" );
-
-	if ( self maps\mp\bots\_bot_utility::is_bot() )
-		return;
-
-	if ( !isdefined( self.infx_held ) )
-		self.infx_held = [];
-
-	for ( i = 0; i < 4; i++ )
-	{
-		if ( i < self.infx_held.size )
-		{
-			self setplayerdata( "killstreaksState", "hasStreak", i, 1 );
-			self setplayerdata( "killstreaksState", "icons", i, maps\mp\bots\_bw_stock_local::getkillstreakindex( infx_hud_icon( self.infx_held[ i ] ) ) );
-		}
-		else
-		{
-			self setplayerdata( "killstreaksState", "hasStreak", i, 0 );
-		}
-	}
-
-	self setplayerdata( "killstreaksState", "numAvailable", self.infx_held.size );
-	self setplayerdata( "killstreaksState", "nextIndex", 1 );
-}
-
 // the tier -> the killstreakTable name for the icon index
 infx_hud_icon( content )
 {
@@ -660,35 +633,106 @@ infx_hud_startpack()
 	self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
 }
 
-// the HELD-STREAK FIFO queue: every earned tier pushes a charge, the player holds ONE
-// airdrop marker for the queue HEAD and throws it to call the next one in sequence
+// the C# SLOT MODEL: every earned tier occupies its OWN action slot with its OWN marker
+// weapon (the C# GiveKillstreak verbatim: slots 4/5/6/7, the ac130 reuses 4). The throw
+// routes by the WEAPON NAME (each marker is a distinct item from the stock isairdropmarker
+// set), so no queue is needed - the player calls any held streak from its own slot.
+// infect_bomber      airdrop_marker_mp        action 4, ks slot 0
+// infect_sniper      airdrop_sentry_marker_mp action 5, ks slot 1
+// infect_vest        airdrop_trap_marker_mp   action 6, ks slot 2
+// infect_juggernaut  airdrop_juggernaut_mp    action 7, ks slot 3
+// ac130              killstreak_ac130_mp      action 4, ks slot 0 (the C# reuse)
+infx_tier_weapon( content )
+{
+	if ( content == "infect_sniper" )
+		return "airdrop_sentry_marker_mp";
+
+	if ( content == "infect_vest" )
+		return "airdrop_trap_marker_mp";
+
+	if ( content == "infect_juggernaut" )
+		return "airdrop_juggernaut_mp";
+
+	if ( content == "ac130" )
+		return "killstreak_ac130_mp";
+
+	return "airdrop_marker_mp";
+}
+
+infx_tier_actionslot( content )
+{
+	if ( content == "infect_sniper" )
+		return 5;
+
+	if ( content == "infect_vest" )
+		return 6;
+
+	if ( content == "infect_juggernaut" )
+		return 7;
+
+	return 4;
+}
+
+infx_tier_ksindex( content )
+{
+	if ( content == "infect_sniper" )
+		return 1;
+
+	if ( content == "infect_vest" )
+		return 2;
+
+	if ( content == "infect_juggernaut" )
+		return 3;
+
+	return 0;
+}
+
+infx_content_of_weapon( gweap )
+{
+	if ( gweap == "airdrop_sentry_marker_mp" )
+		return "infect_sniper";
+
+	if ( gweap == "airdrop_trap_marker_mp" )
+		return "infect_vest";
+
+	if ( gweap == "airdrop_juggernaut_mp" )
+		return "infect_juggernaut";
+
+	if ( gweap == "airdrop_marker_mp" )
+		return "infect_bomber";
+
+	return undefined;
+}
+
+// the tier give: the marker weapon into the tier action slot + the killstreaksState slot
+// lit (the C# GiveKillstreak field set). The ac130 tier arms its own weapon-select watch.
 infx_held_push( content )
 {
 	self endon( "disconnect" );
 
-	if ( !isdefined( self.infx_held ) )
-		self.infx_held = [];
+	if ( !isdefined( self.infx_slots ) )
+		self.infx_slots = [];
 
-	self.infx_held[ self.infx_held.size ] = content;
+	weapon = infx_tier_weapon( content );
+	aslot = infx_tier_actionslot( content );
 
-	// the watches arm ONCE per life-span (they endon disconnect only)
-	if ( !isdefined( self.infx_watches_armed ) )
-	{
-		self.infx_watches_armed = 1;
-		self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, undefined );
-		self thread maps\mp\bots\_bw_infect_ks::infx_watch_heldmarker();
-	}
+	maps\mp\bots\_bw_stock_local::_giveweapon( weapon );
+	maps\mp\bots\_bw_stock_local::_setactionslot( aslot, "weapon", weapon );
 
-	wait 0.05;
-	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
-	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
-	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + self.infx_held.size + " streak(s) - throw the marker" );
+	if ( !isdefined( self.infx_slots[ content ] ) )
+		self.infx_slots[ content ] = 1;
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + content + " (action slot " + aslot + ")" );
+
+	if ( content == "ac130" )
+		self thread maps\mp\bots\_bw_infect_ks::infx_watch_ac130weapon();
+
 	self thread maps\mp\bots\_bw_infect_ks::infx_held_hud();
 }
 
-// the persistent marker watch (the stock watchairdropmarker shape + the queue router):
-// the throw routes by the HEAD content - our activations for the bomber/ac130, and the
-// crate tiers ride THE BOMBER ARCHITECTURE (our jet; the stock heli doflyby is gone)
+// the persistent watch: the throw routes by the WEAPON NAME. Our activations for the
+// bomber/ac130, the bomber-architecture jet for the crate tiers; the thrown tier is
+// consumed (the weapon taken, the slot HUD cleared).
 infx_watch_heldmarker()
 {
 	level endon( "game_ended" );
@@ -701,10 +745,10 @@ infx_watch_heldmarker()
 		if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
 			continue;
 
-		if ( !isdefined( self.infx_held ) || self.infx_held.size == 0 )
-			continue;
+		content = maps\mp\bots\_bw_infect_ks::infx_content_of_weapon( gweap );
 
-		content = self.infx_held[ 0 ];
+		if ( !isdefined( content ) || !isdefined( self.infx_slots[ content ] ) )
+			continue;
 
 		self.threwairdropmarker = 1;
 		gent thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
@@ -715,52 +759,102 @@ infx_watch_heldmarker()
 		{
 			gent thread maps\mp\bots\_bw_infect_ks::infx_bomber_marker_activate();
 		}
-		else if ( content == "ac130" )
-		{
-			gent thread maps\mp\bots\_bw_infect_ks::infx_ac130_marker_activate();
-		}
 		else
 		{
+			// the sniper/vest/jugg crates: the bomber architecture (our jet, our landing)
 			gent thread maps\mp\bots\_bw_infect_ks::infx_crate_marker_activate( content );
 		}
 
-		maps\mp\bots\_bw_infect_ks::infx_held_pop( self );
+		// the tier consumed
+		wait 0.5;
+
+		if ( !isalive( self ) )
+			return;
+
+		if ( self hasweapon( gweap ) )
+			self takeweapon( gweap );
+
+		self.infx_slots[ content ] = undefined;
+		self thread maps\mp\bots\_bw_infect_ks::infx_held_hud();
 	}
 }
 
-// shift the queue and re-arm the marker for the next held charge (or clean up when empty)
-infx_held_pop( p )
+// the ac130 tier: the weapon SELECT is the call (the C# weapon_change pattern); a stock
+// refusal (airspace/emp) refunds the weapon back into its slot
+infx_watch_ac130weapon()
 {
-	restored = [];
+	level endon( "game_ended" );
+	self endon( "disconnect" );
 
-	for ( i = 1; i < p.infx_held.size; i++ )
-		restored[ restored.size ] = p.infx_held[ i ];
-
-	p.infx_held = restored;
-
-	wait 0.5;
-
-	if ( !isdefined( p.infx_held ) || p.infx_held.size == 0 )
+	for ( ;; )
 	{
-		if ( p hasweapon( "airdrop_marker_mp" ) )
-			p takeweapon( "airdrop_marker_mp" );
-	}
-	else
-	{
-		maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
-		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
-	}
+		self waittill( "weapon_change" );
 
-	p thread maps\mp\bots\_bw_infect_ks::infx_held_hud();
+		if ( !isdefined( self.infx_slots[ "ac130" ] ) )
+			return;
+
+		if ( self getcurrentweapon() != "killstreak_ac130_mp" )
+			continue;
+
+		wait 0.3;
+		self thread maps\mp\bots\_bw_infect_ks::infx_use_stock_ac130();
+		return;
+	}
 }
 
+// the held tiers painted into the killstreaksState slots (the stock HUD renders them
+// natively; humans only, live holders only - the timing discipline)
+infx_held_hud()
+{
+	self endon( "disconnect" );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+		return;
+
+	tiers[ 0 ] = "infect_bomber";
+	tiers[ 1 ] = "infect_sniper";
+	tiers[ 2 ] = "infect_vest";
+	tiers[ 3 ] = "infect_juggernaut";
+	tiers[ 4 ] = "ac130";
+
+	count = 0;
+
+	for ( i = 0; i < tiers.size; i++ )
+	{
+		ks = maps\mp\bots\_bw_infect_ks::infx_tier_ksindex( tiers[ i ] );
+		held = isdefined( self.infx_slots ) && isdefined( self.infx_slots[ tiers[ i ] ] );
+
+		if ( held )
+		{
+			self setplayerdata( "killstreaksState", "hasStreak", ks, 1 );
+			self setplayerdata( "killstreaksState", "icons", ks, maps\mp\bots\_bw_stock_local::getkillstreakindex( infx_hud_icon( tiers[ i ] ) ) );
+			count++;
+		}
+		else
+		{
+			self setplayerdata( "killstreaksState", "hasStreak", ks, 0 );
+		}
+	}
+
+	self setplayerdata( "killstreaksState", "numAvailable", count );
+	self setplayerdata( "killstreaksState", "nextIndex", 1 );
+}
 // the C# RemoveKillstreak: strip the held queue + the marker
 infx_held_clear( p )
 {
-	p.infx_held = undefined;
+	p.infx_slots = undefined;
 
-	if ( p hasweapon( "airdrop_marker_mp" ) )
-		p takeweapon( "airdrop_marker_mp" );
+	weapons[ 0 ] = "airdrop_marker_mp";
+	weapons[ 1 ] = "airdrop_sentry_marker_mp";
+	weapons[ 2 ] = "airdrop_trap_marker_mp";
+	weapons[ 3 ] = "airdrop_juggernaut_mp";
+	weapons[ 4 ] = "killstreak_ac130_mp";
+
+	for ( i = 0; i < weapons.size; i++ )
+	{
+		if ( p hasweapon( weapons[ i ] ) )
+			p takeweapon( weapons[ i ] );
+	}
 }
 
 // the stock dropthecrate shape, minus the heli: the crate lands from OUR jet, then the
@@ -1115,6 +1209,12 @@ infx_apply_jugg_kit()
 	setarchive( "printconsole", "INFECT KS: " + self.name + " got the JUGGERNAUT kit" );
 	infx_held_clear( self );
 
+	// the C# Juggernaut visual (safe NOW: the aim went origin-based, zero tag samplers
+	// left to fatal on the model swap) - the jugg body includes its own helmet geometry
+	self detachall();
+	self showallparts();
+	self setmodel( "mp_fullbody_opforce_juggernaut" );
+
 	self.maxhealth = 500;
 	self.health = 2000;
 	self.infx_jugg = 1;
@@ -1370,29 +1470,12 @@ infx_use_stock_ac130()
 
 	if ( !isdefined( ok ) || !ok )
 	{
+		// the refund: the weapon back into its action slot, the watch re-armed
 		setarchive( "printconsole", "INFECT KS: stock AC130 refused - refunding the charge" );
-		infx_held_pushfront( "ac130" );
+		maps\mp\bots\_bw_stock_local::_giveweapon( "killstreak_ac130_mp" );
+		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "killstreak_ac130_mp" );
+		self thread maps\mp\bots\_bw_infect_ks::infx_watch_ac130weapon();
 	}
-}
-
-// re-insert a refunded charge at the queue HEAD
-infx_held_pushfront( content )
-{
-	self endon( "disconnect" );
-
-	shifted = [];
-	shifted[ 0 ] = content;
-
-	if ( isdefined( self.infx_held ) )
-	{
-		for ( i = 0; i < self.infx_held.size && shifted.size < 4; i++ )
-			shifted[ shifted.size ] = self.infx_held[ i ];
-	}
-
-	self.infx_held = shifted;
-	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
-	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
-	self thread infx_held_hud();
 }
 
 infx_ac130_timer( t )
