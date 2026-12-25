@@ -125,11 +125,19 @@ static int NomonoPatchByte(unsigned rva, unsigned char expect, unsigned char set
 }
 
 // called from the d3d9 telemetry thread once TeknoMW3S.dll is loaded
+// DEFAULT-ON since the bot-storm crashes: the Tekno mono GameLogger dies on the mass
+// bot connect/disconnect waves (0xC0000005 @mono+0xB18E read @0x120, esi=0 - three
+// evening runs at 17 bots, all at the post-rotation refill) - the plugin layer is
+// unused on this server (pure GSC mod), so the mono hooks are on unless explicitly
+// disabled with TEKNO_NOMONO=0
 void NomonoTryInstall(void)
 {
     if (g_nomonoInstalled) return;
+    // SERVER PROCESS ONLY: the user's client also loads this d3d9.dll, and the client's
+    // Tekno mono layer must stay untouched
+    if (!GetModuleHandleA("iw5mp_server.exe")) return;
     char v[8]; DWORD nv = GetEnvironmentVariableA("TEKNO_NOMONO", v, sizeof(v) - 1);
-    if (!(nv > 0 && nv < sizeof(v) && v[0] == '1')) return;   // opt-in
+    if (nv > 0 && nv < sizeof(v) && v[0] == '0') { Log("nomono: OFF (TEKNO_NOMONO=0)"); return; }
     HMODULE m = GetModuleHandleA("TeknoMW3S.dll");
     if (!m) return;
     hMod_base = (BYTE*)m;
@@ -137,5 +145,5 @@ void NomonoTryInstall(void)
     int f1 = NomonoPatchByte(SHM_FATAL_RVA, 0x75, 0xEB, "SHManager-fatal");
     int f2 = NomonoPatchByte(ASM_NULL_RVA, 0x75, 0xEB, "assembly-NULL-fatal");
     g_nomonoInstalled = 1;
-    Log("nomono: TEKNO_NOMONO=1 - IAT-hooked %d mono imports, SHManager-fatal %s, assembly-NULL-fatal %s - mono is booted but unused", n, f1 ? "JMP-patched" : "NOT PATCHED", f2 ? "JMP-patched" : "NOT PATCHED");
+    Log("nomono: ON (default; TEKNO_NOMONO=0 to disable) - IAT-hooked %d mono imports, SHManager-fatal %s, assembly-NULL-fatal %s - mono is booted but unused", n, f1 ? "JMP-patched" : "NOT PATCHED", f2 ? "JMP-patched" : "NOT PATCHED");
 }
