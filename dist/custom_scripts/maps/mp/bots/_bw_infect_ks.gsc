@@ -723,6 +723,7 @@ infx_held_push( content )
 		self.infx_slots[ content ] = 1;
 
 	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + content + " (action slot " + aslot + ")" );
+	self iprintlnbold( "^2Streak ready!^7 - switch to slot ^2" + aslot + "^7, throw the MARKER" );
 
 	if ( content == "ac130" )
 		self thread maps\mp\bots\_bw_infect_ks::infx_watch_ac130weapon();
@@ -742,13 +743,24 @@ infx_watch_heldmarker()
 	{
 		self waittill( "grenade_fire", gent, gweap );
 
+		// the diagnostics: every throw prints, so a silent route failure is visible
+		setarchive( "printconsole", "INFECT KS WATCH: grenade fired: " + gweap );
+
 		if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
+		{
+			setarchive( "printconsole", "INFECT KS WATCH: not a marker - ignored" );
 			continue;
+		}
 
 		content = maps\mp\bots\_bw_infect_ks::infx_content_of_weapon( gweap );
 
-		if ( !isdefined( content ) || !isdefined( self.infx_slots[ content ] ) )
+		if ( !isdefined( content ) || !isdefined( self.infx_slots ) || !isdefined( self.infx_slots[ content ] ) )
+		{
+			setarchive( "printconsole", "INFECT KS WATCH: marker " + gweap + " but no held tier - ignored" );
 			continue;
+		}
+
+		setarchive( "printconsole", "INFECT KS WATCH: routed " + content );
 
 		self.threwairdropmarker = 1;
 		gent thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
