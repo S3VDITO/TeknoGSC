@@ -85,7 +85,7 @@ infx_ks_override_streakfuncs()
 // the stock dispatch shape: called ON the player with the weapon name
 infx_ks_cobra_use( var_0 )
 {
-	self thread infx_jet_craterun( self.origin );
+	self thread infx_jet_craterun( self.origin, "infect_ammo" );
 }
 
 // ================================================================================================
@@ -106,6 +106,14 @@ infx_spawn_team_kit()
 		self.maxhealth = 65;
 		self.health = 65;
 		self setclientdvar( "bg_viewBobAmplitudeSprinting", "0 0" );
+
+		// the stock GHILLIE model: setplayermodels() fills game[team_model]["GHILLIE"] with
+		// the mptype main fn for the map's environment at init (setghilliemodels); the stock
+		// applies models at spawn through exactly this value-call (playermodelforweapon)
+		if ( isdefined( game["axis_model"][ "GHILLIE" ] ) )
+		{
+			self [[ game["axis_model"][ "GHILLIE" ] ]]();
+		}
 
 		// the zombie LOADOUT (v0.6.0 recipe): NO primary (a primary pistol is rejected by
 		// giveloadout = weaponless bot, bb963e9), a random pistol with the TACTICAL KNIFE as
@@ -151,40 +159,41 @@ infx_spawn_team_kit()
 	}
 	else
 	{
-		// C# HumanStartPack: take everything, random shotgun + FiveSeven xmags tactical
-		shotguns[ 0 ] = "iw5_spas12_mp";
-		shotguns[ 1 ] = "iw5_striker_mp";
-		shotguns[ 2 ] = "iw5_1887_mp";
-		shotguns[ 3 ] = "iw5_ksg_mp";
+		// C# HumanStartPack: a random shotgun + FiveSeven xmags tactical. THE ZLOAD TRICK:
+		// onspawnplayer runs BEFORE the stock giveloadout, so direct takeweapon/giveweapon
+		// here gets WIPED by the loadout landing right after (the live bug: only the class
+		// equipment survived). We rewrite pers[gamemodeLoadout] instead - the class perks
+		// stay, the guns come from the loadout itself.
+		shotguns[ 0 ] = "iw5_spas12";
+		shotguns[ 1 ] = "iw5_striker";
+		shotguns[ 2 ] = "iw5_1887";
+		shotguns[ 3 ] = "iw5_ksg";
 		shotgun = shotguns[ randomint( shotguns.size ) ];
 
-		weapons = self getweaponslistall();
+		sload = self.pers[ "gamemodeLoadout" ];
 
-		if ( isdefined( weapons ) )
+		if ( !isdefined( sload ) )
 		{
-			for ( i = 0; i < weapons.size; i++ )
-			{
-				weap = weapons[ i ];
-
-				if ( !isdefined( weap ) || weap == "" || weap == "none" || weap == "flare_mp" )
-				{
-					continue;
-				}
-
-				self takeweapon( weap );
-			}
+			sload = [];
 		}
 
-		self maps\mp\bots\_bw_stock_local::_giveweapon( shotgun );
-		self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fnfiveseven_mp_xmags_tactical" );
-		self switchtoweapon( shotgun );
+		sload[ "loadoutPrimary" ] = shotgun;
+		sload[ "loadoutPrimaryAttachment" ] = "none";
+		sload[ "loadoutPrimaryAttachment2" ] = "none";
+		sload[ "loadoutPrimaryBuff" ] = "specialty_null";
+		sload[ "loadoutPrimaryCamo" ] = "none";
+		sload[ "loadoutPrimaryReticle" ] = "none";
+		sload[ "loadoutSecondary" ] = "iw5_fnfiveseven";
+		sload[ "loadoutSecondaryAttachment" ] = "xmags";
+		sload[ "loadoutSecondaryAttachment2" ] = "tactical";
+		sload[ "loadoutSecondaryBuff" ] = "specialty_null";
+		sload[ "loadoutSecondaryCamo" ] = "none";
+		sload[ "loadoutSecondaryReticle" ] = "none";
+		self.pers[ "gamemodeLoadout" ] = sload;
 
-		// the equipment: the betty into the lethal offhand + the flash tactical (the C# kit
-		// style - the AmmoBox carries the same pair)
-		self setoffhandprimaryclass( "other" );
-		self maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
-		self setoffhandsecondaryclass( "flash" );
-		self maps\mp\bots\_bw_stock_local::_giveweapon( "flash_grenade_mp" );
+		// the equipment top-up runs AFTER the loadout lands (a direct give here would be
+		// wiped with everything else); the betty only if the loadout did not provide it
+		self thread infx_survivor_equipment();
 
 		// the round-restart leak: a survivor carrying the juggernaut armor (500) or the
 		// vest (200) or the jugg flag from the previous round gets normalized back at the
@@ -208,6 +217,29 @@ infx_spawn_team_kit()
 		self setplayerdata( "killstreaksState", "countToNext", 5 );
 		self setplayerdata( "killstreaksState", "nextIndex", 1 );
 	}
+}
+
+// the survivor equipment top-up: the loadout lands right after onspawnplayer returns, so
+// the direct betty give here would be wiped - this runs AFTER it and only tops up what
+// the class/loadout did not provide
+infx_survivor_equipment()
+{
+	self endon( "disconnect" );
+
+	wait 1.5;
+
+	if ( !isalive( self ) )
+	{
+		return;
+	}
+
+	if ( self hasweapon( "bouncingbetty_mp" ) )
+	{
+		return;
+	}
+
+	self setoffhandprimaryclass( "other" );
+	maps\mp\bots\_bw_stock_local::_giveweapon( "bouncingbetty_mp" );
 }
 
 // the tactical insertion marker + quickdraw PRO post-spawn (v0.6.0 recipe): the stock TI
@@ -310,7 +342,7 @@ infx_reward_bomber()
 
 	if ( self maps\mp\bots\_bot_utility::is_bot() )
 	{
-		self thread infx_jet_craterun( self.origin );
+		self thread infx_jet_craterun( self.origin, "infect_ammo" );
 		return;
 	}
 
@@ -321,7 +353,7 @@ infx_reward_bomber()
 // legs 24000 at 7000 units/s, the flight duration = distance / speed, and the plane is
 // EXACTLY over the target at duration * 0.5 (moveto interpolates linearly) - the crate
 // drop rides that instant, so it lands on the earner, never short.
-infx_jet_craterun( target )
+infx_jet_craterun( target, droptype )
 {
 	self endon( "disconnect" );
 
@@ -356,7 +388,7 @@ infx_jet_craterun( target )
 	// the crate RIDES the plane (the stock dropthecrate: linkto + show), then the unlink +
 	// physicslaunch at the exact-overhead instant is what wakes the engine physics - a
 	// freestanding physicslaunch never falls (verified live)
-	crate = maps\mp\bots\_bw_stock_local::createairdropcrate( self, "infect", "infect_ammo", start );
+	crate = maps\mp\bots\_bw_stock_local::createairdropcrate( self, "infect", droptype, start );
 	crate linkto( plane, "", ( 32, 0, 5 ), ( 0, 0, 0 ) );
 	crate.angles = ( 0, 0, 0 );
 	crate show();
@@ -379,8 +411,22 @@ infx_jet_craterun( target )
 	if ( isdefined( crate ) )
 	{
 		crate unlink();
-		crate physicslaunchserver( ( 0, 0, 0 ), ( randomint( 5 ), randomint( 5 ), randomint( 5 ) ) );
-		level thread infx_crate_capturewait( crate, self );
+		// ZERO linear impulse + the minimum tumble: the crate falls STRAIGHT DOWN from the
+		// unlink point - which is EXACTLY overhead the marker (the drop rides the midpoint
+		// of the symmetric flight) - the old randomint(5) drift could push the crate off
+		crate physicslaunchserver( ( 0, 0, 0 ), ( randomint( 2 ), randomint( 2 ), randomint( 2 ) ) );
+
+		// the landing routes by the droptype: the bomber keeps the proven capturewait, the
+		// crate tiers run their own thinks after the physics settles (the stock dropthecrate
+		// shape: physics_finished -> the tier think - ours is the same without the heli)
+		if ( droptype == "infect_ammo" )
+		{
+			level thread infx_crate_capturewait( crate, self );
+		}
+		else
+		{
+			crate thread infx_jet_cratelanding( droptype );
+		}
 	}
 
 	// the stock leaves the plane at 65% of the path (dobomberstrike)
@@ -551,10 +597,12 @@ infx_watch_heldmarker()
 		{
 			gent thread infx_ac130_marker_activate();
 		}
-		else
-		{
-			gent thread maps\mp\bots\_bw_stock_local::airdropmarkeractivate( content );
-		}
+			else
+			{
+				// sniper/vest/jugg: THE BOMBER ARCHITECTURE (our jet, our landing) - the stock
+				// airdropmarkeractivate -> doflyby -> the heli carrier is the ghost surface
+				gent thread infx_crate_marker_activate( content );
+			}
 
 		infx_held_pop( self );
 	}
@@ -633,6 +681,60 @@ infx_held_clear( p )
 		p takeweapon( "airdrop_marker_mp" );
 }
 
+// the stock dropthecrate shape, minus the heli: the crate lands from OUR jet, then the
+// tier think runs (setup + capture + trap + content) - the same functions the stock
+// cratefuncs dispatch would call, on the proven bomber delivery
+infx_jet_cratelanding( droptype )
+{
+	self endon( "death" );
+	self waittill( "physics_finished" );
+
+	if ( !isdefined( self ) )
+	{
+		return;
+	}
+
+	setarchive( "printconsole", "INFECT KS: crate LANDED (" + droptype + ")" );
+
+	if ( droptype == "infect_sniper" )
+	{
+		self thread maps\mp\bots\_bw_infect_ks::infx_sniper_cratethink( droptype );
+	}
+	else if ( droptype == "infect_vest" )
+	{
+		self thread maps\mp\bots\_bw_infect_ks::infx_vest_cratethink( droptype );
+	}
+	else if ( droptype == "infect_juggernaut" )
+	{
+		self thread maps\mp\bots\_bw_infect_ks::infx_jugg_cratethink( droptype );
+	}
+}
+
+// the crate-tier marker activation: THE BOMBER ARCHITECTURE 1:1 - the stock
+// airdropmarkeractivate -> doflyby -> the heli carrier is the ghost surface and is gone,
+// the crates now ride the same jet the rank-1 bomber uses
+infx_crate_marker_activate( content )
+{
+	level endon( "game_ended" );
+
+	self waittill( "explode", pos );
+	owner = self.owner;
+
+	if ( !isdefined( owner ) )
+	{
+		return;
+	}
+
+	if ( owner maps\mp\bots\_bw_stock_local::isemped() || owner maps\mp\bots\_bw_stock_local::isairdenied() )
+	{
+		return;
+	}
+
+	wait 0.05;
+	setarchive( "printconsole", "INFECT KS: crate marker landed (" + content + ") - jet craterun" );
+	owner thread infx_jet_craterun( pos, content );
+}
+
 // the stock airdropmarkeractivate shape: the marker lands ("explode"), the owner checks
 // (emp/airdenied), then OUR jet craterun at the marker position - the stock path would
 // hand the position to the heli doflyby
@@ -656,7 +758,7 @@ infx_bomber_marker_activate()
 	wait 0.05;
 
 	setarchive( "printconsole", "INFECT KS: bomber marker landed, jet craterun called" );
-	owner thread infx_jet_craterun( pos );
+	owner thread infx_jet_craterun( pos, "infect_ammo" );
 }
 
 // the killstreak HUD for HUMANS: the C# killstreaksState scalars - hasStreak lights the
