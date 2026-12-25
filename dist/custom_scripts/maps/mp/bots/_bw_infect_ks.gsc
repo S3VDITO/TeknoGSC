@@ -100,10 +100,12 @@ infx_spawn_team_kit()
 
 	if ( self.pers["team"] == "axis" )
 	{
-		// C# zombie: speed 1.35, 65 hp, one stinger rocket for AA counterplay
+		// C# zombie: speed 1.35, 65 hp, one stinger rocket for AA counterplay, and the
+		// viewbob-zero sprint dvar from the C# OnPlayerSpawned axis branch
 		self setmovespeedscale( 1.35 );
 		self.maxhealth = 65;
 		self.health = 65;
+		self setclientdvar( "bg_viewBobAmplitudeSprinting", "0 0" );
 
 		// the zombie LOADOUT (v0.6.0 recipe): NO primary (a primary pistol is rejected by
 		// giveloadout = weaponless bot, bb963e9), a random pistol with the TACTICAL KNIFE as
@@ -176,6 +178,17 @@ infx_spawn_team_kit()
 		self maps\mp\bots\_bw_stock_local::_giveweapon( shotgun );
 		self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fnfiveseven_mp_xmags_tactical" );
 		self switchtoweapon( shotgun );
+
+		// the round-restart leak: a survivor carrying the juggernaut armor (500) or the
+		// vest (200) or the jugg flag from the previous round gets normalized back at the
+		// fresh spawn (the C# relies on a reconnect, which a round restart on Tekno does
+		// not do - players stay connected and keep their entity fields)
+		if ( isdefined( self.infx_jugg ) )
+		{
+			self.infx_jugg = undefined;
+		}
+
+		self.maxhealth = 100;
 
 		// the C# HumanStartPack HUD setup: the ladder tiers grayed into the streak slots
 		// (icons without hasStreak), the count running toward the first rank
@@ -379,6 +392,7 @@ infx_jet_craterun( target )
 infx_crate_capturewait( crate, owner )
 {
 	crate endon( "death" );
+	level thread maps\mp\bots\_bw_infect_ks::infx_register_crate( crate );
 
 	crate waittill( "physics_finished" );
 
@@ -639,11 +653,23 @@ infx_bomber_marker_activate()
 }
 
 // the killstreak HUD for HUMANS: the C# killstreaksState scalars - hasStreak lights the
+// the crate registry for the bot COVER duty: survivor bots guard teammates who are
+// taking a package. Dead entries (captured/trapped/timed-out crates) read isdefined-false
+// in the scan, no explicit deregistration needed
+infx_register_crate( crate )
+{
+	if ( !isdefined( level.infx_crates ) )
+		level.infx_crates = [];
+
+	level.infx_crates[ level.infx_crates.size ] = crate;
+}
+
 // our crate type thinks (the stock killstreakcratethink shape, our apply): self = the
 // crate, var_0 = the droptype. The stock capture thinks notify "captured" with the capturer.
 infx_sniper_cratethink( var_0 )
 {
 	self endon( "death" );
+	level thread maps\mp\bots\_bw_infect_ks::infx_register_crate( self );
 	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Marksman Pro", "all", "compass_objpoint_ammo_friendly" );
 	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
 	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
@@ -675,6 +701,7 @@ infx_sniper_cratethink( var_0 )
 infx_vest_cratethink( var_0 )
 {
 	self endon( "death" );
+	level thread maps\mp\bots\_bw_infect_ks::infx_register_crate( self );
 	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Deployable Vest", "all", "compass_objpoint_ammo_friendly" );
 	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
 	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
@@ -914,6 +941,7 @@ infx_all_perks_bonus()
 infx_jugg_cratethink( var_0 )
 {
 	self endon( "death" );
+	level thread maps\mp\bots\_bw_infect_ks::infx_register_crate( self );
 	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Juggernaut", "all", "compass_objpoint_ammo_friendly" );
 	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
 	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );

@@ -9997,6 +9997,54 @@ bot_infect_loop()
 	
 	if ( self.team == "axis" )
 	{
+		// the BOMB RUN: a live package = the trap opportunity - rush it and HOLD USE for
+		// the stock capture; the capture completes into our trap branch and the crate
+		// detonates under the survivors (the zombie dies in the blast - the sacrifice is
+		// the point). Crates outrank the player rush.
+		crate = undefined;
+		
+		if ( isdefined( level.infx_crates ) )
+		{
+			for ( ci = 0; ci < level.infx_crates.size; ci++ )
+			{
+				if ( isdefined( level.infx_crates[ ci ] ) )
+				{
+					crate = level.infx_crates[ ci ];
+					break;
+				}
+			}
+		}
+		
+		if ( isdefined( crate ) )
+		{
+			if ( distancesquared( self.origin, crate.origin ) > 10000 )
+			{
+				// >100 units: run to it
+				self SetScriptGoal( crate.origin, 40 );
+				
+				if ( self maps\mp\bots\_bw_stock_local::waittill_any_return(  "goal", "bad_path", "new_goal" ) != "new_goal" )
+				{
+					self ClearScriptGoal();
+				}
+			}
+			else
+			{
+				// inside the capture band: hold the use button through the stock useholdthink
+				// (progress 1000/s vs the 3000 non-owner usetime); the stock hold disables the
+				// weapons and links the bot to the trigger - the zombie is committed
+				self BotBuiltinBotAction( "+activate" );
+				
+				for ( ci = 0; ci < 40 && isdefined( crate ) && isalive( self ); ci++ )
+				{
+					wait 0.1;
+				}
+				
+				self BotBuiltinBotAction( "-activate" );
+			}
+			
+			return;
+		}
+		
 		target = undefined;
 		
 		for ( i = 0; i < level.players.size; i++ )
@@ -10037,6 +10085,161 @@ bot_infect_loop()
 				self ClearScriptGoal();
 			}
 		}
+	}
+	else if ( self.team == "allies" )
+	{
+		// the survivor combat positioning (the infected got the rush + the speed - this is
+		// the survivors' counter): push toward the nearest zombie from the shotgun band,
+		// HOLD and shoot in the mid band, and BACK AWAY once a zombie is inside the knife
+		// band - the goals drive only the movement, the aim loop keeps firing during the
+		// retreat (the kite)
+		target = undefined;
+		
+		for ( i = 0; i < level.players.size; i++ )
+		{
+			player = level.players[ i ];
+			
+			if ( player == self )
+			{
+				continue;
+			}
+			
+			if ( !maps\mp\bots\_bw_stock_local::isreallyalive(  player ) )
+			{
+				continue;
+			}
+			
+			if ( !isdefined( player.team ) || player.team != "axis" )
+			{
+				continue;
+			}
+			
+			if ( !isdefined( target ) || distancesquared( self.origin, player.origin ) < distancesquared( self.origin, target.origin ) )
+			{
+				target = player;
+			}
+		}
+		
+		if ( !isdefined( target ) )
+		{
+			return;
+		}
+		
+		dist = distance( self.origin, target.origin );
+		
+		if ( dist < 220 )
+		{
+			// the knife band: retreat - a point 320 units away from the zombie (the aim loop
+			// keeps the zombie in the sights, so the bot walks backward shooting)
+			away = self.origin - target.origin;
+			away = ( away[ 0 ], away[ 1 ], 0 );
+			awaylen = length( away );
+			
+			if ( awaylen < 1 )
+			{
+				return;
+			}
+			
+			retreat = self.origin + ( away[ 0 ] / awaylen, away[ 1 ] / awaylen, 0 ) * 320;
+			self SetScriptGoal( retreat, 48 );
+			
+			if ( self maps\mp\bots\_bw_stock_local::waittill_any_return(  "goal", "bad_path", "new_goal" ) != "new_goal" )
+			{
+				self ClearScriptGoal();
+			}
+			
+			return;
+		}
+		
+		// the COVER duty: a human teammate is taking one of OUR packages (inside 120 units
+			// of a live infect crate) - take a position between the crate and the zombie and
+			// intercept (bots cannot capture, so only humans read as the taker)
+		covercrate = undefined;
+		
+		if ( isdefined( level.infx_crates ) )
+		{
+			for ( ci = 0; ci < level.infx_crates.size; ci++ )
+			{
+				crate = level.infx_crates[ ci ];
+				
+				if ( !isdefined( crate ) )
+				{
+					continue;
+				}
+				
+				for ( pi = 0; pi < level.players.size; pi++ )
+				{
+					taker = level.players[ pi ];
+					
+					if ( taker == self )
+					{
+						continue;
+					}
+					
+					// only HUMANS read as the taker (bots cannot hold USE)
+					if ( taker maps\mp\bots\_bot_utility::is_bot() )
+					{
+						continue;
+					}
+					
+					if ( !maps\mp\bots\_bw_stock_local::isreallyalive(  taker ) || !isdefined( taker.team ) || taker.team != "allies" )
+					{
+						continue;
+					}
+					
+					if ( distancesquared( taker.origin, crate.origin ) < 14400 )
+					{
+						covercrate = crate;
+						break;
+					}
+				}
+				
+				if ( isdefined( covercrate ) )
+				{
+					break;
+				}
+			}
+		}
+		
+		if ( isdefined( covercrate ) )
+		{
+			// intercept between the crate and the zombie, jittered so the covers don't clump
+			dir = target.origin - covercrate.origin;
+			dir = ( dir[ 0 ], dir[ 1 ], 0 );
+			dirlen = length( dir );
+			
+			if ( dirlen < 1 )
+			{
+				dir = ( randomfloat( 2 ) - 1, randomfloat( 2 ) - 1, 0 );
+				dirlen = length( dir );
+			}
+			
+			jx = ( randomfloat( 64 ) - 32 );
+			jy = ( randomfloat( 64 ) - 32 );
+			coverpos = covercrate.origin + ( dir[ 0 ] / dirlen, dir[ 1 ] / dirlen, 0 ) * 256 + ( jx, jy, 0 );
+			self SetScriptGoal( coverpos, 96 );
+			
+			if ( self maps\mp\bots\_bw_stock_local::waittill_any_return(  "goal", "bad_path", "new_goal" ) != "new_goal" )
+			{
+				self ClearScriptGoal();
+			}
+			
+			return;
+		}
+		
+		if ( dist > 800 )
+		{
+			// the far band: push toward the zombie, the goal stops outside its lunge
+			self SetScriptGoal( target.origin, 320 );
+			self thread stop_go_target_on_death( target );
+			
+			if ( self maps\mp\bots\_bw_stock_local::waittill_any_return(  "goal", "bad_path", "new_goal" ) != "new_goal" )
+			{
+				self ClearScriptGoal();
+			}
+		}
+		
+		// the mid band: hold the ground and shoot - the generic goal system stays untouched
 	}
 }
 
