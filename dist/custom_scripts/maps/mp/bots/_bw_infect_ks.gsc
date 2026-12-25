@@ -8,8 +8,18 @@
 //     SURVIVORS only: 1 bomber crate run (marker-invoked for humans - the stock airdrop
 //     marker UX with the activation re-routed to our jet craterun), 5 ammo crate, 9 vest
 //     (200 hp), 18 jugg (500/2000), 30 ac130 (the C# cannons-on-foot style)
+//   - the earned streaks ACCUMULATE in a FIFO queue per survivor: each rank pushes a
+//     charge (1 bomber jet, 5 sniper crate, 9 vest, 18 juggernaut C130 crate, 30 the
+//     STOCK AC130 ride), the player holds ONE airdrop marker for the queue HEAD and
+//     throws it to call the next one in sequence
 //   - an INFECTED grabbing any survivor crate detonates it (the stock trapcratethink /
 //     detonatetrap: suitcase bomb, the lock beat, radiusdamage credited to the crate owner)
+//   - the JUGGERNAUT crate = the C# Juggernaut case: 500/2000 armor + anticamp + the
+//     random LMG kit + the ORIGINAL specialist bonus (all perks + PRO upgrades via the
+//     perktable, the perk icons into the streak slots, hasStreak 4 + isSpecialist true =
+//     the stock specialist HUD) + the jugg radar perk
+//   - the human spawn grays the upcoming ladder tiers into the streak slots (the C#
+//     HumanStartPack display)
 //   - zombie spawn: move speed 1.35, 65 hp, a random tactical-knife pistol (the melee
 //     prop, ammo zeroed), the throwing knife, the Tactical Insertion perk, one stinger
 //     rocket (native engine lock hits the stock aircraft)
@@ -41,6 +51,8 @@ infx_ks_init()
 	level.cratemaxval[ "infect_sniper" ] = 1;
 	maps\mp\bots\_bw_stock_local::addcratetype( "infect_vest", "vest", 1, ::infx_vest_cratethink );
 	level.cratemaxval[ "infect_vest" ] = 1;
+	maps\mp\bots\_bw_stock_local::addcratetype( "infect_juggernaut", "jugg", 1, ::infx_jugg_cratethink );
+	level.cratemaxval[ "infect_juggernaut" ] = 1;
 
 	// dvar-gated synthetic test of the bomber-marker activation glue (the mapedit_selftest
 	// pattern): +set infx_selftest 1 -> a fake marker entity notifies "explode" into
@@ -50,6 +62,7 @@ infx_ks_init()
 	{
 		setarchive( "printconsole", "INFECT SELFTEST: armed (T+25 marker, T+30 trap)" );
 		level thread infx_bomber_marker_selftest();
+		level thread infx_streak_table_probe();
 	}
 }
 
@@ -163,6 +176,17 @@ infx_spawn_team_kit()
 		self maps\mp\bots\_bw_stock_local::_giveweapon( shotgun );
 		self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fnfiveseven_mp_xmags_tactical" );
 		self switchtoweapon( shotgun );
+
+		// the C# HumanStartPack HUD setup: the ladder tiers grayed into the streak slots
+		// (icons without hasStreak), the count running toward the first rank
+		self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_assault" ) );
+		self setplayerdata( "killstreaksState", "hasStreak", 1, 0 );
+		self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "deployable_vest" ) );
+		self setplayerdata( "killstreaksState", "hasStreak", 2, 0 );
+		self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "airdrop_juggernaut" ) );
+		self setplayerdata( "killstreaksState", "hasStreak", 3, 0 );
+		self setplayerdata( "killstreaksState", "countToNext", 5 );
+		self setplayerdata( "killstreaksState", "nextIndex", 1 );
 	}
 }
 
@@ -270,7 +294,7 @@ infx_reward_bomber()
 		return;
 	}
 
-	self infx_grant_marker( "infect_bomber" );
+	infx_held_push( "infect_bomber" );
 }
 
 // the stock callstrike path formulas (_airstrike.gsc 653-700), non-stealth numbers:
@@ -437,54 +461,46 @@ infx_reward_ammocrate()
 		return;
 	}
 
-	self infx_grant_marker( "infect_sniper" );
+	infx_held_push( "infect_sniper" );
 }
 
-// the stock marker grant (the givekillstreakweapon shape, minus the pers-touching
-// weapon-change watch): the marker into action slot 4, the stock pull/fire watches with
-// OUR droptype, one-shot (the marker is taken back after the first throw)
-infx_grant_marker( streak )
+// the HELD-STREAK FIFO queue: every earned tier pushes a charge, the player holds ONE
+// airdrop marker for the queue HEAD and throws it to call the next one in sequence
+// (accumulate + call one after another). The deliveries:
+//   infect_bomber      -> our jet craterun at the marker position
+//   infect_sniper/vest -> the STOCK airdropmarkeractivate -> doflyby heli -> our crates
+//   infect_juggernaut  -> the STOCK airdropmarkeractivate -> the juggernaut substring ->
+//                         doc130flyby C130 -> our jugg crate (the specialist bonus)
+//   ac130              -> the STOCK tryuseac130 via the level-field value-call (the
+//                         original ride: camera + three cannons + thermal)
+infx_held_push( content )
 {
 	self endon( "disconnect" );
 
-	self maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
-	self maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
-	self iprintlnbold( "^2Throw the marker to call in the package!" );
+	if ( !isdefined( self.infx_held ) )
+		self.infx_held = [];
 
-	self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, streak );
+	self.infx_held[ self.infx_held.size ] = content;
 
-	// the bomber re-routes the ACTIVATION: the stock watchairdropmarker hands the marker
-	// to the stock airdropmarkeractivate -> doflyby = the heli carrier; our watch keeps
-	// the stock marker mechanics (tracking fields + stuck-detonate) and calls the jet
-	// craterun at the marker position instead
-	if ( streak == "infect_bomber" )
+	// the watches arm ONCE per life-span (they endon disconnect only)
+	if ( !isdefined( self.infx_watches_armed ) )
 	{
-		self thread infx_watch_bombermarker();
-	}
-	else
-	{
-		self thread maps\mp\bots\_bw_stock_local::watchairdropmarker( undefined, undefined, streak );
+		self.infx_watches_armed = 1;
+		self thread maps\mp\bots\_bw_stock_local::watchairdropmarkerusage( undefined, undefined, undefined );
+		self thread infx_watch_heldmarker();
 	}
 
-	// one-shot: take the marker back after OUR marker is thrown (the stock take-back runs
-	// through watchairdropweaponchange -> pers[killstreaks] - the crash class - skipped)
-	for ( ;; )
-	{
-		self waittill( "grenade_fire", gent, gweap );
-
-		if ( maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
-		{
-			break;
-		}
-	}
-
-	wait 0.5;
-	self takeweapon( "airdrop_marker_mp" );
+	wait 0.05;
+	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
+	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
+	setarchive( "printconsole", "INFECT KS: " + self.name + " holds " + self.infx_held.size + " streak(s) - throw the marker" );
+	self thread infx_held_hud();
 }
 
-// the stock watchairdropmarker shape verbatim (one-shot: the marker is taken back after
-// the first throw, so the watch exits with the activation)
-infx_watch_bombermarker()
+// the persistent marker watch (the stock watchairdropmarker shape + the queue router):
+// the throw routes by the HEAD content - our activations for the bomber/ac130, the stock
+// airdropmarkeractivate with OUR droptype for the crate tiers
+infx_watch_heldmarker()
 {
 	level endon( "game_ended" );
 	self endon( "disconnect" );
@@ -494,17 +510,106 @@ infx_watch_bombermarker()
 		self waittill( "grenade_fire", gent, gweap );
 
 		if ( !maps\mp\bots\_bw_stock_local::isairdropmarker( gweap ) )
-		{
 			continue;
-		}
+
+		if ( !isdefined( self.infx_held ) || self.infx_held.size == 0 )
+			continue;
+
+		content = self.infx_held[ 0 ];
 
 		self.threwairdropmarker = 1;
 		gent thread maps\mp\bots\_bw_stock_local::airdropdetonateonstuck();
 		gent.owner = self;
 		gent.weaponname = gweap;
-		gent thread infx_bomber_marker_activate();
-		return;
+
+		if ( content == "infect_bomber" )
+		{
+			gent thread infx_bomber_marker_activate();
+		}
+		else if ( content == "ac130" )
+		{
+			gent thread infx_ac130_marker_activate();
+		}
+		else
+		{
+			gent thread maps\mp\bots\_bw_stock_local::airdropmarkeractivate( content );
+		}
+
+		infx_held_pop( self );
 	}
+}
+
+// shift the queue and re-arm the marker for the next held charge (or clean up when empty)
+infx_held_pop( p )
+{
+	restored = [];
+
+	for ( i = 1; i < p.infx_held.size; i++ )
+		restored[ restored.size ] = p.infx_held[ i ];
+
+	p.infx_held = restored;
+
+	wait 0.5;
+
+	if ( !isdefined( p.infx_held ) || p.infx_held.size == 0 )
+	{
+		if ( p hasweapon( "airdrop_marker_mp" ) )
+			p takeweapon( "airdrop_marker_mp" );
+	}
+	else
+	{
+		maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
+		maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
+	}
+
+	p thread infx_held_hud();
+}
+
+// the held charges painted into the streak slots (hasStreak/icons scalars - the stock
+// display channel; the crash-class was the pers-walking WRAPPERS called on mid-death
+// players - we only write scalars on live holders)
+infx_held_hud()
+{
+	if ( !isdefined( self.infx_held ) )
+		return;
+
+	for ( i = 0; i < 4; i++ )
+	{
+		if ( i < self.infx_held.size )
+		{
+			self setplayerdata( "killstreaksState", "icons", i, maps\mp\bots\_bw_stock_local::getkillstreakindex( infx_hud_icon( self.infx_held[ i ] ) ) );
+			self setplayerdata( "killstreaksState", "hasStreak", i, 1 );
+		}
+		else
+		{
+			self setplayerdata( "killstreaksState", "hasStreak", i, 0 );
+		}
+	}
+
+	self setplayerdata( "killstreaksState", "numAvailable", self.infx_held.size );
+}
+
+infx_hud_icon( content )
+{
+	if ( content == "infect_vest" )
+		return "deployable_vest";
+
+	if ( content == "infect_juggernaut" )
+		return "airdrop_juggernaut";
+
+	if ( content == "ac130" )
+		return "ac130";
+
+	return "airdrop_assault";
+}
+
+// the C# RemoveKillstreak: strip the held queue + the marker
+infx_held_clear( p )
+{
+	p.infx_held = undefined;
+
+	if ( p hasweapon( "airdrop_marker_mp" ) )
+		p takeweapon( "airdrop_marker_mp" );
 }
 
 // the stock airdropmarkeractivate shape: the marker lands ("explode"), the owner checks
@@ -533,6 +638,7 @@ infx_bomber_marker_activate()
 	owner thread infx_jet_craterun( pos );
 }
 
+// the killstreak HUD for HUMANS: the C# killstreaksState scalars - hasStreak lights the
 // our crate type thinks (the stock killstreakcratethink shape, our apply): self = the
 // crate, var_0 = the droptype. The stock capture thinks notify "captured" with the capturer.
 infx_sniper_cratethink( var_0 )
@@ -672,7 +778,7 @@ infx_reward_vest()
 		return;
 	}
 
-	self infx_grant_marker( "infect_vest" );
+	infx_held_push( "infect_vest" );
 }
 
 infx_apply_vest_armor()
@@ -683,18 +789,156 @@ infx_apply_vest_armor()
 }
 
 // ================================================================================================
-// reward 18: the jugg armor (C# Juggernaut.SetJuggArmor: 500 max, 2000 hp) + the anticamp
+// reward 18: the juggernaut - the C# Juggernaut case: 500/2000 armor + anticamp + the LMG
+// kit + the ORIGINAL specialist bonus (all perks + PRO, the perk icons in the streak
+// slots, isSpecialist HUD). Humans hold it as a marker charge -> the stock juggernaut
+// marker path (doc130flyby C130) -> the crate; bots get the kit instantly.
 // ================================================================================================
 infx_reward_jugg()
 {
 	self endon( "disconnect" );
 
-	setarchive( "printconsole", "INFECT KS: " + self.name + " earned jugg armor (18)" );
-	self iprintlnbold( "^2Juggernaut Armor: 500 HP" );
+	setarchive( "printconsole", "INFECT KS: " + self.name + " earned the juggernaut (18)" );
+	self iprintlnbold( "^2Juggernaut incoming" );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		self thread infx_apply_jugg_kit();
+		return;
+	}
+
+	infx_held_push( "infect_juggernaut" );
+}
+
+// the crate content: the C# Juggernaut case (CarePackage.cs Juggernaut + Perks.AllPerksBonus):
+// RemoveKillstreak (the held queue), the jugg armor + anticamp, the random LMG + FMG9
+// akimbo + smoke, the jugg radar perk, then the specialist bonus
+infx_apply_jugg_kit()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " got the JUGGERNAUT kit" );
+	infx_held_clear( self );
+
 	self.maxhealth = 500;
 	self.health = 2000;
 	self.infx_jugg = 1;
 	self thread infx_anticamp_watch();
+
+	lmgs = [];
+	lmgs[ 0 ] = "iw5_sa80_mp_thermal_heartbeat_xmags";
+	lmgs[ 1 ] = "iw5_mg36_mp_thermal_heartbeat_xmags";
+	lmgs[ 2 ] = "iw5_pecheneg_mp_thermal_heartbeat_xmags";
+	lmgs[ 3 ] = "iw5_mk46_mp_thermal_heartbeat_xmags";
+	lmg = lmgs[ randomint( lmgs.size ) ];
+
+	weapons = self getweaponslistall();
+
+	if ( isdefined( weapons ) )
+	{
+		for ( i = 0; i < weapons.size; i++ )
+		{
+			weap = weapons[ i ];
+
+			if ( !isdefined( weap ) || weap == "" || weap == "none" || weap == "flare_mp" )
+				continue;
+
+			self takeweapon( weap );
+		}
+	}
+
+	self maps\mp\bots\_bw_stock_local::_giveweapon( lmg );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "iw5_fmg9_mp_akimbo_xmags_silencer" );
+	self switchtoweapon( lmg );
+	self givemaxammo();
+	self setoffhandsecondaryclass( "smoke" );
+	self maps\mp\bots\_bw_stock_local::_giveweapon( "smoke_grenade_mp" );
+
+	maps\mp\bots\_bw_stock_local::giveperk( "specialty_radarjuggernaut", 0 );
+	self thread infx_all_perks_bonus();
+	self iprintlnbold( "^2Juggernaut: 500 HP + All Specialist Perks" );
+}
+
+// the C# Perks.AllPerksBonus verbatim: every perk + its PRO upgrade (perktable.csv col 8),
+// then the specialist HUD - the perk icons into the streak slots + hasStreak 4 +
+// isSpecialist true = the stock specialist layout
+infx_all_perks_bonus()
+{
+	self endon( "disconnect" );
+
+	perks = [];
+	perks[ 0 ] = "specialty_longersprint";
+	perks[ 1 ] = "specialty_fastreload";
+	perks[ 2 ] = "specialty_scavenger";
+	perks[ 3 ] = "specialty_blindeye";
+	perks[ 4 ] = "specialty_paint";
+	perks[ 5 ] = "specialty_hardline";
+	perks[ 6 ] = "specialty_coldblooded";
+	perks[ 7 ] = "specialty_quickdraw";
+	perks[ 8 ] = "specialty_detectexplosive";
+	perks[ 9 ] = "specialty_autospot";
+	perks[ 10 ] = "specialty_bulletaccuracy";
+	perks[ 11 ] = "specialty_quieter";
+	perks[ 12 ] = "specialty_stalker";
+	perks[ 13 ] = "specialty_bulletpenetration";
+	perks[ 14 ] = "specialty_marksman";
+	perks[ 15 ] = "specialty_holdbreathwhileads";
+	perks[ 16 ] = "specialty_longerrange";
+	perks[ 17 ] = "specialty_fastermelee";
+	perks[ 18 ] = "specialty_reducedsway";
+	perks[ 19 ] = "specialty_lightweight";
+	perks[ 20 ] = "specialty_sharp_focus";
+
+	foreach ( p in perks )
+	{
+		maps\mp\bots\_bw_stock_local::giveperk( p, 0 );
+
+		pro = tablelookup( "mp/perktable.csv", 1, p, 8 );
+
+		if ( isdefined( pro ) && pro != "" && pro != "specialty_null" )
+			maps\mp\bots\_bw_stock_local::giveperk( pro, 0 );
+	}
+
+	self setplayerdata( "killstreaksState", "hasStreak", 1, 1 );
+	self setplayerdata( "killstreaksState", "icons", 1, maps\mp\bots\_bw_stock_local::getkillstreakindex( "specialty_autospot_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 2, 1 );
+	self setplayerdata( "killstreaksState", "icons", 2, maps\mp\bots\_bw_stock_local::getkillstreakindex( "_specialty_blastshield_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 3, 1 );
+	self setplayerdata( "killstreaksState", "icons", 3, maps\mp\bots\_bw_stock_local::getkillstreakindex( "specialty_scavenger_ks_pro" ) );
+	self setplayerdata( "killstreaksState", "hasStreak", 4, 1 );
+	self setplayerdata( "killstreaksState", "isSpecialist", 1 );
+}
+
+// the juggernaut crate (the infect_juggernaut droptype: the stock airdropmarkeractivate
+// juggernaut branch -> doc130flyby C130 -> dropthecrate -> this think)
+infx_jugg_cratethink( var_0 )
+{
+	self endon( "death" );
+	self maps\mp\bots\_bw_stock_local::cratesetupforuse( "Hold ^3USE^7 for Juggernaut", "all", "compass_objpoint_ammo_friendly" );
+	self thread maps\mp\bots\_bw_stock_local::crateothercapturethink();
+	self thread maps\mp\bots\_bw_stock_local::crateownercapturethink( 500 );
+	level thread infx_crate_timeout( self );
+
+	for ( ;; )
+	{
+		self waittill( "captured", captor );
+
+		// an infected grabbed the crate: the stock trap detonation, no content
+		if ( isdefined( captor ) && isdefined( captor.team ) && captor.team == "axis" )
+		{
+			infx_crate_trap_explode( self, captor );
+			return;
+		}
+
+		if ( isdefined( captor ) )
+		{
+			captor playlocalsound( "ammo_crate_use" );
+			captor thread maps\mp\bots\_bw_infect_ks::infx_apply_jugg_kit();
+		}
+
+		self maps\mp\bots\_bw_stock_local::deletecrate();
+		return;
+	}
 }
 
 // C# AntiCampClass: juggs get hunted if they camp - 7.5s interval, 384 units, RadiusDamage
@@ -748,14 +992,33 @@ infx_anticamp_watch()
 }
 
 // ================================================================================================
-// reward 30: the AC130 cannons (C# StartAC130: the three cannons as WEAPONS on foot +
-// thermal, not the stock camera). Works for bots - their aim/fire usercmds drive the guns.
+// reward 30: the STOCK AC130 (the original ride: the camera, three cannons, thermal -
+// tryuseac130 via the level-field value-call, the same proven mechanism as onspawnplayer).
+// Humans hold it as a marker charge; bots cannot ride (no client camera) - they keep the
+// C# cannons-on-foot, their aim/fire usercmds drive the guns.
 // ================================================================================================
 infx_reward_ac130()
 {
 	self endon( "disconnect" );
 
 	setarchive( "printconsole", "INFECT KS: " + self.name + " earned ac130 (30)" );
+	self iprintlnbold( "^2AC130 inbound" );
+
+	if ( self maps\mp\bots\_bot_utility::is_bot() )
+	{
+		self thread infx_grant_ac130();
+		return;
+	}
+
+	infx_held_push( "ac130" );
+}
+
+// the C# fallback for BOTS: the three cannons as weapons on foot
+infx_grant_ac130()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " takes the cannons (bot)" );
 	self iprintlnbold( "^2AC130: 105mm / 40mm / 25mm" );
 
 	self maps\mp\bots\_bw_stock_local::_giveweapon( "ac130_105mm_mp" );
@@ -772,6 +1035,64 @@ infx_reward_ac130()
 	self takeweapon( "ac130_105mm_mp" );
 	self takeweapon( "ac130_40mm_mp" );
 	self takeweapon( "ac130_25mm_mp" );
+}
+
+// the marker activation for the ac130 charge: the marker lands, the owner checks, then
+// THE STOCK RIDE - tryuseac130 through the level killstreakfuncs value-call (the
+// stock->stock-safe path); a refusal (airspace/emp) refunds the charge to the queue head
+infx_ac130_marker_activate()
+{
+	level endon( "game_ended" );
+
+	self waittill( "explode", pos );
+	owner = self.owner;
+
+	if ( !isdefined( owner ) )
+	{
+		return;
+	}
+
+	if ( owner maps\mp\bots\_bw_stock_local::isemped() || owner maps\mp\bots\_bw_stock_local::isairdenied() )
+	{
+		return;
+	}
+
+	wait 0.05;
+	owner thread infx_use_stock_ac130();
+}
+
+infx_use_stock_ac130()
+{
+	self endon( "disconnect" );
+
+	setarchive( "printconsole", "INFECT KS: " + self.name + " calls the STOCK AC130" );
+	ok = self [[ level.killstreakfuncs[ "ac130" ] ]]( "ac130" );
+
+	if ( !isdefined( ok ) || !ok )
+	{
+		setarchive( "printconsole", "INFECT KS: stock AC130 refused - refunding the charge" );
+		infx_held_pushfront( "ac130" );
+	}
+}
+
+// re-insert a refunded charge at the queue HEAD
+infx_held_pushfront( content )
+{
+	self endon( "disconnect" );
+
+	shifted = [];
+	shifted[ 0 ] = content;
+
+	if ( isdefined( self.infx_held ) )
+	{
+		for ( i = 0; i < self.infx_held.size && shifted.size < 4; i++ )
+			shifted[ shifted.size ] = self.infx_held[ i ];
+	}
+
+	self.infx_held = shifted;
+	maps\mp\bots\_bw_stock_local::_giveweapon( "airdrop_marker_mp" );
+	maps\mp\bots\_bw_stock_local::_setactionslot( 4, "weapon", "airdrop_marker_mp" );
+	self thread infx_held_hud();
 }
 
 infx_ac130_timer( t )
@@ -857,6 +1178,30 @@ infx_crate_timeout( crate )
 	}
 }
 
+// TEMP table probe (infx_selftest): the stock killstreakTable rows for our tiers
+infx_streak_table_probe()
+{
+	names = [];
+	names[ 0 ] = "helicopter";
+	names[ 1 ] = "airdrop_assault";
+	names[ 2 ] = "airdrop_mega";
+	names[ 3 ] = "airdrop_sentry";
+	names[ 4 ] = "deployable_vest";
+	names[ 5 ] = "airdrop_juggernaut";
+	names[ 6 ] = "ac130";
+	names[ 7 ] = "all_perks_bonus";
+	names[ 8 ] = "specialty_autospot_ks_pro";
+	names[ 9 ] = "_specialty_blastshield_ks_pro";
+	names[ 10 ] = "specialty_scavenger_ks_pro";
+
+	wait 2;
+
+	foreach ( n in names )
+	{
+		setarchive( "printconsole", "INFECT TBL: " + n + " row=" + tablelookup( "mp/killstreakTable.csv", 1, n, 0 ) + " weap=" + tablelookup( "mp/killstreakTable.csv", 1, n, 12 ) + " cost=" + tablelookup( "mp/killstreakTable.csv", 1, n, 4 ) + " idx=" + maps\mp\bots\_bw_stock_local::getkillstreakindex( n ) );
+	}
+}
+
 // the bomber-marker selftest (dvar infx_selftest): T+25s (post-prematch) a fake marker
 // entity notifies "explode" into infx_bomber_marker_activate - the owner is the first bot
 // (the only untested surface is isemped/isairdenied on a bot; the human path is the same
@@ -905,4 +1250,15 @@ infx_bomber_marker_selftest()
 	setarchive( "printconsole", "INFECT SELFTEST: trap detonation" );
 	fakecrate = spawn( "script_model", bot.origin + ( 0, 0, 24 ) );
 	infx_crate_trap_explode( fakecrate, bot );
+
+	// phase 3: the FIFO held-queue push (the killstreaksState scalars + the watch arm)
+	wait 5;
+
+	if ( !isalive( bot ) )
+	{
+		return;
+	}
+
+	setarchive( "printconsole", "INFECT SELFTEST: held-push" );
+	bot infx_held_push( "infect_bomber" );
 }

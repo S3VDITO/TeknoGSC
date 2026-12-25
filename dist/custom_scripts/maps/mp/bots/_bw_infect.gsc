@@ -132,6 +132,15 @@ infx_zombie_noammo()
 {
 	self endon( "disconnect" );
 
+	// conversions strip the held streak queue + the marker (a zombie with a jugg
+	// charge is wrong; the stock respawn re-inits the killstreak HUD anyway)
+	self.infx_held = undefined;
+
+	if ( self hasweapon( "airdrop_marker_mp" ) )
+	{
+		self takeweapon( "airdrop_marker_mp" );
+	}
+
 	// 20 x 0.05 = 1s cap: the loadout lands right after spawnplayer returns (same/next frame
 	// usually); the old 40-iteration cap just padded the per-conversion array-alloc burst
 	// (getweaponslistall allocates per iteration - visible at 17-bot conversion storms)
